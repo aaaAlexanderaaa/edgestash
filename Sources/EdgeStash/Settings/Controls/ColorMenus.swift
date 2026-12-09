@@ -2,110 +2,62 @@ import AppKit
 import EdgeStashLogic
 import SwiftUI
 
-/// Named strip tints. Tokens name the choice ("adaptive", "ivory", …);
-/// chromatic tokens are rendered from one hue each over a shared
-/// saturation/brightness pair, so adding a color means adding a token and a
-/// hue — no hand-tuned RGB triples. Titles resolve through L10n at read time
-/// so a language switch re-renders without relaunch.
-enum SnapshotColorPalette {
-    /// Wheel hues for the settings swatches, mirroring the generated pastels
-    /// the strips themselves use.
-    private static let chromaticTokens: [(key: String, hue: Double)] = [
-        ("amber", 0.089),
-        ("gold", 0.133),
-        ("moss", 0.389),
-        ("azure", 0.575),
-        ("violet", 0.744),
-        ("rose", 0.928),
-        ("crimson", 0.989)
-    ]
-    private static let sharedSaturation: Double = 0.78
-    private static let sharedBrightness: Double = 0.96
-
-    static let tokens: [(key: String, color: Color)] = [
-        ("adaptive", Color.gray),
-        ("ivory", Color.white),
-        ("graphite", Color.black)
-    ] + chromaticTokens.map { spec in
-        (spec.key, Color(hue: spec.hue, saturation: sharedSaturation, brightness: sharedBrightness))
-    }
-
-    static func title(for key: String) -> String {
-        switch key {
-        case "adaptive": return L10n.tintAdaptive
-        case "ivory": return L10n.tintIvory
-        case "graphite": return L10n.tintGraphite
-        case "amber": return L10n.tintAmber
-        case "gold": return L10n.tintGold
-        case "moss": return L10n.tintMoss
-        case "azure": return L10n.tintAzure
-        case "crimson": return L10n.tintCrimson
-        case "violet": return L10n.tintViolet
-        case "rose": return L10n.tintRose
-        default: return L10n.tintIvory
-        }
-    }
-
-    private static let colorByToken: [String: Color] = {
-        Dictionary(uniqueKeysWithValues: tokens.map { ($0.key, $0.color) })
-    }()
-
-    static func color(named key: String) -> Color {
-        if key.hasPrefix("#"), let tint = NSColor(decodingColorCode: key) {
-            return Color(tint)
-        }
-        return colorByToken[key] ?? .white
-    }
-
-    static func displayName(for key: String) -> String {
-        if key.hasPrefix("#") {
-            return L10n.tintCustom
-        }
-        return title(for: key)
-    }
+func stripTintTitle(for token: String) -> String {
+    if token == "custom" || token.hasPrefix("#") { return L10n.tintCustom }
+    return L10n.text("tint.\((StashTintPreset(rawValue: token) ?? .ivory).rawValue)")
 }
 
-/// Presents the shared color panel and reports each committed choice as a
-/// "#RRGGBB" token. The instance keeps itself alive until the panel closes so
-/// the target/action pair stays valid.
+/// One opening of the shared color panel belongs to one visible app editor.
 final class CustomTintPicker: NSObject {
-    private static var liveInstance: CustomTintPicker?
+    private static weak var active: CustomTintPicker?
+    private let panel: NSColorPanel
+    private let previousTitle: String
+    private let previouslyContinuous: Bool
     private var commit: ((String) -> Void)?
-    private var closeToken: NSObjectProtocol?
 
-    func present(startingFrom base: NSColor, commit: @escaping (String) -> Void) {
-        CustomTintPicker.liveInstance = self
-        self.commit = commit
-
+    init(title: String, startingFrom base: NSColor, commit: @escaping (String) -> Void) {
+        CustomTintPicker.active?.retire(hidePanel: false)
         let panel = NSColorPanel.shared
-        panel.isContinuous = true
+        self.panel = panel
+        previousTitle = panel.title
+        previouslyContinuous = panel.isContinuous
+        self.commit = commit
+        super.init()
+        Self.active = self
+        panel.title = title
+        panel.color = base
+        panel.isContinuous = false
         panel.setTarget(self)
         panel.setAction(#selector(panelColorChanged))
-        panel.color = base
-        closeToken = NotificationCenter.default.addObserver(
-            forName: NSWindow.willCloseNotification,
-            object: panel,
-            queue: .main
-        ) { [weak self] _ in
-            self?.retire(panel: panel)
-        }
+        NotificationCenter.default.addObserver(self, selector: #selector(panelWillClose),
+                                              name: NSWindow.willCloseNotification, object: panel)
+    }
+
+    func present() {
+        guard Self.active === self else { return }
         panel.makeKeyAndOrderFront(nil)
     }
 
+    static func dismissActive() { active?.dismiss() }
+    func dismiss() { retire(hidePanel: true) }
+
     @objc private func panelColorChanged(_ sender: NSColorPanel) {
-        guard let code = sender.color.encodedColorCode else { return }
+        guard Self.active === self, sender === panel, let code = sender.color.encodedColorCode else { return }
         commit?("#\(code)")
     }
 
-    private func retire(panel: NSColorPanel) {
-        if let closeToken {
-            NotificationCenter.default.removeObserver(closeToken)
-        }
-        closeToken = nil
-        panel.setTarget(nil)
+    @objc private func panelWillClose(_ notification: Notification) { retire(hidePanel: false) }
+
+    private func retire(hidePanel: Bool) {
+        guard Self.active === self else { return }
+        Self.active = nil
+        NotificationCenter.default.removeObserver(self, name: NSWindow.willCloseNotification, object: panel)
         panel.setAction(nil)
+        panel.setTarget(nil)
+        panel.title = previousTitle
+        panel.isContinuous = previouslyContinuous
         commit = nil
-        CustomTintPicker.liveInstance = nil
+        if hidePanel { panel.orderOut(nil) }
     }
 }
 
@@ -123,7 +75,6 @@ struct MenuChoice: Identifiable {
 /// A compact pull-down field: optional leading glyph, title, hairline capsule
 /// chrome.
 struct FieldMenu: View {
-    @Environment(\.colorScheme) private var colorScheme
     let title: String
     var minWidth: CGFloat = 96
     var leadingImage: NSImage? = nil
@@ -133,9 +84,9 @@ struct FieldMenu: View {
     var body: some View {
         Menu {
             ForEach(choices) { choice in
-                Button {
-                    choice.action()
-                } label: {
+                Toggle(isOn: Binding(get: { choice.isSelected }, set: { selected in
+                    if selected { choice.action() }
+                })) {
                     fieldLabel(title: choice.title, image: choice.image)
                 }
                 .disabled(!choice.isEnabled)
@@ -162,19 +113,19 @@ struct FieldMenu: View {
 /// you get after the glass lens.
 struct GlassTintPicker: View {
     @Environment(\.colorScheme) private var colorScheme
+    @State private var customPanel: CustomTintPicker?
     let colorName: String
+    let panelTitle: String
     var material: StashMaterial = .glass
     let onColorChange: (String) -> Void
 
     var body: some View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 24), spacing: 6)], alignment: .leading, spacing: 7) {
-            ForEach(SnapshotColorPalette.tokens, id: \.key) { entry in
-                glassChipButton(
-                    key: entry.key,
-                    tint: resolvedTint(for: entry.key),
-                    selected: colorName == entry.key
-                ) {
-                    onColorChange(entry.key)
+            ForEach(StashTintPreset.allCases, id: \.rawValue) { preset in
+                let key = preset.rawValue
+                glassChipButton(key: key, tint: resolvedTint(for: key), selected: colorName == key) {
+                    customPanel?.dismiss()
+                    onColorChange(key)
                 }
             }
             glassChipButton(
@@ -183,11 +134,13 @@ struct GlassTintPicker: View {
                 selected: colorName.hasPrefix("#"),
                 customMark: true
             ) {
-                CustomTintPicker().present(startingFrom: customTint) { code in
-                    onColorChange(code)
-                }
+                let session = CustomTintPicker(title: panelTitle, startingFrom: resolvedTint(for: colorName),
+                                               commit: onColorChange)
+                customPanel = session
+                session.present()
             }
         }
+        .onDisappear { customPanel?.dismiss() }
     }
 
     private var customTint: NSColor {
@@ -211,7 +164,8 @@ struct GlassTintPicker: View {
         customMark: Bool = false,
         action: @escaping () -> Void
     ) -> some View {
-        Button(action: action) {
+        let title = stripTintTitle(for: key)
+        return Button(action: action) {
             Image(nsImage: glassRailChipImage(
                 tint: tint,
                 selected: selected,
@@ -221,9 +175,9 @@ struct GlassTintPicker: View {
             ))
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(key == "custom" ? L10n.tintCustom : SnapshotColorPalette.title(for: key))
+        .accessibilityLabel(title)
         .accessibilityAddTraits(selected ? .isSelected : [])
-        .help(key == "custom" ? L10n.tintCustom : SnapshotColorPalette.title(for: key))
+        .help(title)
     }
 }
 
@@ -324,12 +278,11 @@ func edgeGlyphImage(side: String, size: CGFloat = 14, colorScheme: ColorScheme, 
         outline.lineWidth = 1.2
         outline.stroke()
 
-        let covered = sidesAdmitted(by: side)
         let barThickness: CGFloat = 2.6
         let verticalInset: CGFloat = 3.2
         loud.setFill()
 
-        if covered.contains("left") {
+        if StashSessionPolicy.snapSideAllows(edge: .left, snapSide: side) {
             NSBezierPath(roundedRect: NSRect(
                 x: rect.minX,
                 y: rect.minY + verticalInset,
@@ -337,7 +290,7 @@ func edgeGlyphImage(side: String, size: CGFloat = 14, colorScheme: ColorScheme, 
                 height: rect.height - verticalInset * 2
             ), xRadius: 1.3, yRadius: 1.3).fill()
         }
-        if covered.contains("right") {
+        if StashSessionPolicy.snapSideAllows(edge: .right, snapSide: side) {
             NSBezierPath(roundedRect: NSRect(
                 x: rect.maxX - barThickness,
                 y: rect.minY + verticalInset,

@@ -68,6 +68,10 @@ final class StashSession {
     }
     func retainRecoveryIntent(_ intent: ScreenSetRecoveryIntent) { pendingScreenSetRecovery = intent; needsScreenSetRepair = true }
     func cancelPendingRecovery() {
+        pendingVisibleFallbackOrigin = nil
+        cancelPendingPlacement()
+    }
+    func cancelPendingPlacement() {
         pendingScreenSetRecovery = nil
         needsScreenSetRepair = false
         ScreenSetCoordinator.active?.cancelRestoration(of: self)
@@ -92,9 +96,10 @@ final class StashSession {
         return outcome
     }
     static func withSharedRecoverySnapshot<T>(_ body: () -> T) -> T { body() }
-    func leaveStash(to origin: CGPoint, maxSize: CGSize? = nil, preservingRecovery intent: ScreenSetRecoveryIntent?) {
+    func leaveStash(to origin: CGPoint, maxSize: CGSize? = nil, preservingRecovery intent: ScreenSetRecoveryIntent?, on desktop: RescueDesktop? = nil) {
         scatters += 1
         landingOrigins.append(origin)
+        pendingVisibleFallbackOrigin = awaitingWindowControl ? origin : nil
         if intent == nil { ScreenSetCoordinator.active?.cancelRestoration(of: self) }
         screenSetSlot = nil
         pendingScreenSetRecovery = intent
@@ -490,6 +495,23 @@ struct AdapterReplay {
             check(!stallCoordinator.replayHasWakeBaseline && !ScreenSetCoordinator.isQuiet,
                   "main-thread stall without kernel sleep delta does not trigger false wake reconciliation")
             stallCoordinator.invalidate()
+            reliabilityTimelines += 1
+
+            // A briefly reconnected target can disappear again while AX is still unavailable.
+            DisplayCatalog.show(displays)
+            Preferences.shared.storedScreenSets = [full]
+            let waiting = StashSession(allSlots[1], managed: true)
+            waiting.awaitingWindowControl = true
+            waiting.outcome = .waitingForControl
+            let fallbackCoordinator = ScreenSetCoordinator()
+            fallbackCoordinator.captureBaseline { [waiting] }
+            fallbackCoordinator.replayApply([displays[0], displays[2]])
+            fallbackCoordinator.replayApply(displays)
+            check(waiting.pendingScreenSetRecovery?.placement.displayID == "B", "returning B has a pending target")
+            fallbackCoordinator.replayApply([displays[2]])
+            check(waiting.pendingScreenSetRecovery == nil && waiting.pendingVisibleFallbackOrigin.map(displays[2].visibleFrame.contains) == true,
+                  "canceling a departed target keeps the landing for the surviving display")
+            fallbackCoordinator.invalidate()
             reliabilityTimelines += 1
 
             // Quiet increment preserves surviving-display pending retries.

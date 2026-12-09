@@ -1,5 +1,7 @@
 import Foundation
+#if canImport(CoreGraphics)
 import CoreGraphics
+#endif
 import EdgeStashLogic
 
 func runWindowRecoveryTests(_ expect: (Bool, String) -> Void) {
@@ -49,6 +51,14 @@ func runWindowRecoveryTests(_ expect: (Bool, String) -> Void) {
     }
 
     let display = DisplayGeometry(id: "one", frame: CGRect(x: 0, y: 0, width: 1440, height: 900))
+    let crossing = CGRect(x: 1080, y: 80, width: 600, height: 400)
+    let neighbor = DisplayGeometry(id: "right", frame: display.frame.offsetBy(dx: 1440, dy: 0))
+    let separated = DisplayGeometry(id: "right", frame: neighbor.frame.offsetBy(dx: 24, dy: 0))
+    expect(!RescueDesktop([display, neighbor]).isOffscreenForShapeMatch(crossing),
+           "a fully visible window across two screens is not evidence for a shape-only rescue")
+    expect(RescueDesktop([display, display, separated]).isOffscreenForShapeMatch(crossing),
+           "overlapping screen coverage cannot make up for a gap inside a window")
+
     let observation = ScreenSetObservation(displays: [display])
     let slots = (1...3).map { ScreenSetPlacement(windowNumber: UInt32($0), bundleID: "test.app", displayID: "one", edge: 1) }
     let configuration = ScreenSetConfiguration(fingerprint: observation.fingerprint, slots: slots)
@@ -86,9 +96,11 @@ func runWindowRecoveryTests(_ expect: (Bool, String) -> Void) {
     }
     expect(retry.intent(for: slots[0].key) == intent,
            "idle visible fallback preserves the original expanded pin and geometry independently")
-    retry.controlBecameReady(slots[0].key, now: start.addingTimeInterval(301))
-    expect(retry.due(now: start.addingTimeInterval(301)) == [slots[0]],
-           "existing discovery resumes the still-unspent initial attempt")
+    let readyAt = start.addingTimeInterval(301)
+    expect(retry.controlBecameReady(slots[0].key, now: readyAt)
+           && !retry.controlBecameReady(slots[0].key, now: readyAt)
+           && retry.due(now: readyAt) == [slots[0]],
+           "discovery schedules the unspent initial attempt once, even on repeated readiness")
     for (attempt, delay) in [1.0, 2, 4].enumerated() {
         let time = start.addingTimeInterval(302 + Double(attempt) * 10)
         retry.failed(slots[0], now: time)
@@ -110,9 +122,9 @@ func runWindowRecoveryTests(_ expect: (Bool, String) -> Void) {
     }
     expect(retry.beginApplication(restoring: [slots[0]], retainingPending: true).isEmpty,
            "duplicate same-layout notifications cannot rearm exhausted recovery")
-    retry.remove(slots[0].key)
-    expect(retry.intent(for: slots[0].key) == nil,
-           "drag, recapture, disable, confirmed close and shutdown cancel retained intent")
+    expect(retry.remove(slots[0].key) && !retry.remove(slots[0].key)
+           && retry.intent(for: slots[0].key) == nil,
+           "canceling retained intent changes the retry queue only once")
     var earlyReady = ScreenSetRestorationRetry()
     earlyReady.failed(slots[0], intent: intent, now: start)
     earlyReady.waitForControl(slots[0], intent: intent, now: start)

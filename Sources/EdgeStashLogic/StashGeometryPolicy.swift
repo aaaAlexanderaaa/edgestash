@@ -1,4 +1,6 @@
+#if canImport(CoreGraphics)
 import CoreGraphics
+#endif
 import Foundation
 
 public enum StashOverlayKind: Equatable {
@@ -130,12 +132,9 @@ public enum StashGeometryPolicy {
         if windowFrame.insetBy(dx: -1, dy: -1).contains(mouse) {
             return true
         }
-        switch edge {
-        case .left:
-            return mouse.x <= displayFrame.minX + slop
-        case .right:
-            return mouse.x >= displayFrame.maxX - slop
-        }
+        let edgeX = edge == .left ? displayFrame.minX : displayFrame.maxX
+        return mouse.y >= displayFrame.minY && mouse.y <= displayFrame.maxY
+            && abs(mouse.x - edgeX) <= slop
     }
 
     public static func owningDisplay(
@@ -462,29 +461,29 @@ public enum StashGeometryPolicy {
         }
     }
 
+    /// Shared edges have two overlapping hit bands. A click inside a tile
+    /// belongs to that tile; its left border is inclusive, its right exclusive.
+    /// Outside the tiles, keep the nearest edge within the usual hit allowance.
     public static func hitMapEdge(
         at point: CGPoint,
         slots: [DisplayArrangementSlot],
         hitWidth: CGFloat = mapEdgeHitWidth
     ) -> (displayID: String, edge: DisplayEdge)? {
-        for slot in slots {
+        let nearest = slots.lazy.compactMap { slot -> (id: String, edge: DisplayEdge, inside: Bool, distance: CGFloat)? in
             let frame = slot.canvasFrame
-            let leftBand = CGRect(
-                x: frame.minX - hitWidth,
-                y: frame.minY,
-                width: hitWidth * 2,
-                height: frame.height
-            )
-            let rightBand = CGRect(
-                x: frame.maxX - hitWidth,
-                y: frame.minY,
-                width: hitWidth * 2,
-                height: frame.height
-            )
-            if leftBand.contains(point) { return (slot.id, .left) }
-            if rightBand.contains(point) { return (slot.id, .right) }
+            guard !frame.isEmpty, point.y >= frame.minY, point.y < frame.maxY else { return nil }
+            let left = abs(point.x - frame.minX), right = abs(point.x - frame.maxX)
+            let distance = min(left, right)
+            guard distance <= hitWidth else { return nil }
+            return (slot.id, left <= right ? .left : .right,
+                    point.x >= frame.minX && point.x < frame.maxX, distance)
+        }.min { a, b in
+            if a.inside != b.inside { return a.inside }
+            if a.distance != b.distance { return a.distance < b.distance }
+            if a.edge != b.edge { return a.edge == .left }
+            return a.id < b.id
         }
-        return nil
+        return nearest.map { ($0.id, $0.edge) }
     }
 }
 

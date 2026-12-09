@@ -1,12 +1,10 @@
 import Foundation
 
 public enum LaunchAtLoginSync {
-    public static func publishedState(actualStatus: Bool) -> Bool {
-        publishedState(enabled: actualStatus, requiresApproval: false)
-    }
+    public enum Registration: Equatable {
+        case off, requiresApproval, enabled
 
-    public static func publishedState(enabled: Bool, requiresApproval: Bool) -> Bool {
-        enabled || requiresApproval
+        public var isRegistered: Bool { self != .off }
     }
 
     public static func resolvedInitialStatus(queriedExists: Bool?, cachedStatus: Bool?) -> Bool {

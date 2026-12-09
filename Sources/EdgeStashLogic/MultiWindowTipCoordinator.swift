@@ -21,33 +21,43 @@ public struct MultiWindowTipCoordinator {
     /// What the live layer should do in response to an event.
     public enum Action: Equatable {
         case none
-        case present
+        case present(bundleID: String)
         case hide
         /// Hide and persist the permanent mute preference.
         case hideAndMutePermanently
     }
 
-    private var visible = false
+    private var visibleBundleID: String?
     private var quietUntilRelaunch = false
 
     public init() {}
 
-    /// A periodic `syncSessions` tick or a post-capture check. `collapsedCount`
-    /// is the number of collapsed stashes for one app; `suppressedPermanently`
-    /// mirrors `Preferences.mutedMultiWindowAdvice`.
-    public mutating func onSync(collapsedCount: Int, suppressedPermanently: Bool) -> Action {
-        if collapsedCount < 2 {
-            return hideIfVisible()
+    /// Consume the whole-device count snapshot once. Only the app named in a
+    /// visible tip can end it by dropping below the threshold. A post-capture
+    /// candidate wins ties; a periodic tick uses one stable bundle-id order.
+    /// The caller need not enumerate windows once this launch has gone quiet.
+    public mutating func onSync(
+        collapsedCounts: @autoclosure () -> [String: Int],
+        preferredBundleID: String? = nil,
+        suppressedPermanently: Bool
+    ) -> Action {
+        if suppressedPermanently { return hideIfVisible() }
+        guard visibleBundleID != nil || !quietUntilRelaunch else { return .none }
+        let counts = collapsedCounts()
+        if let owner = visibleBundleID {
+            return (counts[owner] ?? 0) >= 2 ? .none : hideIfVisible()
         }
-        guard !suppressedPermanently, !quietUntilRelaunch, !visible else {
-            return .none
+
+        let owner: String?
+        if let preferredBundleID, (counts[preferredBundleID] ?? 0) >= 2 {
+            owner = preferredBundleID
+        } else {
+            owner = counts.lazy.filter { $0.value >= 2 }.map { $0.key }.min()
         }
-        visible = true
-        // The fix: fall silent for the rest of the launch at *present* time, not
-        // only when the user dismisses or the countdown ends. This is what makes
-        // the cardinality provably one-per-launch.
+        guard let owner else { return .none }
+        visibleBundleID = owner
         quietUntilRelaunch = true
-        return .present
+        return .present(bundleID: owner)
     }
 
     /// The active Space changed. The panel is anchored to the main screen, so it
@@ -59,7 +69,7 @@ public struct MultiWindowTipCoordinator {
 
     /// The user acted on the tip, or its countdown elapsed.
     public mutating func onDismiss(_ dismissal: Dismissal) -> Action {
-        visible = false
+        visibleBundleID = nil
         switch dismissal {
         case .neverAgain:
             quietUntilRelaunch = true
@@ -78,8 +88,8 @@ public struct MultiWindowTipCoordinator {
     }
 
     private mutating func hideIfVisible() -> Action {
-        guard visible else { return .none }
-        visible = false
+        guard visibleBundleID != nil else { return .none }
+        visibleBundleID = nil
         return .hide
     }
 }

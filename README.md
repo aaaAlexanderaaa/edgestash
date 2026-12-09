@@ -29,38 +29,48 @@ That shared-edge path needs macOS 26.4. On an older system, outer edges still wo
 1. Download `EdgeStash.zip` from [Releases](https://github.com/aaaAlexanderaaa/edgestash/releases/latest).
 2. Unzip and move `EdgeStash.app` to Applications.
 3. Open the app and grant Accessibility (System Settings → Privacy & Security → Accessibility). Settings opens on its own when permission is missing; after you grant it, reopen from the menu-bar item.
-4. If macOS says the developer cannot be verified, Control-click the app and choose Open.
+4. If macOS says the developer cannot be verified, see [Apple’s guide to safely opening apps](https://support.apple.com/en-us/102445).
 
-Homebrew distribution is being prepared. A Developer ID-signed, notarized
-release and an installable Cask have not been published yet. See the
-[release guide](docs/distribution.md) for signing setup and the future upgrade
-path. The app itself will continue to work without network access.
+Homebrew installation is not available yet. The [release guide](docs/distribution.md)
+covers signing, notarization, and Cask preparation.
 
 ## Use
 
-- Drag a window to a display edge and hold to stash it.
-- Hover or click the marker to restore it.
+1. In EdgeStash Settings, click **Choose Apps** in **System**, or open the **Apps** tab directly. Select a running app and turn on **Enable edge stash**.
+2. Drag a window by its title bar until the window reaches an enabled left or right display edge. The pointer does not need to touch the edge. Release to stash the window.
+3. Click or hover over the edge marker to bring the window back.
+
 - The menu-bar item opens Settings for apps, edges, appearance, and shortcuts.
 - An app shortcut toggles its existing stashes first. It captures an ordinary
   window only when that app has no stash.
-- Use the menu's **Expand All Stashed Windows** command to open every stash.
-  Automatic expansion from system Mission Control, gestures, hot corners, and
-  Dock Show All Windows is not currently guaranteed.
+- To bring back every stash across apps, choose **Expand All Stashed Windows**
+  in the menu bar.
 
-New hides require an acknowledged local rescue save. On failure the window
-stays visible and System settings shows the error. Rescue records are stored
-independently so a damaged ordinary setting cannot discard recovery information.
+Before hiding a window, EdgeStash saves its position separately from your settings.
+If it cannot save, the window stays visible. Open **System** in EdgeStash Settings
+for details.
 
 ## Privacy
 
 Everything stays on this Mac. No network, no telemetry, no screen capture. Accessibility is used only to move and restore windows.
 
-## Build from source
+For an occasional desktop freeze or sustained high WindowServer CPU, see [WindowServer diagnostics](docs/windowserver-diagnostic.md).
+
+## Verify and build from source
+
+On macOS or Linux with Swift 5.9 or later, run:
 
 ```bash
 ./scripts/check-expectations.sh
+```
+
+This checks presentation rules and replays display changes without opening the app.
+On macOS, check the native adapters and stage the app:
+
+```bash
 ./scripts/check-native-adapters.sh
 ./scripts/stage-app.sh
 ```
 
-Quit any running EdgeStash, then open `dist/EdgeStash.app`. The zip is `dist/EdgeStash.zip`.
+Quit any running EdgeStash before opening `dist/EdgeStash.app`. The zip is
+`dist/EdgeStash.zip`.

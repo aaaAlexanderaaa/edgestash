@@ -1,4 +1,6 @@
+#if canImport(CoreGraphics)
 import CoreGraphics
+#endif
 import Foundation
 
 public enum AppShortcutWindowScope: String, Codable, CaseIterable {
@@ -53,6 +55,7 @@ public enum SessionLifecyclePolicy {
         case appQuitting
         case accessibilityLost
         case miniaturized
+        case visibleFallback
         case detachedFromEdge
     }
 
@@ -60,7 +63,7 @@ public enum SessionLifecyclePolicy {
         switch event {
         case .windowDestroyed, .appTerminated, .appDisabled, .accessibilityLost:
             return true
-        case .appQuitting, .miniaturized, .detachedFromEdge:
+        case .appQuitting, .miniaturized, .visibleFallback, .detachedFromEdge:
             return false
         }
     }
@@ -92,21 +95,21 @@ public enum SessionLifecyclePolicy {
         restorePositionSucceeded: Bool,
         restoreAlphaSucceeded: Bool = true,
         restoreUnminimizeSucceeded: Bool = true,
-        isFloating _: Bool
+        ownsPresentation: Bool
     ) -> Bool {
         switch event {
         case .windowDestroyed, .appTerminated:
             return true
-        case .accessibilityLost, .appDisabled, .appQuitting, .miniaturized:
+        case .accessibilityLost, .appDisabled, .appQuitting, .miniaturized, .visibleFallback:
             return (
-                restorePositionSucceeded
+                ownsPresentation && restorePositionSucceeded
                     && restoreAlphaSucceeded
                     && restoreUnminimizeSucceeded
             )
         case .detachedFromEdge:
             // The live dragged frame is authoritative, but transparency and
             // minimization still have to be undone successfully.
-            return restoreAlphaSucceeded && restoreUnminimizeSucceeded
+            return ownsPresentation && restoreAlphaSucceeded && restoreUnminimizeSucceeded
         }
     }
 
@@ -114,7 +117,7 @@ public enum SessionLifecyclePolicy {
         switch event {
         case .accessibilityLost, .windowDestroyed, .appTerminated, .appDisabled, .appQuitting:
             return true
-        case .miniaturized, .detachedFromEdge:
+        case .miniaturized, .visibleFallback, .detachedFromEdge:
             return false
         }
     }
@@ -163,7 +166,7 @@ public enum SessionLifecyclePolicy {
 
     public static func shouldRestoreVisibility(for event: Event) -> Bool {
         switch event {
-        case .miniaturized, .appDisabled, .appQuitting, .accessibilityLost:
+        case .miniaturized, .visibleFallback, .appDisabled, .appQuitting, .accessibilityLost:
             return true
         case .windowDestroyed, .appTerminated, .detachedFromEdge:
             return false
@@ -174,7 +177,7 @@ public enum SessionLifecyclePolicy {
     /// a Mission Control drag leaves a ghost window that will not capture.
     public static func shouldRestoreAlpha(for event: Event) -> Bool {
         switch event {
-        case .miniaturized, .appDisabled, .appQuitting, .accessibilityLost, .detachedFromEdge:
+        case .miniaturized, .visibleFallback, .appDisabled, .appQuitting, .accessibilityLost, .detachedFromEdge:
             return true
         case .windowDestroyed, .appTerminated:
             return false
@@ -183,7 +186,7 @@ public enum SessionLifecyclePolicy {
 
     public static func shouldClearDisplayBinding(for event: Event) -> Bool {
         switch event {
-        case .detachedFromEdge, .miniaturized:
+        case .detachedFromEdge, .miniaturized, .visibleFallback:
             return true
         case .windowDestroyed, .appTerminated, .appDisabled, .appQuitting, .accessibilityLost:
             return false
@@ -282,8 +285,20 @@ public enum SeamSessionDurabilityPolicy {
 /// user input saturates the tap. The callback must re-enable or mouse
 /// delivery through the tap stops until the engine restarts.
 public enum SessionEventTapPolicy {
+    #if canImport(CoreGraphics)
     public static func shouldReenableTap(type: CGEventType) -> Bool {
-        type == .tapDisabledByTimeout || type == .tapDisabledByUserInput
+        shouldReenableTap(eventCode: type.rawValue)
+    }
+    #endif
+
+    public static func shouldReenableTap(eventCode: UInt32) -> Bool {
+        #if canImport(CoreGraphics)
+        return eventCode == CGEventType.tapDisabledByTimeout.rawValue
+            || eventCode == CGEventType.tapDisabledByUserInput.rawValue
+        #else
+        // Quartz defines timeout and user-input disable events as the top two codes.
+        return eventCode == UInt32.max - 1 || eventCode == UInt32.max
+        #endif
     }
 }
 

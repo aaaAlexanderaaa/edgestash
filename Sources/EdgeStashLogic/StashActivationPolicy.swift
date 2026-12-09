@@ -21,13 +21,11 @@ public enum AppActivationKind: Equatable {
 }
 
 public enum StashActivationDecision: Equatable {
-    case raiseOnDesktopOnly
     case doNotOpenStash
     case openMostRecent
     case openOnPointerDisplay
     case openAllStashes
     case openThumbnail
-    case followSystem
 }
 
 public enum StashActivationPolicy {
@@ -39,17 +37,13 @@ public enum StashActivationPolicy {
 
     public static func decision(
         kind: AppActivationKind,
-        hasOnDesktopWindow: Bool,
-        allStandardWindowsStashed: Bool,
-        allStashedDock: AllStashedDockAction
+        allStandardWindowsStashed: @autoclosure () -> Bool,
+        allStashedDock: @autoclosure () -> AllStashedDockAction
     ) -> StashActivationDecision {
         switch kind {
         case .dockAppIcon, .commandTab:
-            if hasOnDesktopWindow {
-                return .raiseOnDesktopOnly
-            }
-            guard allStandardWindowsStashed else { return .doNotOpenStash }
-            switch allStashedDock {
+            guard allStandardWindowsStashed() else { return .doNotOpenStash }
+            switch allStashedDock() {
             case .leaveClosed:
                 return .doNotOpenStash
             case .openMostRecent:
@@ -69,23 +63,21 @@ public enum StashActivationPolicy {
     }
 }
 
-/// One show-all action may reveal windows from several apps before macOS sends
-/// their activation notifications. Keep each owned activation independently so
-/// an earlier app is not mistaken for a Dock or Cmd-Tab activation.
+/// A reveal's activation belongs to one running process, not every copy of its app.
 public struct OwnedActivationLedger {
-    private var notedAt: [String: Date] = [:]
+    private var notedAt: [Int32: TimeInterval] = [:]
+    private static let window: TimeInterval = 1.2
 
     public init() {}
 
-    public mutating func note(bundleID: String, now: Date = Date()) {
-        notedAt[bundleID] = now
+    public mutating func note(pid: Int32, now: TimeInterval) {
+        notedAt = notedAt.filter { now - $0.value <= Self.window }
+        notedAt[pid] = now
     }
 
-    public mutating func consume(
-        bundleID: String, now: Date = Date(), window: TimeInterval = 1.2
-    ) -> Bool {
-        guard let at = notedAt.removeValue(forKey: bundleID) else { return false }
-        return now.timeIntervalSince(at) <= window
+    public mutating func consume(pid: Int32, now: TimeInterval) -> Bool {
+        guard let at = notedAt.removeValue(forKey: pid) else { return false }
+        return (0...Self.window).contains(now - at)
     }
 }
 

@@ -39,7 +39,9 @@ This contract owns the capability ban.
 1. No `URLSession`, update feed, telemetry, or product-website open.
 2. No Screen Recording permission and no window-content snapshot.
 3. No cross-app IPC files or distributed notifications for product features.
-4. Launch at login defaults to off.
+4. Launch at login defaults to off. Only a switch action changes the system
+   login item. The switch follows macOS; a registered item that still needs
+   approval links to Login Items instead of being presented as ready.
 5. Accessibility is optional for opening Settings.
    The existing settings directory also contains the independent rescue journal
    and validated recovery copies. Failed writes never authorize new hides.
@@ -52,6 +54,7 @@ This contract owns the capability ban.
    window titles, contents, keystrokes, screenshots, or automatic upload. The
    ordinary Release disables the writer and snapshot evaluation; this is diagnostic
    evidence, not usage telemetry. See `docs/runtime-diagnostics.md`.
+7. The separate [performance recording](../windowserver-diagnostic.md) runs only when explicitly started, including in ordinary Release; it records local process CPU, not window content.
 
 ## Failure, recovery, and intervention
 
@@ -65,7 +68,11 @@ If a new file imports a network or capture API, revert it.
   ownership, current-Space marker visibility, focus return, and rescue checks:
   bounds, window id, owner pid, layer, and alpha, never window content.
   It is not a capture path.
-- Settings opens without prompting; Grant Access is explicit on System.
+- With Accessibility missing, a new Settings window opens on System, with the
+  access control first. Opening Settings never prompts. Returning to Settings
+  refreshes permission without changing tabs. Apps can still be configured;
+  an enabled app offers a path to System instead of asking for an unusable drag.
+  Settings shares the engine's permission check rather than polling separately.
 
 ## Promise register
 

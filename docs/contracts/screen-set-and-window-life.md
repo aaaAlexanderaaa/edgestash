@@ -314,6 +314,11 @@ stash. Exiting full screen does not put it back on the edge.
 - Visibility fallback and restoration intent are separate: preserve the target
   display/edge, expanded/collapsed appearance, pin, and original geometry across
   a failed environment write. A visible fallback is idle, not falsely collapsed.
+  Keep its rescue record until the window reads back unminimized, opaque, and
+  reachable on a current display. A landing on a vanished display stays
+  pending for the next settled display set; a rejected write to a valid landing
+  keeps the rescue record without starting another write. The user’s own
+  yellow-button minimize is not a promise of visibility.
   Waiting for a verified control binding uses the existing discovery pass and
   spends no write attempts. Becoming controllable resumes the same initial plus
   three 1/2/4-second write budget; it cannot reset an exhausted budget. A drag of
@@ -415,7 +420,9 @@ stash. Exiting full screen does not put it back on the edge.
   targets' retry budgets. An unaffected stash on an increment receives no AX
   placement write; changed adjacency, changed coordinates, and cancelled
   in-flight animations still require reconciliation. Paused leave watchers
-  resume even when no placement write was needed.
+  resume even when no placement write was needed. If a Space-marker refresh
+  falls during display enumeration, it reads current-Space windows after the
+  displays settle, not from the transient window list.
 
 ## Failure, recovery, and intervention
 

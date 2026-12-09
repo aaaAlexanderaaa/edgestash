@@ -111,11 +111,13 @@ public struct ScreenSetRestorationRetry {
     /// Only the existing read-only discovery pass wakes a control wait. This
     /// resumes its budget, including the initial attempt; it does not rearm an
     /// exhausted target or create an extra polling clock.
-    public mutating func controlBecameReady(_ key: ScreenSetWindowKey, now: Date = Date()) {
-        guard var entry = failures[key], entry.waiting, entry.count <= Self.delays.count else { return }
+    @discardableResult
+    public mutating func controlBecameReady(_ key: ScreenSetWindowKey, now: Date = Date()) -> Bool {
+        guard var entry = failures[key], entry.waiting, entry.count <= Self.delays.count else { return false }
         entry.waiting = false
         entry.dueAt = max(entry.dueAt ?? now, now)
         failures[key] = entry
+        return true
     }
 
     public mutating func failed(_ slot: ScreenSetPlacement, intent: ScreenSetRecoveryIntent? = nil, now: Date = Date()) {
@@ -127,8 +129,9 @@ public struct ScreenSetRestorationRetry {
         failures[slot.key] = (intent ?? previous?.intent ?? ScreenSetRecoveryIntent(placement: slot), nextCount, dueAt, false)
     }
 
-    public mutating func remove(_ key: ScreenSetWindowKey) {
-        failures.removeValue(forKey: key)
+    @discardableResult
+    public mutating func remove(_ key: ScreenSetWindowKey) -> Bool {
+        failures.removeValue(forKey: key) != nil
     }
 }
 

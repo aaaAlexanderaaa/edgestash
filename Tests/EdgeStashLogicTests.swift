@@ -1,5 +1,7 @@
 import Foundation
+#if canImport(CoreGraphics)
 import CoreGraphics
+#endif
 import EdgeStashLogic
 
 @main
@@ -241,7 +243,7 @@ struct EdgeStashLogicTests {
             SessionLifecyclePolicy.shouldClearRescueRecords(
                 for: .windowDestroyed,
                 restorePositionSucceeded: false,
-                isFloating: false
+                ownsPresentation: true
             ),
             "destroyed windows must drop rescue records even if AX restore fails"
         )
@@ -249,7 +251,7 @@ struct EdgeStashLogicTests {
             !SessionLifecyclePolicy.shouldClearRescueRecords(
                 for: .appQuitting,
                 restorePositionSucceeded: false,
-                isFloating: false
+                ownsPresentation: true
             ),
             "quit must keep rescue records when restore fails"
         )
@@ -257,7 +259,7 @@ struct EdgeStashLogicTests {
             !SessionLifecyclePolicy.shouldClearRescueRecords(
                 for: .appDisabled,
                 restorePositionSucceeded: false,
-                isFloating: false
+                ownsPresentation: true
             ),
             "disabling an app must keep rescue records when restore fails"
         )
@@ -266,7 +268,7 @@ struct EdgeStashLogicTests {
                 for: .appDisabled,
                 restorePositionSucceeded: true,
                 restoreAlphaSucceeded: true,
-                isFloating: false
+                ownsPresentation: true
             ),
             "disabling an app clears rescue records after a successful restore"
         )
@@ -276,7 +278,7 @@ struct EdgeStashLogicTests {
                 restorePositionSucceeded: true,
                 restoreAlphaSucceeded: true,
                 restoreUnminimizeSucceeded: false,
-                isFloating: false
+                ownsPresentation: true
             ),
             "disabling an app must keep rescue records when unminimize fails"
         )
@@ -284,7 +286,7 @@ struct EdgeStashLogicTests {
             SessionLifecyclePolicy.shouldClearRescueRecords(
                 for: .appQuitting,
                 restorePositionSucceeded: true,
-                isFloating: false
+                ownsPresentation: true
             ),
             "quit must drop rescue records after a successful restore"
         )
@@ -293,7 +295,7 @@ struct EdgeStashLogicTests {
                 for: .appQuitting,
                 restorePositionSucceeded: true,
                 restoreAlphaSucceeded: false,
-                isFloating: false
+                ownsPresentation: true
             ),
             "quit must keep rescue records when alpha restore fails"
         )
@@ -301,7 +303,7 @@ struct EdgeStashLogicTests {
             !SessionLifecyclePolicy.shouldClearRescueRecords(
                 for: .miniaturized,
                 restorePositionSucceeded: false,
-                isFloating: false
+                ownsPresentation: true
             ),
             "minimize must keep rescue records when position restore fails"
         )
@@ -309,7 +311,7 @@ struct EdgeStashLogicTests {
             SessionLifecyclePolicy.shouldClearRescueRecords(
                 for: .miniaturized,
                 restorePositionSucceeded: true,
-                isFloating: false
+                ownsPresentation: true
             ),
             "minimize must drop rescue records after a successful restore"
         )
@@ -318,7 +320,7 @@ struct EdgeStashLogicTests {
                 for: .miniaturized,
                 restorePositionSucceeded: true,
                 restoreAlphaSucceeded: false,
-                isFloating: false
+                ownsPresentation: true
             ),
             "minimize must keep rescue records when alpha restore fails"
         )
@@ -354,7 +356,7 @@ struct EdgeStashLogicTests {
             SessionLifecyclePolicy.shouldClearRescueRecords(
                 for: .detachedFromEdge,
                 restorePositionSucceeded: false,
-                isFloating: false
+                ownsPresentation: true
             ),
             "manual detach owns the window; stash rescue records must drop"
         )
@@ -612,11 +614,11 @@ struct EdgeStashLogicTests {
         )
 
         expect(
-            LaunchAtLoginSync.publishedState(actualStatus: false) == false,
+            !LaunchAtLoginSync.Registration.off.isRegistered,
             "toggle must follow actual login-item status after a failed enable"
         )
         expect(
-            LaunchAtLoginSync.publishedState(actualStatus: true) == true,
+            LaunchAtLoginSync.Registration.enabled.isRegistered,
             "toggle must follow actual login-item status after a successful enable"
         )
         expect(
@@ -1294,6 +1296,26 @@ struct EdgeStashLogicTests {
             "the interior of a map rectangle is not an edge hit"
         )
 
+        let joined = [
+            DisplayArrangementSlot(id: "left", canvasFrame: CGRect(x: 0, y: 0, width: 100, height: 80)),
+            DisplayArrangementSlot(id: "slim", canvasFrame: CGRect(x: 100, y: 30, width: 12, height: 70))
+        ]
+        let edgeSamples: [(CGPoint, String, DisplayEdge)] = [
+            (CGPoint(x: 99, y: 40), "left", .right),
+            (CGPoint(x: 100, y: 40), "slim", .left),
+            (CGPoint(x: 101, y: 40), "slim", .left),
+            (CGPoint(x: 110, y: 40), "slim", .right),
+            (CGPoint(x: 103, y: 10), "left", .right),
+            (CGPoint(x: 116, y: 90), "slim", .right)
+        ]
+        for slots in [joined, Array(joined.reversed())] {
+            for (point, display, edge) in edgeSamples {
+                let hit = StashGeometryPolicy.hitMapEdge(at: point, slots: slots)
+                expect(hit?.displayID == display && hit?.edge == edge,
+                       "map preview selects the clicked side of a shared edge, independent of display order")
+            }
+        }
+
         let dockScreen = CGRect(x: 0, y: 0, width: 1440, height: 900)
         let measuredBottom = DockHitPolicy.hitRect(
             screenFrame: dockScreen,
@@ -1483,48 +1505,20 @@ struct EdgeStashLogicTests {
             MergeGroupPolicy.suppressedIDs(in: fused) == Set(["a", "b"]),
             "individual markers hide while they belong to a merged group"
         )
-        expect(
-            !MergeGroupPolicy.shouldWarnOverload(fused),
-            "two members do not trip the overload warning"
-        )
-        var crowd: [MergeMember] = []
-        for index in 0..<12 {
-            let offset = CGFloat(index * 8)
-            crowd.append(
-                MergeMember(
-                    id: "w\(index)",
-                    edge: .right,
-                    screenFrame: screen,
-                    visibleMinY: 100 + offset,
-                    visibleMaxY: 460 + offset,
-                    windowHeight: 360,
-                    title: "App \(index)"
-                )
-            )
+        for heights: [CGFloat] in [[540, 540, 540, 540, 60], [160, 160, 160, 160, 60]] {
+            let layered = heights.enumerated().map { i, h in
+                MergeMember(id: String(i), edge: .left, screenFrame: screen, visibleMinY: 100,
+                            visibleMaxY: 100 + h, windowHeight: h, title: String(i))
+            }
+            let layout = MergeGroupPolicy.groups(from: layered).first.flatMap {
+                MergeGroupPolicy.layout(group: $0, labelWidths: [])
+            }
+            let span = heights.max()!
+            let shortest = min(MergeGroupPolicy.minimumSegmentSpan, span / CGFloat(layered.count))
+            expect(layout?.trackRect.height == span && layout?.mouseOpaqueFrame.width == MergeGroupPolicy.mouseOpaqueWidth
+                   && layout?.segments.allSatisfy { $0.slotRect.height >= shortest - 0.001 } == true,
+                   "small windows keep a usable share of the rail without widening or stretching its hit region")
         }
-        expect(
-            MergeGroupPolicy.shouldWarnOverload(MergeGroupPolicy.groups(from: crowd)),
-            "segments squeezed below a comfortable hit target should warn once"
-        )
-        var roomy: [MergeMember] = []
-        for index in 0..<12 {
-            let offset = CGFloat(index * 40)
-            roomy.append(
-                MergeMember(
-                    id: "r\(index)",
-                    edge: .right,
-                    screenFrame: screen,
-                    visibleMinY: 100 + offset,
-                    visibleMaxY: 460 + offset,
-                    windowHeight: 360,
-                    title: "App \(index)"
-                )
-            )
-        }
-        expect(
-            !MergeGroupPolicy.shouldWarnOverload(MergeGroupPolicy.groups(from: roomy)),
-            "the same count with roomier segments does not warn"
-        )
         let strip = MergeGroupPolicy.layout(group: fused[0], labelWidths: [80, 90])
         expect(strip != nil && strip!.segments.count == 2, "a fused pair lays out two segments")
         expect(
@@ -1541,6 +1535,19 @@ struct EdgeStashLogicTests {
             strip.flatMap { MergeGroupPolicy.hitSegment(at: CGPoint(x: $0.hitRect.maxX + 40, y: $0.hitRect.midY), layout: $0) } == nil,
             "a point in the reserved label column is not a merge hit"
         )
+        let uneven = [
+            MergeSegmentLayout(id: "tall", slotRect: CGRect(x: 4, y: 12, width: 5, height: 160)),
+            MergeSegmentLayout(id: "short", slotRect: CGRect(x: 4, y: 172, width: 5, height: 20))
+        ]
+        let narrowBand = CGRect(x: 0, y: 0, width: 21, height: 204)
+        let unevenTrack = CGRect(x: 4, y: 12, width: 5, height: 180)
+        for x in [CGFloat(1), 6, 20] {
+            for (y, id): (CGFloat, String) in [(5, "tall"), (165, "tall"), (172, "short"), (198, "short")] {
+                let picked = MergeGroupPolicy.hitSegment(at: CGPoint(x: x, y: y), in: narrowBand,
+                                                         track: unevenTrack, segments: uneven, slot: \.slotRect)
+                expect(picked?.id == id, "all of the rail's hit width belongs to its vertical slot")
+            }
+        }
         let compact = strip.map { MergeGroupPolicy.presentation(layout: $0, showingLabels: false) }
         expect(
             compact != nil
@@ -1640,11 +1647,11 @@ struct EdgeStashLogicTests {
         )
 
         expect(
-            FocusReturnPolicy.shouldSchedule(settingsIsKey: false),
+            FocusReturnPolicy.shouldReturnFocus(settingsIsKey: false, sourceIsFrontmost: true),
             "focus returns after a Dock reveal when Settings is not key"
         )
         expect(
-            !FocusReturnPolicy.shouldSchedule(settingsIsKey: true),
+            !FocusReturnPolicy.shouldReturnFocus(settingsIsKey: true, sourceIsFrontmost: true),
             "do not hide or deactivate Settings to release focus"
         )
         expect(
@@ -1697,7 +1704,7 @@ struct EdgeStashLogicTests {
                 for: .accessibilityLost,
                 restorePositionSucceeded: true,
                 restoreAlphaSucceeded: true,
-                isFloating: false
+                ownsPresentation: true
             ),
             "a successful restore after trust loss must clear the rescue dossier"
         )
@@ -1705,7 +1712,7 @@ struct EdgeStashLogicTests {
             !SessionLifecyclePolicy.shouldClearRescueRecords(
                 for: .accessibilityLost,
                 restorePositionSucceeded: false,
-                isFloating: false
+                ownsPresentation: true
             ),
             "a failed restore after trust loss must keep the rescue dossier"
         )
@@ -1783,15 +1790,15 @@ struct EdgeStashLogicTests {
             "preference updates must not run rescue against live collapsed sessions"
         )
         expect(
-            SessionEventTapPolicy.shouldReenableTap(type: .tapDisabledByTimeout),
+            SessionEventTapPolicy.shouldReenableTap(eventCode: UInt32.max - 1),
             "a timeout-disabled session tap must be turned back on"
         )
         expect(
-            SessionEventTapPolicy.shouldReenableTap(type: .tapDisabledByUserInput),
+            SessionEventTapPolicy.shouldReenableTap(eventCode: UInt32.max),
             "a user-input-disabled session tap must be turned back on"
         )
         expect(
-            !SessionEventTapPolicy.shouldReenableTap(type: .leftMouseDown),
+            !SessionEventTapPolicy.shouldReenableTap(eventCode: 1),
             "ordinary mouse-down must not be treated as a tap-disable event"
         )
         expect(
@@ -2056,16 +2063,8 @@ struct EdgeStashLogicTests {
             "leaving Behavior must forget the halo target, not only hide it"
         )
         expect(
-            LaunchAtLoginSync.publishedState(enabled: false, requiresApproval: true),
+            LaunchAtLoginSync.Registration.requiresApproval.isRegistered,
             "a login item waiting for approval must keep the toggle on"
-        )
-        expect(
-            CarbonHotkeyPolicy.shouldExcludeFromEventMonitor(carbonHandlerInstalled: true),
-            "Carbon-backed chords skip the NSEvent path only when the handler is live"
-        )
-        expect(
-            !CarbonHotkeyPolicy.shouldExcludeFromEventMonitor(carbonHandlerInstalled: false),
-            "failed Carbon install must fall back to the NSEvent monitor"
         )
         expect(
             DockHitPolicy.shouldExpandActivatedApp(
@@ -2084,16 +2083,16 @@ struct EdgeStashLogicTests {
             "when the Dock icon cannot be identified, expand only if the pointer is still on the Dock"
         )
         expect(
-            RescueMatching.shouldSkipRestoreBecauseAlreadyVisible(
-                frame: CGRect(x: 80, y: 80, width: 800, height: 600),
-                display: CGRect(x: 0, y: 0, width: 1440, height: 900)
+            RescueMatching.hasUsablePlacement(
+                CGRect(x: 80, y: 80, width: 800, height: 600),
+                on: CGRect(x: 0, y: 0, width: 1440, height: 900)
             ),
             "rescue must not teleport a window that is already fully on-screen"
         )
         expect(
-            !RescueMatching.shouldSkipRestoreBecauseAlreadyVisible(
-                frame: CGRect(x: -799, y: 80, width: 800, height: 600),
-                display: CGRect(x: 0, y: 0, width: 1440, height: 900)
+            !RescueMatching.hasUsablePlacement(
+                CGRect(x: -799, y: 80, width: 800, height: 600),
+                on: CGRect(x: 0, y: 0, width: 1440, height: 900)
             ),
             "a parked off-screen window still needs rescue"
         )
@@ -2417,11 +2416,16 @@ struct EdgeStashLogicTests {
             ),
             "the current display Space alone can never authorize deminimize"
         )
+        var minimizeReads = 0
+        func readMinimized(_ value: Bool?) -> Bool? {
+            minimizeReads += 1
+            return value
+        }
         expect(
             SpaceChangePolicy.pendingSeamRevealCancellation(
                 phase: .collapsed,
                 revealInFlight: false,
-                observedMinimized: false
+                observedMinimized: readMinimized(false)
             ) == .none,
             "a Space change with no reveal transaction has nothing to cancel"
         )
@@ -2429,7 +2433,7 @@ struct EdgeStashLogicTests {
             SpaceChangePolicy.pendingSeamRevealCancellation(
                 phase: .collapsed,
                 revealInFlight: true,
-                observedMinimized: true
+                observedMinimized: readMinimized(true)
             ) == .clearTransaction,
             "a pre-deminimize cancellation keeps the owned minimize and clears the transaction"
         )
@@ -2437,7 +2441,7 @@ struct EdgeStashLogicTests {
             SpaceChangePolicy.pendingSeamRevealCancellation(
                 phase: .collapsed,
                 revealInFlight: true,
-                observedMinimized: false
+                observedMinimized: readMinimized(false)
             ) == .restoreCollapsedMinimizeThenClear,
             "the exact post-deminimize/pre-commit race must re-minimize before clearing"
         )
@@ -2445,7 +2449,7 @@ struct EdgeStashLogicTests {
             SpaceChangePolicy.pendingSeamRevealCancellation(
                 phase: .collapsed,
                 revealInFlight: true,
-                observedMinimized: nil
+                observedMinimized: readMinimized(nil)
             ) == .restoreCollapsedMinimizeThenClear,
             "an unreadable collapsed window state must fail closed by re-applying minimize"
         )
@@ -2453,10 +2457,11 @@ struct EdgeStashLogicTests {
             SpaceChangePolicy.pendingSeamRevealCancellation(
                 phase: .expanded,
                 revealInFlight: true,
-                observedMinimized: false
+                observedMinimized: readMinimized(false)
             ) == .clearTransaction,
             "a committed expansion clears stale bookkeeping without re-minimizing the window"
         )
+        expect(minimizeReads == 3, "only an active collapsed reveal needs to read the window")
 
         let setLaptop = DisplayGeometry(
             id: "laptop",
@@ -2744,16 +2749,14 @@ struct EdgeStashLogicTests {
         expect(
             StashActivationPolicy.decision(
                 kind: .dockAppIcon,
-                hasOnDesktopWindow: true,
                 allStandardWindowsStashed: false,
                 allStashedDock: .openAll
-            ) == .raiseOnDesktopOnly,
+            ) == .doNotOpenStash,
             "a Dock icon click with mixed on-desktop and stashed windows raises only the on-desktop windows"
         )
         expect(
             StashActivationPolicy.decision(
                 kind: .dockAppIcon,
-                hasOnDesktopWindow: false,
                 allStandardWindowsStashed: true,
                 allStashedDock: StashActivationPolicy.resolvedDockAction(nil)
             ) == .doNotOpenStash,
@@ -2762,7 +2765,6 @@ struct EdgeStashLogicTests {
         expect(
             StashActivationPolicy.decision(
                 kind: .showAllWindows,
-                hasOnDesktopWindow: true,
                 allStandardWindowsStashed: false,
                 allStashedDock: .leaveClosed
             ) == .openAllStashes,
@@ -2771,7 +2773,6 @@ struct EdgeStashLogicTests {
         expect(
             StashActivationPolicy.decision(
                 kind: .dockWindowThumbnail,
-                hasOnDesktopWindow: true,
                 allStandardWindowsStashed: false,
                 allStashedDock: .leaveClosed
             ) == .openThumbnail,
@@ -2784,16 +2785,14 @@ struct EdgeStashLogicTests {
         expect(
             StashActivationPolicy.decision(
                 kind: .commandTab,
-                hasOnDesktopWindow: true,
                 allStandardWindowsStashed: false,
                 allStashedDock: .openAll
-            ) == .raiseOnDesktopOnly,
+            ) == .doNotOpenStash,
             "Cmd-Tab with an on-desktop window must not open a stash"
         )
         expect(
             StashActivationPolicy.decision(
                 kind: .dockAppIcon,
-                hasOnDesktopWindow: false,
                 allStandardWindowsStashed: true,
                 allStashedDock: .openAll
             ) == .openAllStashes,
@@ -2802,7 +2801,6 @@ struct EdgeStashLogicTests {
         expect(
             StashActivationPolicy.decision(
                 kind: .ownedReveal,
-                hasOnDesktopWindow: false,
                 allStandardWindowsStashed: true,
                 allStashedDock: .openAll
             ) == .doNotOpenStash,
@@ -2952,11 +2950,11 @@ struct EdgeStashLogicTests {
             // Happy path: present exactly once, then quiet on the next tick.
             var c = MultiWindowTipCoordinator()
             expect(
-                c.onSync(collapsedCount: 2, suppressedPermanently: false) == .present,
+                c.onSync(collapsedCounts: ["A": 2], suppressedPermanently: false) == .present(bundleID: "A"),
                 "two collapsed stashes present the tip once"
             )
             expect(
-                c.onSync(collapsedCount: 3, suppressedPermanently: false) == .none,
+                c.onSync(collapsedCounts: ["A": 3], suppressedPermanently: false) == .none,
                 "a still-standing multi-window condition does not re-present on the next tick"
             )
 
@@ -2964,18 +2962,18 @@ struct EdgeStashLogicTests {
             // the repeating sync tick re-present it.
             expect(c.onSpaceChange() == .hide, "a Space change hides the visible tip")
             expect(
-                c.onSync(collapsedCount: 2, suppressedPermanently: false) == .none,
+                c.onSync(collapsedCounts: ["A": 2], suppressedPermanently: false) == .none,
                 "a Space change must not cause the multi-window tip to re-present"
             )
 
             // The collapsed count dipping below two and returning must not
             // re-present within the same launch.
             expect(
-                c.onSync(collapsedCount: 1, suppressedPermanently: false) == .none,
+                c.onSync(collapsedCounts: ["A": 1], suppressedPermanently: false) == .none,
                 "dropping below two collapsed stashes leaves nothing to hide"
             )
             expect(
-                c.onSync(collapsedCount: 2, suppressedPermanently: false) == .none,
+                c.onSync(collapsedCounts: ["A": 2], suppressedPermanently: false) == .none,
                 "re-entering the two-collapsed condition must not re-present within a launch"
             )
         }
@@ -2983,7 +2981,7 @@ struct EdgeStashLogicTests {
             // Permanent mute suppresses presentation entirely.
             var c = MultiWindowTipCoordinator()
             expect(
-                c.onSync(collapsedCount: 2, suppressedPermanently: true) == .none,
+                c.onSync(collapsedCounts: ["A": 2], suppressedPermanently: true) == .none,
                 "a permanently muted multi-window tip never presents"
             )
         }
@@ -2991,17 +2989,17 @@ struct EdgeStashLogicTests {
             // Losing and regaining Accessibility restarts the engine inside the
             // same process. It hides the panel without rearming this launch.
             var c = MultiWindowTipCoordinator()
-            _ = c.onSync(collapsedCount: 2, suppressedPermanently: false)
+            _ = c.onSync(collapsedCounts: ["A": 2], suppressedPermanently: false)
             expect(c.onEngineSuspended() == .hide, "engine suspension hides the visible tip")
             expect(
-                c.onSync(collapsedCount: 2, suppressedPermanently: false) == .none,
+                c.onSync(collapsedCounts: ["A": 2], suppressedPermanently: false) == .none,
                 "engine resume must not rearm a once-per-launch tip"
             )
 
             // A genuine relaunch creates fresh process state.
             var relaunched = MultiWindowTipCoordinator()
             expect(
-                relaunched.onSync(collapsedCount: 2, suppressedPermanently: false) == .present,
+                relaunched.onSync(collapsedCounts: ["A": 2], suppressedPermanently: false) == .present(bundleID: "A"),
                 "a fresh process launch may present the multi-window tip again"
             )
         }
@@ -3011,7 +3009,7 @@ struct EdgeStashLogicTests {
             var c = MultiWindowTipCoordinator()
             expect(c.onEngineSuspended() == .none, "suspending a hidden tip has no presentation action")
             expect(
-                c.onSync(collapsedCount: 2, suppressedPermanently: false) == .present,
+                c.onSync(collapsedCounts: ["A": 2], suppressedPermanently: false) == .present(bundleID: "A"),
                 "engine suspension before first presentation does not mute the launch"
             )
         }
@@ -3022,10 +3020,10 @@ struct EdgeStashLogicTests {
                 .timedOut
             ] {
                 var c = MultiWindowTipCoordinator()
-                _ = c.onSync(collapsedCount: 2, suppressedPermanently: false)
+                _ = c.onSync(collapsedCounts: ["A": 2], suppressedPermanently: false)
                 expect(c.onDismiss(dismissal) == .hide, "temporary dismissal hides the tip")
                 expect(
-                    c.onSync(collapsedCount: 2, suppressedPermanently: false) == .none,
+                    c.onSync(collapsedCounts: ["A": 2], suppressedPermanently: false) == .none,
                     "temporary dismissal stays quiet for the rest of the launch"
                 )
             }
@@ -3033,7 +3031,7 @@ struct EdgeStashLogicTests {
         do {
             // "Never again" hides and asks the live layer to persist the mute.
             var c = MultiWindowTipCoordinator()
-            _ = c.onSync(collapsedCount: 2, suppressedPermanently: false)
+            _ = c.onSync(collapsedCounts: ["A": 2], suppressedPermanently: false)
             expect(
                 c.onDismiss(.neverAgain) == .hideAndMutePermanently,
                 "choosing never-again hides the tip and persists the permanent mute"
@@ -3058,14 +3056,14 @@ struct EdgeStashLogicTests {
                     timeline.append(event)
                     let action: MultiWindowTipCoordinator.Action
                     switch event {
-                    case 0: action = c.onSync(collapsedCount: 0, suppressedPermanently: false)
-                    case 1: action = c.onSync(collapsedCount: 1, suppressedPermanently: false)
-                    case 2: action = c.onSync(collapsedCount: 2, suppressedPermanently: false)
-                    case 3: action = c.onSync(collapsedCount: 3, suppressedPermanently: false)
+                    case 0: action = c.onSync(collapsedCounts: ["A": 0], suppressedPermanently: false)
+                    case 1: action = c.onSync(collapsedCounts: ["A": 1], suppressedPermanently: false)
+                    case 2: action = c.onSync(collapsedCounts: ["A": 2], suppressedPermanently: false)
+                    case 3: action = c.onSync(collapsedCounts: ["A": 3], suppressedPermanently: false)
                     case 4: action = c.onSpaceChange()
                     default: action = c.onEngineSuspended()
                     }
-                    if action == .present { presents += 1 }
+                    if case .present = action { presents += 1 }
                 }
                 if presents > 1 {
                     violatingTimeline = timeline
@@ -3076,6 +3074,41 @@ struct EdgeStashLogicTests {
                 violatingTimeline == nil,
                 "every bounded sync/Space/suspension timeline presents at most once per launch"
             )
+        }
+
+        do {
+            // The visible banner belongs to its named app, not the most recent
+            // dictionary entry. The second app must neither hide nor steal it.
+            for preferB in [false, true] {
+                var c = MultiWindowTipCoordinator()
+                let owner = preferB ? "B" : "A"
+                let other = preferB ? "A" : "B"
+                expect(c.onSync(collapsedCounts: ["B": 2, "A": 2],
+                                preferredBundleID: preferB ? "B" : nil,
+                                suppressedPermanently: false) == .present(bundleID: owner),
+                       "capture priority and periodic ties choose one predictable app")
+                expect(c.onSync(collapsedCounts: [owner: 2, other: 1], suppressedPermanently: false) == .none,
+                       "an unrelated app with one stash cannot dismiss the owner's tip")
+                expect(c.onSync(collapsedCounts: [owner: 3, other: 4], preferredBundleID: other,
+                                suppressedPermanently: false) == .none, "another capture cannot steal a visible tip")
+                expect(c.onSync(collapsedCounts: [other: 4], suppressedPermanently: false) == .hide,
+                       "losing the owner hides the tip, even if another app now qualifies")
+                var reads = 0
+                func readCounts() -> [String: Int] { reads += 1; return [other: 4] }
+                expect(c.onSync(collapsedCounts: readCounts(), suppressedPermanently: false) == .none
+                       && reads == 0, "quiet ticks do not enumerate sessions or present another tip")
+            }
+            var c = MultiWindowTipCoordinator()
+            expect(c.onSync(collapsedCounts: ["A": 2, "B": 1], preferredBundleID: "B",
+                            suppressedPermanently: false) == .present(bundleID: "A"),
+                   "a subthreshold capture cannot eclipse an eligible app")
+            expect(c.onSync(collapsedCounts: [:], suppressedPermanently: false) == .hide,
+                   "an empty snapshot closes the last owner's tip")
+            var muted = MultiWindowTipCoordinator()
+            var muteReads = 0
+            func mutedCounts() -> [String: Int] { muteReads += 1; return ["A": 2] }
+            expect(muted.onSync(collapsedCounts: mutedCounts(), suppressedPermanently: true) == .none
+                   && muteReads == 0, "a permanently muted launch never scans for advice")
         }
 
         runScreenSetMemoryTests { condition, message in expect(condition, message) }

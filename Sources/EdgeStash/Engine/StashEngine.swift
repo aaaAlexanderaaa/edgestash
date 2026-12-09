@@ -7,7 +7,7 @@ import EdgeStashLogic
 final class StashEngine {
     private var presentationCommandSequence: UInt = 0
     private var sessions: [StashSession] = []
-    private var appObservers: [pid_t: (AXObserver, CFRunLoopSource)] = [:]
+    private var appObservers: [pid_t: (app: NSRunningApplication, observer: AXObserver, source: CFRunLoopSource)] = [:]
     private var mouseDownMonitor: Any?
     private var mouseUpMonitor: Any?
     private var localMouseDown: Any?
@@ -16,9 +16,9 @@ final class StashEngine {
     private var keyboardMonitor: Any?
     private var localKeyboardMonitor: Any?
     private var commandTabIntent = CommandTabIntent()
-    private var pendingThumbnailTitle: String?
     private var approachTargetID: String?
     private var spaceRebuildGeneration = 0
+    private var deferredSpaceRebuildGeneration: Int?
     /// Sessions whose collapse completed under a parked pointer. A parked
     /// pointer is not an approach, so the band stays disarmed until the
     /// pointer has left it once — the same exit-rearm rule as the merged
@@ -27,31 +27,38 @@ final class StashEngine {
     private var eventTap: CFMachPort?
     private var eventTapSource: CFRunLoopSource?
     private var lastAcceptedMouse: SessionMouseRelayPolicy.Kind?
-    private var captureGesture: (session: StashSession, initialFrame: CGRect)?
+    private struct CaptureGesture {
+        let session: StashSession
+        let initialFrame: CGRect
+        let down: CGPoint
+    }
+    private var captureGesture: CaptureGesture?
     private var captureRetryGeneration = 0
     private var syncTimer: Timer?
     private var syncTimerInterval: TimeInterval = 0
     private var minimizeTimer: Timer?
     private var minimizeTimerInterval: TimeInterval = 0
+    private var deferredRescues: [StashRescue.Deferred] = []
     private var cachedDisplays: [DisplayGeometry] = []
     private var cachedPrimaryHeight: CGFloat = 0
     private let hotkeys = StashHotkeys()
     private let merged = StashMergeCoordinator()
-    private var lastPreferredSession: [String: ObjectIdentifier] = [:]
+    private var preferenceSequence: UInt64 = 0
     private var temporarySession: StashSession?
     private let screenSets = ScreenSetCoordinator()
     private var lastTopologyRevision: UInt = 0
-    private var recentlyUnhidden = Set<String>()
-    private var hiddenBundles = Set<String>()
+    private var unhiddenAt: [pid_t: TimeInterval] = [:]
+    private var hiddenPIDs = Set<pid_t>()
     private(set) var isRunning = false
 
-    func start() {
+    func start(recoveryReason: String) {
         guard !isRunning else { return }
         guard AccessibilityGrant.isTrusted(prompt: false) else { return }
         isRunning = true
+        StashEngineFocusRelay.shared.engine = self
         StashAX.configureDefaultTimeout(0.5)
         StashDiagnostics.record("engine.start")
-        StashRescue.recoverPending(reason: "engine-start")
+        deferredRescues = StashRescue.recoverPending(reason: recoveryReason)
         refreshDisplayCache()
         screenSets.captureBaseline { [weak self] in self?.sessions ?? [] }
         screenSets.onSettled = { [weak self] validateBindings in
@@ -59,13 +66,30 @@ final class StashEngine {
             self.refreshDisplayCache()
             let current = self.sessions
             current.forEach { $0.resumeAfterScreenSetChange() }
-            if validateBindings { self.syncSessions() }
+            if validateBindings {
+                self.syncSessions()
+                if self.isRunning, !ScreenSetCoordinator.blocksUserGeometry,
+                   !self.cachedDisplays.isEmpty, !self.deferredRescues.isEmpty {
+                    let pending = self.deferredRescues
+                    self.deferredRescues = []
+                    self.deferRescues(StashRescue.recoverPending(reason: "desktop-ready",
+                        liveHolds: self.liveRescueHolds(), resuming: pending))
+                }
+            }
+            if self.deferredSpaceRebuildGeneration == self.spaceRebuildGeneration,
+               !ScreenSetCoordinator.blocksUserGeometry {
+                self.rebuildSpaceMarkers()
+            }
             self.approachTargetID = nil
             self.approachSuppressedIDs.formUnion(current.filter(\.isCollapsed).map(\.mergeID))
             self.merged.reconcile(sessions: self.sessions)
             self.reevaluateSeamApproach()
             self.updateSeamMouseMonitor()
             self.updatePollingCadence()
+        }
+        if !deferredRescues.isEmpty, !cachedDisplays.isEmpty {
+            // The desktop returned between recovery and callback registration.
+            screenSets.noteTopologyChanged { [weak self] in self?.sessions ?? [] }
         }
         lastTopologyRevision = Preferences.shared.displayTopologyRevision
         observeWorkspace()
@@ -89,7 +113,8 @@ final class StashEngine {
         guard isRunning else { return }
         StashDiagnostics.record("engine.trust-lost")
         StashMultiWindowTip.shared.hideForEngineSuspension()
-        endSessions(sessions.map { ($0, .accessibilityLost) })
+        stopObservingAppFocus()
+        endAllSessions(.accessibilityLost)
         merged.tearDown()
         teardownObservers()
         isRunning = false
@@ -97,36 +122,31 @@ final class StashEngine {
 
     func shutdown() {
         guard isRunning || !sessions.isEmpty else { return }
-        endSessions(sessions.map { ($0, .appQuitting) })
-        sessions.removeAll()
-        temporarySession = nil
+        stopObservingAppFocus()
+        endAllSessions(.appQuitting)
         merged.tearDown()
         teardownObservers()
         isRunning = false
     }
 
-    func handleAppActivated(bundleID: String) {
-        if let app = NSWorkspace.shared.runningApplications.first(where: { $0.bundleIdentifier == bundleID }) {
-            StashFocusReturn.noteActivation(app)
-        }
+    private func handleAppActivated(_ app: NSRunningApplication, bundleID: String, inventoryComplete: Bool) {
+        StashFocusReturn.noteActivation(app)
         guard isRunning else { return }
-
-        let group = sessions.filter { $0.bundleID == bundleID }
-        let hasOnDesktopWindow = group.contains(where: \.isOnDesktop)
-        let allStandardWindowsStashed = !group.isEmpty && group.allSatisfy(\.isManaged)
-        let observedCommandTab = commandTabIntent.consume(now: ProcessInfo.processInfo.systemUptime)
-        let kind: AppActivationKind
-        if StashOwnedActivation.consume(bundleID) {
-            kind = .ownedReveal
-        } else {
-            kind = activationKind(for: bundleID, observedCommandTab: observedCommandTab)
-        }
+        let pid = app.processIdentifier
+        let now = ProcessInfo.processInfo.systemUptime
+        let observedCommandTab = commandTabIntent.consume(now: now)
+        let kind: AppActivationKind = StashOwnedActivation.consume(pid, now: now) ? .ownedReveal
+            : activationKind(for: pid, bundleID: bundleID, observedCommandTab: observedCommandTab, now: now)
+        lazy var group = sessions.filter { $0.pid == pid && $0.bundleID == bundleID }
         let decision = StashActivationPolicy.decision(
             kind: kind,
-            hasOnDesktopWindow: hasOnDesktopWindow,
-            allStandardWindowsStashed: allStandardWindowsStashed,
+            allStandardWindowsStashed: inventoryComplete && !group.isEmpty && group.allSatisfy(\.isManaged),
             allStashedDock: Preferences.shared.allStashedDockAction(for: bundleID)
         )
+        guard decision != .doNotOpenStash else { return }
+        // An exact focus notification can still identify a thumbnail after
+        // partial discovery; a title alone cannot prove uniqueness.
+        if decision == .openThumbnail && !inventoryComplete { return }
         applyActivation(decision, bundleID: bundleID, group: group)
     }
 
@@ -164,6 +184,12 @@ final class StashEngine {
     @objc private func spaceDidChange() {
         guard isRunning else { return }
         StashMultiWindowTip.shared.hideForSpaceChange()
+        // Releasing merge suppression can show an individual marker immediately.
+        for session in sessions where SpaceChangePolicy.shouldHideMarkerDuringSpaceTransition(
+            presentation: session.presentation, isCollapsed: session.isCollapsed
+        ) {
+            session.hideMarkerForSpaceChange()
+        }
         merged.resetForSpaceChange(sessions: sessions)
         // A dwell started before the switch must not fire after the user has
         // left the Space; pending hovers and the approach target reset here.
@@ -171,17 +197,10 @@ final class StashEngine {
         sessions.forEach { $0.cancelPendingSpaceReveal() }
         approachTargetID = nil
         sessions.forEach { $0.leaveStashIfFullScreened() }
-        for session in sessions {
-            if SpaceChangePolicy.shouldHideMarkerDuringSpaceTransition(
-                presentation: session.presentation,
-                isCollapsed: session.isCollapsed
-            ) {
-                session.hideMarkerForSpaceChange()
-            } else if session.presentation == .systemMinimize, session.isCollapsed {
-                session.refreshSeamSpaceAvailability()
-                if let restoreFrame = session.restoreFrame {
-                    session.showMarker(windowQuartz: restoreFrame)
-                }
+        for session in sessions where session.presentation == .systemMinimize && session.isCollapsed {
+            session.refreshSeamSpaceAvailability()
+            if let restoreFrame = session.restoreFrame {
+                session.showMarker(windowQuartz: restoreFrame)
             }
         }
         // Space switching animates through transitional geometry; rebuild only
@@ -190,20 +209,28 @@ final class StashEngine {
         let generation = spaceRebuildGeneration
         DispatchQueue.main.asyncAfter(deadline: .now() + SpaceChangePolicy.rebuildDelay) { [weak self] in
             guard let self, self.spaceRebuildGeneration == generation else { return }
-            self.sessions.forEach { $0.leaveStashIfFullScreened() }
-            // One fresh metadata list for this rebuild, read lazily: collapsed
-            // seam beacons do not depend on the real window being on screen.
-            var windows: [WindowSurfaceHit]?
-            self.sessions.forEach { session in
-                session.refreshMarkerAfterSpaceChange { windowID, pid in
-                    if windows == nil { windows = StashSurface.onScreenWindows() }
-                    return WindowSurfacePolicy.onScreenBounds(
-                        windowID: windowID, pid: pid, in: windows ?? []
-                    ) != nil
-                }
+            // A transient window list cannot decide that a rail is on another Space.
+            guard !ScreenSetCoordinator.blocksUserGeometry else {
+                self.deferredSpaceRebuildGeneration = generation
+                return
             }
+            self.sessions.forEach { $0.leaveStashIfFullScreened() }
+            self.rebuildSpaceMarkers()
             self.merged.reconcile(sessions: self.sessions)
             self.reevaluateSeamApproach()
+        }
+    }
+
+    private func rebuildSpaceMarkers() {
+        deferredSpaceRebuildGeneration = nil
+        // Collapsed seam beacons need no WindowServer read.
+        lazy var windows = StashSurface.onScreenWindows()
+        for session in sessions {
+            session.refreshMarkerAfterSpaceChange { windowID, pid in
+                // As with an unknown window ID, keep the control reachable if the snapshot failed.
+                guard let windows else { return true }
+                return WindowSurfacePolicy.onScreenBounds(windowID: windowID, pid: pid, in: windows) != nil
+            }
         }
     }
 
@@ -220,25 +247,25 @@ final class StashEngine {
         StashEngineMouseRelay.shared.engine = self
         installSessionEventTap()
         mouseDownMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] event in
-            if event.type == .leftMouseDown { self?.handleMouseDown() }
+            if event.type == .leftMouseDown { self?.handleMouseDown(at: Self.quartzPoint(of: event)) }
             else {
                 self?.commandTabIntent.cancel(timestamp: event.timestamp)
                 self?.noteFrontmostInteraction()
             }
         }
         localMouseDown = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] event in
-            if event.type == .leftMouseDown { self?.handleMouseDown() }
+            if event.type == .leftMouseDown { self?.handleMouseDown(at: Self.quartzPoint(of: event)) }
             else {
                 self?.commandTabIntent.cancel(timestamp: event.timestamp)
                 self?.noteFrontmostInteraction()
             }
             return event
         }
-        mouseUpMonitor = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseUp) { [weak self] _ in
-            self?.handleMouseUp()
+        mouseUpMonitor = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseUp) { [weak self] event in
+            self?.handleMouseUp(at: Self.quartzPoint(of: event))
         }
         localMouseUp = NSEvent.addLocalMonitorForEvents(matching: .leftMouseUp) { [weak self] event in
-            self?.handleMouseUp()
+            self?.handleMouseUp(at: Self.quartzPoint(of: event))
             return event
         }
         updateSeamMouseMonitor()
@@ -264,7 +291,8 @@ final class StashEngine {
     }
 
     private func noteFrontmostInteraction() {
-        guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier else { return }
+        guard !sessions.isEmpty,
+              let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier else { return }
         sessions.filter { $0.pid == pid }.forEach { $0.noteDirectInteraction() }
     }
 
@@ -433,11 +461,12 @@ final class StashEngine {
                     }
                     return Unmanaged.passUnretained(event)
                 }
+                let point = event.location
                 DispatchQueue.main.async {
                     if type == .leftMouseDown {
-                        StashEngineMouseRelay.shared.engine?.handleMouseDown()
+                        StashEngineMouseRelay.shared.engine?.handleMouseDown(at: point)
                     } else if type == .leftMouseUp {
-                        StashEngineMouseRelay.shared.engine?.handleMouseUp()
+                        StashEngineMouseRelay.shared.engine?.handleMouseUp(at: point)
                     }
                 }
                 return Unmanaged.passUnretained(event)
@@ -465,24 +494,25 @@ final class StashEngine {
         return true
     }
 
-    func handleMouseDown() {
+    private static func quartzPoint(of event: NSEvent) -> CGPoint {
+        if let point = event.cgEvent?.location { return point }
+        let mouse = NSEvent.mouseLocation
+        return CGPoint(x: mouse.x, y: StashGeometryPolicy.quartzOriginY(
+            appKitY: mouse.y, height: 1, primaryHeight: DisplayCatalog.primaryHeight(screens: NSScreen.screens)
+        ))
+    }
+
+    private func handleMouseDown(at mouseQuartz: CGPoint) {
         guard shouldAcceptMouse(.down) else { return }
         commandTabIntent.cancel(timestamp: ProcessInfo.processInfo.systemUptime)
         noteFrontmostInteraction()
         captureRetryGeneration += 1
-        let mouse = NSEvent.mouseLocation
-        StashDock.noteMouseDown(at: mouse)
-        captureGesture = nil
-
         let primaryHeight = DisplayCatalog.primaryHeight(screens: NSScreen.screens)
-        let mouseQuartz = CGPoint(
-            x: mouse.x,
-            y: StashGeometryPolicy.quartzOriginY(
-                appKitY: mouse.y,
-                height: 1,
-                primaryHeight: primaryHeight
-            )
-        )
+        StashDock.noteMouseDown(at: CGPoint(x: mouseQuartz.x, y: StashGeometryPolicy.appKitOriginY(
+            quartzY: mouseQuartz.y, height: 1, primaryHeight: primaryHeight
+        )))
+        captureGesture = nil
+        guard !sessions.isEmpty else { return }
         guard let hit = StashSurface.frontmostWindow(atQuartz: mouseQuartz) else {
             return
         }
@@ -501,10 +531,10 @@ final class StashEngine {
         }
         let session = idle[index]
         session.resolveWindowID(fallback: hit.windowID)
-        captureGesture = (session, initialFrame)
+        captureGesture = CaptureGesture(session: session, initialFrame: initialFrame, down: mouseQuartz)
     }
 
-    func handleMouseUp() {
+    private func handleMouseUp(at release: CGPoint) {
         // Drags post dragged-events, not mouse-moves, so the band is stale at
         // mouse-up: cancel a dwell whose target the pointer left mid-drag, or
         // re-arm one that aborted on the pressed button while still inside.
@@ -513,6 +543,7 @@ final class StashEngine {
         merged.rearmHoverAfterMouseUp()
         guard shouldAcceptMouse(.up) else { return }
         guard let captureGesture,
+              StashSessionPolicy.hasDragTranslation(from: captureGesture.down, to: release),
               sessions.contains(where: { $0 === captureGesture.session }) else {
             self.captureGesture = nil
             return
@@ -525,11 +556,12 @@ final class StashEngine {
             return
         }
         captureGesture.session.noteFallbackDrag(from: captureGesture.initialFrame)
-        attemptCapture(captureGesture, attempt: 0, generation: generation)
+        attemptCapture(captureGesture, release: release, attempt: 0, generation: generation)
     }
 
     private func attemptCapture(
-        _ gesture: (session: StashSession, initialFrame: CGRect),
+        _ gesture: CaptureGesture,
+        release: CGPoint,
         attempt: Int,
         generation: Int
     ) {
@@ -537,13 +569,12 @@ final class StashEngine {
               sessions.contains(where: { $0 === gesture.session }) else {
             return
         }
-        if gesture.session.considerCapture(
-            mouseAppKit: NSEvent.mouseLocation,
-            initialFrame: gesture.initialFrame
-        ) {
+        // Only the window's AX frame can lag. Later pointer motion does not
+        // change where this gesture ended.
+        if gesture.session.considerCapture(atQuartz: release, initialFrame: gesture.initialFrame) {
             captureGesture = nil
-            lastPreferredSession[gesture.session.bundleID] = ObjectIdentifier(gesture.session)
-            considerMultiWindowTip(for: gesture.session.bundleID)
+            remember(gesture.session)
+            considerMultiWindowTip(preferredBundleID: gesture.session.bundleID)
             return
         }
         let delays = StashSessionPolicy.captureRecheckDelays()
@@ -552,7 +583,7 @@ final class StashEngine {
             return
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + delays[attempt]) { [weak self] in
-            self?.attemptCapture(gesture, attempt: attempt + 1, generation: generation)
+            self?.attemptCapture(gesture, release: release, attempt: attempt + 1, generation: generation)
         }
     }
 
@@ -562,16 +593,33 @@ final class StashEngine {
            Preferences.shared.stashActive(bundleID: bundleID) {
             discover(app: launched, bundleID: bundleID)
         }
-        if SessionLifecyclePolicy.shouldRecoverOnSubjectLaunch(
-            launchedBundleID: launched?.bundleIdentifier,
-            pendingSubjectBundleIDs: Set(Preferences.shared.rescueDossiers.map(\.subject.bundleID))
-        ) {
-            StashRescue.recoverPending(reason: "app-launch", liveHolds: liveRescueHolds())
+        if let bundleID = launched?.bundleIdentifier,
+           SessionLifecyclePolicy.shouldRecoverOnSubjectLaunch(
+               launchedBundleID: bundleID,
+               pendingSubjectBundleIDs: Set(Preferences.shared.rescueDossiers.map(\.subject.bundleID))
+           ) {
+            if ScreenSetCoordinator.isQuiet || ScreenSetCoordinator.isReconfiguringDisplays {
+                // Quartz can still report the screen that is being removed.
+                deferRescues(Preferences.shared.rescueDossiers.filter { $0.subject.bundleID == bundleID }
+                    .map { StashRescue.Deferred(dossier: $0) })
+            } else {
+                deferRescues(StashRescue.recoverPending(reason: "app-launch", subjectBundleID: bundleID,
+                                                        liveHolds: liveRescueHolds()))
+            }
+        }
+    }
+
+    private func deferRescues(_ records: [StashRescue.Deferred]) {
+        guard !records.isEmpty else { return }
+        let candidates = records + deferredRescues
+        deferredRescues = Preferences.shared.rescueDossiers.compactMap { dossier in
+            let matches = candidates.lazy.filter { $0.dossier == dossier }
+            return matches.first(where: { $0.match != nil }) ?? matches.first
         }
     }
 
     private func liveRescueHolds() -> [SessionLifecyclePolicy.LiveRescueHold] {
-        sessions.filter(\.isManaged).map {
+        sessions.filter(\.ownsWindowPresentation).map {
             SessionLifecyclePolicy.LiveRescueHold(processID: $0.pid, windowNumber: $0.windowID)
         }
     }
@@ -581,30 +629,20 @@ final class StashEngine {
               let bundleID = app.bundleIdentifier else {
             return
         }
-        if Preferences.shared.stashActive(bundleID: bundleID) {
-            discover(app: app, bundleID: bundleID)
-        }
-        handleAppActivated(bundleID: bundleID)
+        let complete = observesWindows(of: app, bundleID: bundleID) && discover(app: app, bundleID: bundleID).complete
+        handleAppActivated(app, bundleID: bundleID, inventoryComplete: complete)
     }
 
     @objc private func appDidHide(_ notification: Notification) {
-        guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
-              let bundleID = app.bundleIdentifier else {
-            return
-        }
-        hiddenBundles.insert(bundleID)
+        guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
+        hiddenPIDs.insert(app.processIdentifier)
+        unhiddenAt.removeValue(forKey: app.processIdentifier)
     }
 
     @objc private func appDidUnhide(_ notification: Notification) {
-        guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
-              let bundleID = app.bundleIdentifier else {
-            return
-        }
-        hiddenBundles.remove(bundleID)
-        recentlyUnhidden.insert(bundleID)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
-            self?.recentlyUnhidden.remove(bundleID)
-        }
+        guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
+        hiddenPIDs.remove(app.processIdentifier)
+        unhiddenAt[app.processIdentifier] = ProcessInfo.processInfo.systemUptime
     }
 
     private func syncSessions() {
@@ -620,6 +658,9 @@ final class StashEngine {
         }
         let runningApps = NSWorkspace.shared.runningApplications
         let pids = Set(runningApps.map(\.processIdentifier))
+        hiddenPIDs.formIntersection(pids)
+        let now = ProcessInfo.processInfo.systemUptime
+        unhiddenAt = unhiddenAt.filter { pids.contains($0.key) && now - $0.value <= 0.8 }
         var doomed: [(StashSession, SessionLifecyclePolicy.Event)] = []
         for session in sessions {
             let stashActive = Preferences.shared.stashActive(bundleID: session.bundleID)
@@ -649,40 +690,57 @@ final class StashEngine {
             }
         }
         endSessions(doomed)
+        var observedApps: [pid_t: NSRunningApplication] = [:]
         for app in runningApps {
             guard let bundleID = app.bundleIdentifier,
-                  app.activationPolicy == .regular,
-                  Preferences.shared.stashActive(bundleID: bundleID)
-                    || sessions.contains(where: { $0.pid == app.processIdentifier && $0.isTemporary }) else {
+                  app.activationPolicy == .regular, !app.isTerminated,
+                  observesWindows(of: app, bundleID: bundleID) else {
                 continue
             }
+            observedApps[app.processIdentifier] = app
             discover(app: app, bundleID: bundleID)
         }
-        pruneAppObservers(validPIDs: pids)
+        pruneAppObservers(observedApps)
         merged.reconcile(sessions: sessions)
         reevaluateSeamApproach()
         updatePollingCadence()
-        Set(sessions.map(\.bundleID)).forEach { considerMultiWindowTip(for: $0) }
+        considerMultiWindowTip()
     }
 
-    private func considerMultiWindowTip(for bundleID: String) {
-        let collapsed = sessions.filter { $0.bundleID == bundleID && $0.isCollapsed }
-        let name = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
-            .first?
-            .localizedName ?? bundleID
-        StashMultiWindowTip.shared.consider(appName: name, collapsedCount: collapsed.count)
+    private func considerMultiWindowTip(preferredBundleID: String? = nil) {
+        StashMultiWindowTip.shared.consider(preferredBundleID: preferredBundleID) {
+            self.sessions.reduce(into: [String: Int]()) { counts, session in
+                if session.isCollapsed { counts[session.bundleID, default: 0] += 1 }
+            }
+        }
     }
 
-    private func discover(app: NSRunningApplication, bundleID: String) {
-        guard !ScreenSetCoordinator.blocksUserGeometry else { return }
+    private func observesWindows(of app: NSRunningApplication, bundleID: String) -> Bool {
+        Preferences.shared.stashActive(bundleID: bundleID)
+            || sessions.contains { $0.isTemporary && $0.application.isEqual(app) }
+    }
+
+    private struct DiscoveredWindows {
+        var complete = false
+        var focused: AXUIElement?
+        var focusedSession: StashSession?
+    }
+
+    @discardableResult
+    private func discover(app: NSRunningApplication, bundleID: String, forTemporaryShortcut: Bool = false) -> DiscoveredWindows {
+        var result = DiscoveredWindows()
+        guard !ScreenSetCoordinator.blocksUserGeometry else { return result }
         let pid = app.processIdentifier
         let appElement = AXUIElementCreateApplication(pid)
         StashAX.setTimeout(appElement, seconds: 0.25)
-        watchFocusedWindow(pid: pid, appElement: appElement)
+        if observesWindows(of: app, bundleID: bundleID) {
+            watchFocusedWindow(app: app, appElement: appElement)
+        }
+        result.focused = StashAX.focusedWindow(of: appElement)
+        if forTemporaryShortcut && result.focused == nil { return result }
         let enumeration = StashAX.windowsResult(of: appElement)
         var windows = enumeration.value ?? []
-        if let focused = StashAX.focusedWindow(of: appElement),
-           !windows.contains(where: { CFEqual($0, focused) }) { windows.append(focused) }
+        if let focused = result.focused, !windows.contains(where: { CFEqual($0, focused) }) { windows.append(focused) }
         var standard: [AXUIElement] = []
         var enumerationComplete = enumeration.status == .success
         for window in windows {
@@ -694,8 +752,9 @@ final class StashEngine {
             if !standard.contains(where: { CFEqual($0, window) }) { standard.append(window) }
         }
         let numbered = standard.map { window -> (AXUIElement, UInt32?) in
-            if let known = sessions.first(where: { $0.pid == pid && !$0.awaitingWindowControl && $0.sameWindow(as: window) }) {
-                return (window, known.windowID)
+            if let known = sessions.first(where: { $0.pid == pid && !$0.awaitingWindowControl && $0.sameWindow(as: window) }),
+               let id = known.windowID {
+                return (window, id)
             }
             return (window, StashAX.windowID(of: window))
         }
@@ -740,16 +799,41 @@ final class StashEngine {
                 break
             }
         }
-        for (window, number) in numbered {
-            if sessions.contains(where: { $0.sameWindow(as: window) }) { continue }
-            // A new wrapper for an unresolved number cannot become a second
-            // idle session and steal the old window's shortcut/capture path.
-            if let number, sessions.contains(where: { $0.pid == pid && $0.windowID == number }) { continue }
-            let session = StashSession(appElement: appElement, windowElement: window, pid: pid, bundleID: bundleID)
-            attach(session)
-            sessions.append(session)
-            screenSets.controlBecameReady(session)
+        let admitsAll = !forTemporaryShortcut && Preferences.shared.stashActive(bundleID: bundleID)
+        result.complete = enumerationComplete
+        func claimed(_ number: UInt32, byOtherThan session: StashSession? = nil) -> Bool {
+            sessions.contains { $0 !== session && $0.pid == pid && $0.windowID == number }
         }
+        for (window, number) in numbered {
+            let isFocused = result.focused.map { CFEqual($0, window) } == true
+            let isNamedFocus = isFocused && number != nil && !numbered.contains {
+                $0.1 == number && !CFEqual($0.0, window)
+            }
+            let session: StashSession
+            if let existing = sessions.first(where: { $0.pid == pid && $0.sameWindow(as: window) && $0.application.isEqual(app) }) {
+                session = existing
+            } else {
+                // A temporary shortcut owns one window, not every document
+                // in an otherwise disabled app. A disputed number stays with its owner.
+                guard admitsAll || (forTemporaryShortcut && isNamedFocus),
+                      number.map({ !claimed($0) }) ?? true else {
+                    result.complete = false
+                    continue
+                }
+                session = StashSession(application: app, appElement: appElement, windowElement: window,
+                                       windowID: number, bundleID: bundleID)
+                attach(session)
+                sessions.append(session)
+                screenSets.controlBecameReady(session)
+            }
+            if let number, session.windowID == nil, !claimed(number, byOtherThan: session) {
+                session.observeWindowID(number)
+            }
+            if isNamedFocus, let number, !session.awaitingWindowControl, !claimed(number, byOtherThan: session) {
+                result.focusedSession = session
+            }
+        }
+        return result
     }
 
     private func queueControlValidation(_ session: StashSession) {
@@ -768,12 +852,24 @@ final class StashEngine {
         }
     }
 
+    private func endAllSessions(_ event: SessionLifecyclePolicy.Event) {
+        // The rails leave together. Don't rebuild them after each window is released.
+        for session in sessions {
+            session.onChanged = nil
+            session.onEnded = nil
+        }
+        endSessions(sessions.map { ($0, event) })
+        sessions.removeAll()
+        temporarySession = nil
+    }
+
     /// `shutdown` may invoke `onEnded`, which writes `sessions`. Callers must
     /// not hold exclusive access to that array — in particular, do not end a
     /// session from inside `sessions.removeAll(where:)`.
     private func endSessions(_ doomed: [(StashSession, SessionLifecyclePolicy.Event)]) {
+        lazy var desktop = ScreenSetCoordinator.releaseDesktop()
         for (session, event) in doomed {
-            session.shutdown(event: event)
+            session.shutdown(event: event, desktop: { desktop })
         }
     }
 
@@ -815,7 +911,7 @@ final class StashEngine {
             self?.updatePollingCadence()
         }
         session.onExpanded = { [weak self] expanded in
-            self?.lastPreferredSession[expanded.bundleID] = ObjectIdentifier(expanded)
+            self?.remember(expanded)
             self?.updateSeamMouseMonitor()
             self?.updatePollingCadence()
         }
@@ -831,15 +927,18 @@ final class StashEngine {
         }
     }
 
-    private func watchFocusedWindow(pid: pid_t, appElement: AXUIElement) {
-        guard appObservers[pid] == nil else { return }
+    private func watchFocusedWindow(app: NSRunningApplication, appElement: AXUIElement) {
+        guard StashEngineFocusRelay.shared.engine === self else { return }
+        let pid = app.processIdentifier
+        if let previous = appObservers[pid] {
+            if previous.app.isEqual(app) { return }
+            removeAppObserver(pid)
+        }
         var observer: AXObserver?
-        let callback: AXObserverCallback = { _, element, _, _ in
-            var process: pid_t = 0
-            AXUIElementGetPid(element, &process)
-            DispatchQueue.main.async {
-                StashEngineFocusRelay.shared.focused(pid: process)
-            }
+        let callback: AXObserverCallback = { observer, element, _, _ in
+            var pid: pid_t = 0
+            guard AXUIElementGetPid(element, &pid) == .success, pid > 0 else { return }
+            StashEngineFocusRelay.shared.engine?.enqueueFocused(pid: pid, observer: observer)
         }
         guard AXObserverCreate(pid, callback, &observer) == .success, let observer else { return }
         guard AXObserverAddNotification(
@@ -849,32 +948,39 @@ final class StashEngine {
             nil
         ) == .success else { return }
         let source = AXObserverGetRunLoopSource(observer)
-        CFRunLoopAddSource(CFRunLoopGetCurrent(), source, .defaultMode)
-        appObservers[pid] = (observer, source)
-        StashEngineFocusRelay.shared.engine = self
+        appObservers[pid] = (app, observer, source)
+        CFRunLoopAddSource(CFRunLoopGetMain(), source, .defaultMode)
     }
 
-    func handleFocused(pid: pid_t) {
-        guard let app = NSRunningApplication(processIdentifier: pid),
-              let bundleID = app.bundleIdentifier,
-              Preferences.shared.stashActive(bundleID: bundleID) else {
+    private func enqueueFocused(pid: pid_t, observer: AXObserver) {
+        guard isRunning, appObservers[pid]?.observer === observer else { return }
+        DispatchQueue.main.async { [weak self] in
+            self?.handleFocused(pid: pid, observer: observer)
+        }
+    }
+
+    private func handleFocused(pid: pid_t, observer: AXObserver) {
+        guard isRunning, let registration = appObservers[pid], registration.observer === observer,
+              !registration.app.isTerminated,
+              NSRunningApplication(processIdentifier: pid)?.isEqual(registration.app) == true,
+              let bundleID = registration.app.bundleIdentifier,
+              observesWindows(of: registration.app, bundleID: bundleID) else {
             return
         }
-        discover(app: app, bundleID: bundleID)
-        if let focused = StashAX.focusedWindow(of: AXUIElementCreateApplication(pid)),
-           let session = sessions.first(where: { $0.isExpanded && $0.sameWindow(as: focused) }) {
-            lastPreferredSession[bundleID] = ObjectIdentifier(session)
-        }
-        // A thumbnail click within the already-frontmost app need not produce
-        // didActivateApplication. Its actual focus notification is another gate.
-        if NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+        let app = registration.app
+        let discovery = discover(app: app, bundleID: bundleID)
+        guard let focused = discovery.focused else { return }
+        StashFocusReturn.noteFocusedWindow(focused, in: app)
+        if let session = discovery.focusedSession, session.isExpanded { remember(session) }
+        // The already-frontmost app need not send a workspace activation.
+        // Bind only after its exact AX focus change proves the named window.
+        if NSWorkspace.shared.frontmostApplication?.isEqual(app) == true,
            StashDock.hasRecentClick(), let title = StashDock.clickedWindowTitle(),
-           StashDock.clickedBundleID() == bundleID,
-           let focused = StashAX.focusedWindow(of: AXUIElementCreateApplication(pid)),
            let number = DockThumbnailPolicy.focusedWindow(
                 beforeClick: StashDock.focusedWindowBeforeClick(), now: StashAX.windowID(of: focused),
                 requestedTitle: title, observedTitle: StashAX.string(focused, kAXTitleAttribute as String)),
-           let target = sessions.first(where: { $0.pid == pid && $0.windowID == number && $0.sameWindow(as: focused) }) {
+           let target = discovery.focusedSession, target.windowID == number,
+           StashDock.bindThumbnail(to: bundleID, pid: pid) {
             StashDock.consumeRecentClick()
             // Exact focus identity handles duplicate outer-window titles.
             // A seam tile's system deminiaturization owns its exact reveal.
@@ -895,7 +1001,7 @@ final class StashEngine {
             let succeeded = idle.captureNearestAllowed()
             idle.diagnose("shortcut.capture-idle", ["succeeded": succeeded])
             if succeeded {
-                lastPreferredSession[bundleID] = ObjectIdentifier(idle)
+                remember(idle)
             }
             merged.reconcile(sessions: sessions)
             return
@@ -947,30 +1053,18 @@ final class StashEngine {
               let bundleID = front.bundleIdentifier else {
             return
         }
-        discover(app: front, bundleID: bundleID)
-        let appElement = AXUIElementCreateApplication(front.processIdentifier)
-        guard let focused = StashAX.focusedWindow(of: appElement), StashAX.isStandardWindow(focused) else { return }
-        let session: StashSession
-        if let existing = sessions.first(where: { $0.sameWindow(as: focused) }) {
-            session = existing
-        } else {
-            let created = StashSession(
-                appElement: appElement,
-                windowElement: focused,
-                pid: front.processIdentifier,
-                bundleID: bundleID
-            )
-            attach(created)
-            sessions.append(created)
-            session = created
-        }
+        guard let session = discover(app: front, bundleID: bundleID,
+                                     forTemporaryShortcut: true).focusedSession else { return }
         if session.isIdle {
             guard session.captureNearestAllowed() else { return }
-            lastPreferredSession[bundleID] = ObjectIdentifier(session)
+            remember(session)
         } else {
             session.toggleFromShortcut()
         }
-        if !Preferences.shared.stashActive(bundleID: bundleID) { session.markTemporary() }
+        if !Preferences.shared.stashActive(bundleID: bundleID) {
+            session.markTemporary()
+            watchFocusedWindow(app: session.application, appElement: session.appElement)
+        }
         temporarySession = session
         merged.reconcile(sessions: sessions)
     }
@@ -982,32 +1076,54 @@ final class StashEngine {
     }
 
     private func preferredIdle(in group: [StashSession], bundleID: String) -> StashSession? {
-        let idle = group.filter { $0.isIdle && $0.isEligibleForCapture }
-        if let app = NSWorkspace.shared.runningApplications.first(where: { $0.bundleIdentifier == bundleID }) {
-            let focused = StashAX.focusedWindow(of: AXUIElementCreateApplication(app.processIdentifier))
-            if let focused, let match = idle.first(where: { $0.sameWindow(as: focused) }) {
-                return match
-            }
+        let idle = group.filter { $0.isIdle && $0.bundleID == bundleID }
+        guard !idle.isEmpty else { return nil }
+        let front = NSWorkspace.shared.frontmostApplication
+        let frontPID = front.flatMap { app in
+            app.bundleIdentifier == bundleID && idle.contains { $0.pid == app.processIdentifier }
+                ? app.processIdentifier : nil
         }
-        return idle.first
+        guard let pid = frontPID ?? preferred(in: idle, bundleID: bundleID)?.pid else { return nil }
+        let sameProcess = idle.lazy.filter { $0.pid == pid }
+        let focused = StashAX.focusedWindow(of: AXUIElementCreateApplication(pid))
+            .flatMap { element in sameProcess.first { $0.sameWindow(as: element) } }
+        if let focused, focused.isEligibleForCapture { return focused }
+        return sameProcess.first { $0 !== focused && $0.isEligibleForCapture }
+            ?? idle.first { $0.pid != pid && $0.isEligibleForCapture }
+    }
+
+    private func remember(_ session: StashSession) {
+        preferenceSequence &+= 1
+        session.preferredOrder = preferenceSequence
     }
 
     private func preferred(in group: [StashSession], bundleID: String) -> StashSession? {
-        if let remembered = lastPreferredSession[bundleID],
-           let match = group.first(where: { ObjectIdentifier($0) == remembered }) {
-            return match
+        let candidates = group.lazy.filter { $0.bundleID == bundleID }
+        if let last = candidates.max(by: { $0.preferredOrder < $1.preferredOrder }), last.preferredOrder != 0 {
+            return last
         }
-        return group.first(where: \.isCollapsed) ?? group.first
+        return candidates.first(where: \.isCollapsed) ?? candidates.first
     }
 
-    private func pruneAppObservers(validPIDs: Set<pid_t>) {
-        for (pid, info) in appObservers where !validPIDs.contains(pid) {
-            CFRunLoopRemoveSource(CFRunLoopGetCurrent(), info.1, .defaultMode)
-            appObservers.removeValue(forKey: pid)
+    private func pruneAppObservers(_ observedApps: [pid_t: NSRunningApplication]) {
+        for (pid, registration) in appObservers where observedApps[pid]?.isEqual(registration.app) != true {
+            removeAppObserver(pid)
         }
+    }
+
+    private func removeAppObserver(_ pid: pid_t) {
+        guard let registration = appObservers.removeValue(forKey: pid) else { return }
+        CFRunLoopRemoveSource(CFRunLoopGetMain(), registration.source, .defaultMode)
+    }
+
+    private func stopObservingAppFocus() {
+        if StashEngineFocusRelay.shared.engine === self { StashEngineFocusRelay.shared.engine = nil }
+        for pid in Array(appObservers.keys) { removeAppObserver(pid) }
     }
 
     private func teardownObservers() {
+        spaceRebuildGeneration += 1
+        deferredSpaceRebuildGeneration = nil
         if let mouseDownMonitor { NSEvent.removeMonitor(mouseDownMonitor) }
         if let mouseUpMonitor { NSEvent.removeMonitor(mouseUpMonitor) }
         if let localMouseDown { NSEvent.removeMonitor(localMouseDown) }
@@ -1017,10 +1133,11 @@ final class StashEngine {
         if let localKeyboardMonitor { NSEvent.removeMonitor(localKeyboardMonitor) }
         keyboardMonitor = nil
         localKeyboardMonitor = nil
-        pendingThumbnailTitle = nil
         commandTabIntent = CommandTabIntent()
-        hiddenBundles.removeAll()
-        recentlyUnhidden.removeAll()
+        hiddenPIDs.removeAll()
+        unhiddenAt.removeAll()
+        StashOwnedActivation.reset()
+        StashFocusReturn.reset()
         mouseMoveMonitor = nil
         approachTargetID = nil
         approachSuppressedIDs.removeAll()
@@ -1047,11 +1164,8 @@ final class StashEngine {
         syncTimerInterval = 0
         minimizeTimerInterval = 0
         cachedDisplays = []
+        deferredRescues = []
         cachedPrimaryHeight = 0
-        for info in appObservers.values {
-            CFRunLoopRemoveSource(CFRunLoopGetCurrent(), info.1, .defaultMode)
-        }
-        appObservers.removeAll()
         hotkeys.stop()
         NotificationCenter.default.removeObserver(self)
         NSWorkspace.shared.notificationCenter.removeObserver(self)
@@ -1062,22 +1176,24 @@ final class StashEngine {
         screenSets.recordPlacement(of: session, sessions: sessions)
     }
 
-    private func activationKind(for bundleID: String, observedCommandTab: Bool) -> AppActivationKind {
+    private func activationKind(for pid: pid_t, bundleID: String,
+                                observedCommandTab: Bool, now: TimeInterval) -> AppActivationKind {
+        func wasHidden() -> Bool {
+            hiddenPIDs.remove(pid) != nil || unhiddenAt[pid].map { (0...0.8).contains(now - $0) } == true
+        }
         guard StashDock.hasRecentClick() else {
-            if recentlyUnhidden.contains(bundleID) || hiddenBundles.remove(bundleID) != nil {
+            if wasHidden() {
                 return .hideApp
             }
             return observedCommandTab ? .commandTab : .unknown
         }
         let clicked = StashDock.clickedBundleID()
         let windowTitle = StashDock.clickedWindowTitle()
-        let inDock = StashDock.isDockPoint(NSEvent.mouseLocation)
         if let windowTitle, !windowTitle.isEmpty {
-            guard StashDock.bindThumbnail(to: bundleID) else { return .unknown }
-            pendingThumbnailTitle = windowTitle
+            guard StashDock.bindThumbnail(to: bundleID, pid: pid) else { return .unknown }
             return .dockWindowThumbnail
         }
-        if recentlyUnhidden.contains(bundleID) || hiddenBundles.remove(bundleID) != nil {
+        if wasHidden() {
             StashDock.consumeRecentClick()
             return .hideApp
         }
@@ -1085,7 +1201,7 @@ final class StashEngine {
             StashDock.consumeRecentClick()
             return .dockAppIcon
         }
-        if clicked == nil, inDock {
+        if clicked == nil, StashDock.isDockPoint(NSEvent.mouseLocation) {
             StashDock.consumeRecentClick()
             return .fileDropOrNotification
         }
@@ -1098,13 +1214,13 @@ final class StashEngine {
         group: [StashSession]
     ) {
         switch decision {
-        case .raiseOnDesktopOnly, .doNotOpenStash, .followSystem:
+        case .doNotOpenStash:
             return
         case .openMostRecent:
             let collapsed = group.filter { $0.acceptsPresentationRequests && !$0.desiredPresentationIsExpanded }
             guard let session = preferred(in: collapsed, bundleID: bundleID) else { return }
             session.expandFromDock()
-            lastPreferredSession[bundleID] = ObjectIdentifier(session)
+            remember(session)
         case .openOnPointerDisplay:
             guard let displayID = pointerDisplayID() else { return }
             let matches = group.filter { $0.isManaged && $0.displayID == displayID }
@@ -1113,9 +1229,7 @@ final class StashEngine {
         case .openAllStashes:
             applyPresentationCommand(group, expanded: true, source: .dock)
         case .openThumbnail:
-            let title = pendingThumbnailTitle
-            pendingThumbnailTitle = nil
-            guard let title else { return }
+            guard let title = StashDock.clickedWindowTitle() else { return }
             let candidates = group.compactMap { session -> DockThumbnailCandidate? in
                 guard let number = session.windowID,
                       let name = StashAX.string(session.windowElement, kAXTitleAttribute as String) else { return nil }
@@ -1144,13 +1258,15 @@ final class StashEngine {
 enum StashOwnedActivation {
     private static var ledger = OwnedActivationLedger()
 
-    static func note(bundleID: String) {
-        ledger.note(bundleID: bundleID)
+    static func note(_ pid: pid_t) {
+        ledger.note(pid: pid, now: ProcessInfo.processInfo.systemUptime)
     }
 
-    static func consume(_ bundleID: String, now: Date = Date()) -> Bool {
-        ledger.consume(bundleID: bundleID, now: now)
+    static func consume(_ pid: pid_t, now: TimeInterval) -> Bool {
+        ledger.consume(pid: pid, now: now)
     }
+
+    static func reset() { ledger = OwnedActivationLedger() }
 }
 
 /// AX observer callbacks cannot capture `self` without a stable hop.
@@ -1168,7 +1284,4 @@ private final class StashEngineMouseRelay {
 private final class StashEngineFocusRelay {
     static let shared = StashEngineFocusRelay()
     weak var engine: StashEngine?
-    func focused(pid: pid_t) {
-        engine?.handleFocused(pid: pid)
-    }
 }

@@ -8,10 +8,6 @@ public enum CarbonHotkeyPolicy {
     public static let option: UInt32 = 1 << 11
     public static let control: UInt32 = 1 << 12
 
-    public static func shouldExcludeFromEventMonitor(carbonHandlerInstalled: Bool) -> Bool {
-        carbonHandlerInstalled
-    }
-
     public static func carbonModifiers(fromNSEvent modifiers: UInt) -> UInt32 {
         let normalized = AppShortcutPolicy.normalizedModifiers(modifiers)
         var result: UInt32 = 0
@@ -20,6 +16,28 @@ public enum CarbonHotkeyPolicy {
         if normalized & (1 << 18) != 0 { result |= control }
         if normalized & (1 << 17) != 0 { result |= shift }
         return result
+    }
+}
+
+/// A local key monitor may briefly outlive the editor that installed it.
+public enum ShortcutRecordingPolicy {
+    public enum KeyAction: Equatable {
+        case pass
+        case cancelAndPass
+        case cancel
+        case record(modifiers: UInt)
+    }
+
+    public static func action(
+        activeGeneration: UInt?, monitorGeneration: UInt,
+        ownsKeyWindow: Bool, keyCode: UInt16, modifiers: UInt
+    ) -> KeyAction {
+        // Reopening even the same field starts a distinct editing session.
+        guard activeGeneration == monitorGeneration else { return .pass }
+        guard ownsKeyWindow else { return .cancelAndPass }
+        if keyCode == 53 { return .cancel }
+        let chord = AppShortcutPolicy.normalizedModifiers(modifiers)
+        return chord == 0 ? .pass : .record(modifiers: chord)
     }
 }
 
@@ -46,14 +64,9 @@ public enum TemporaryShortcutPolicy {
 /// After a Dock or shortcut reveal, return focus to the previous app instead of
 /// hiding EdgeStash (which would also hide Settings if it is key).
 public enum FocusReturnPolicy {
-    public static func shouldSchedule(settingsIsKey: Bool) -> Bool {
-        !settingsIsKey
-    }
-
-    /// A delayed collapse callback may run after the person has already
-    /// switched apps. In that case their newer focus choice wins.
-    public static func shouldReturnFocus(sourcePID: Int32, frontmostPID: Int32?) -> Bool {
-        frontmostPID == sourcePID
+    /// The caller observes application lifetime, not just a reusable PID.
+    public static func shouldReturnFocus(settingsIsKey: Bool, sourceIsFrontmost: Bool) -> Bool {
+        !settingsIsKey && sourceIsFrontmost
     }
 
     /// Dock / shortcut reveal may return focus. A user unminimize or hover

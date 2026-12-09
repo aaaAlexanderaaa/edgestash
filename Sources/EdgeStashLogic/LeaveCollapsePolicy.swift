@@ -1,4 +1,6 @@
+#if canImport(CoreGraphics)
 import CoreGraphics
+#endif
 import Foundation
 
 /// Leave-to-collapse rules for an expanded stash. Instant collapse on the

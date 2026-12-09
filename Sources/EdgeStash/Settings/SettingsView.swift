@@ -5,7 +5,13 @@ struct SettingsView: View {
     @Environment(\.colorScheme) private var colorScheme
     @StateObject private var appCatalog = AppCatalog()
     @ObservedObject private var preferences = Preferences.shared
-    @State private var selectedTab: SettingsTab = .apps
+    @State private var selectedTab: SettingsTab
+    let access: AccessibilityGrant
+
+    init(initialTab: SettingsTab, access: AccessibilityGrant) {
+        self.access = access
+        _selectedTab = State(initialValue: initialTab)
+    }
 
     private let railTabs = SettingsTab.allCases
 
@@ -13,11 +19,12 @@ struct SettingsView: View {
     private var detailContent: some View {
         switch selectedTab {
         case .apps:
-            AppsPage(appCatalog: appCatalog, preferences: preferences)
+            AppsPage(appCatalog: appCatalog, preferences: preferences, access: access,
+                     showAccess: { selectedTab = .system })
         case .behavior:
             BehaviorSettingsView(appCatalog: appCatalog, preferences: preferences)
         case .system:
-            SystemSettingsView(preferences: preferences)
+            SystemSettingsView(preferences: preferences, access: access, chooseApps: { selectedTab = .apps })
         case .about:
             AboutPage()
         }
@@ -38,15 +45,14 @@ struct SettingsView: View {
         }
         .frame(minHeight: 580, idealHeight: 640)
         .onAppear {
-            HaloController.shared.settingsVisibilityChanged(isVisible: true)
             HaloController.shared.settingsTabChanged(selectedTab)
         }
         .onChange(of: selectedTab) { tab in
+            if tab != .behavior { ChordRecorder.shared.end() }
             HaloController.shared.settingsTabChanged(tab)
         }
         .onDisappear {
             appCatalog.promoteEnabledApps()
-            HaloController.shared.settingsVisibilityChanged(isVisible: false)
         }
     }
 

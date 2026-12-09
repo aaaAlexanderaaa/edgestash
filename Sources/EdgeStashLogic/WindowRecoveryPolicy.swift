@@ -1,5 +1,7 @@
 import Foundation
+#if canImport(CoreGraphics)
 import CoreGraphics
+#endif
 
 public enum WindowOwnerObservation: Equatable {
     case owned, absent, differentProcess, unavailable

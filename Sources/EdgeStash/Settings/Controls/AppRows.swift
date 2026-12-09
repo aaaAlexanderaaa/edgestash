@@ -17,6 +17,9 @@ struct AppIdentityIcon: View {
 struct StashAppRow: View {
     let app: AppEntry
     @ObservedObject var preferences: Preferences
+    @Binding var isEnabled: Bool
+    let accessState: AccessibilityGrant.State
+    let showAccess: () -> Void
     @Environment(\.colorScheme) private var colorScheme
     @State private var showsBehavior = false
 
@@ -30,13 +33,24 @@ struct StashAppRow: View {
                         .lineLimit(1).truncationMode(.middle)
                 }
                 Spacer(minLength: 0)
-                Toggle(L10n.text("apps.enable"), isOn: Binding(
-                    get: { preferences.stashActive(bundleID: app.id) },
-                    set: { preferences.applyAppStash(bundleID: app.id, stashOn: $0,
-                                                      tint: preferences.tintKey(for: app.id)) }
-                ))
-                .toggleStyle(.switch)
-                .labelsHidden()
+                Toggle(L10n.text("apps.enable"), isOn: $isEnabled)
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .fixedSize()
+                    .accessibilityLabel(String(format: L10n.text("apps.enableFor"), app.name))
+            }
+            if isEnabled {
+                switch accessState {
+                case .controlling:
+                    Text(stashHint)
+                        .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                case .granted:
+                    Text(L10n.text("apps.awaitingControl")).font(.caption).foregroundStyle(.secondary)
+                case .permissionRequired:
+                    Button(L10n.text("apps.setUpAccess"), action: showAccess)
+                        .buttonStyle(.link)
+                }
             }
             StashAppearanceEditor(app: app, preferences: preferences)
             SettingsCard {
@@ -48,6 +62,15 @@ struct StashAppRow: View {
             }
         }
         .padding(.bottom, 2)
+    }
+
+    private var stashHint: String {
+        guard app.isRunning else { return String(format: L10n.text("apps.openToStash"), app.name) }
+        let side = preferences.snapPreference(for: app.id)
+        if side != "both", !canUseSnapChoice(side, dockSide: preferences.resolvedDockSide()) {
+            return L10n.text("apps.dockBlocksStash")
+        }
+        return L10n.text("apps.tryStash")
     }
 
     private var behaviorFields: some View {
@@ -62,10 +85,10 @@ struct StashAppRow: View {
                           leadingImage: edgeGlyphImage(side: side, colorScheme: colorScheme),
                           alignment: .trailing,
                           choices: snapSideChoices.map { key in
-                    MenuChoice(title: snapSideLabel(key),
-                               image: edgeGlyphImage(side: key, colorScheme: colorScheme,
-                                                     enabled: edgeIsFree(key, dockSide: dockSide)),
-                               isSelected: key == side, isEnabled: edgeIsFree(key, dockSide: dockSide)) {
+                    let available = canUseSnapChoice(key, dockSide: dockSide)
+                    return MenuChoice(title: snapSideLabel(key),
+                               image: edgeGlyphImage(side: key, colorScheme: colorScheme, enabled: available),
+                               isSelected: key == side, isEnabled: available) {
                         preferences.applySnapSide(bundleID: app.id, snapSide: key)
                     }
                 })

@@ -2,6 +2,78 @@ import Foundation
 import EdgeStashLogic
 
 func runReliabilityTests(_ expect: (Bool, String) -> Void) {
+    let laptop = DisplayGeometry(id: "laptop", frame: CGRect(x: 0, y: 0, width: 1440, height: 900))
+    let external = DisplayGeometry(id: "external", frame: CGRect(x: 1440, y: -200, width: 1920, height: 1080),
+        visibleFrame: CGRect(x: 1440, y: -168, width: 1856, height: 1048))
+    for screens in [[laptop, external], [external, laptop]] {
+        expect(RescueMatching.display(for: external.frame, in: screens) == external,
+               "an adjacent primary cannot steal a secondary display's crash recovery")
+    }
+    expect(RescueMatching.display(for: external.frame, in: [laptop]) == nil,
+           "a removed display's shared border is not a restoration destination")
+    let scaled = DisplayGeometry(id: "external", frame: CGRect(x: 1440, y: 0, width: 1280, height: 720))
+    let stranded = CGRect(x: 2740, y: 100, width: 500, height: 400)
+    expect(RescueMatching.display(for: external.frame, in: [laptop, scaled]) == scaled
+           && RescueMatching.hasUsablePlacement(stranded, on: external.frame)
+           && !RescueMatching.hasUsablePlacement(stranded, on: scaled.visibleFrame),
+           "a window in the old pixels of a scaled display still needs rescue")
+    let landed = RescueMatching.landingFrame(size: CGSize(width: 600, height: 400), edge: .right,
+        y: -300, on: external.visibleFrame)
+    expect(landed.minY == external.visibleFrame.minY && landed.size == CGSize(width: 600, height: 400)
+           && landed.maxX < external.visibleFrame.maxX && landed.minX > external.visibleFrame.minX,
+           "recovery keeps normal size and parks below the menu bar and clear of a side Dock")
+    expect(RescueMatching.landingFrame(size: CGSize(width: 2000, height: 1600), edge: .right, y: 800,
+        on: scaled.visibleFrame, scatterOrigin: CGPoint(x: 2000, y: 500)) == scaled.visibleFrame,
+           "a large fallback from another monitor fits the current usable area, not the first window's size")
+
+    let fixedMinimum = CGRect(origin: scaled.visibleFrame.origin, size: CGSize(width: 1600, height: 900))
+    expect(RescueMatching.hasUsablePlacement(fixedMinimum, on: scaled.visibleFrame)
+           && !RescueMatching.hasUsablePlacement(fixedMinimum.offsetBy(dx: 0, dy: -150), on: scaled.visibleFrame),
+           "a fixed-size window can be usable on a smaller screen, but not with its title bar stranded")
+
+    let press = CGPoint(x: 400, y: 80)
+    expect(!StashSessionPolicy.hasDragTranslation(from: press, to: press)
+           && !StashSessionPolicy.hasDragTranslation(from: press, to: CGPoint(x: 400.25, y: 80))
+           && StashSessionPolicy.hasDragTranslation(from: press, to: CGPoint(x: 401, y: 80)),
+           "a stationary click cannot start late drag checks; a short drag still can")
+    let flush = CGRect(x: 1200, y: 80, width: 240, height: 300)
+    func admits(_ release: CGPoint) -> Bool {
+        StashGeometryPolicy.pointerAllowsEdgeCapture(mouse: release, edge: .right,
+            displayFrame: laptop.frame, windowFrame: flush)
+    }
+    expect(admits(CGPoint(x: 1230, y: 84)) && admits(CGPoint(x: 1445, y: 40)),
+           "a title-bar release within the window or a small seam overshoot can capture")
+    expect(!admits(CGPoint(x: 2100, y: 40)) && !admits(CGPoint(x: 1445, y: -200)),
+           "another display beyond the seam or above it is not this display's bezel")
+
+    let shape = CGRect(x: laptop.frame.maxX, y: 80, width: 600, height: 400)
+    let saved = CGRect(x: laptop.frame.maxX - 600, y: 80, width: 600, height: 400)
+    func relaunchMatch(_ ids: [UInt32], complete: Bool, original: Bool = false) -> RescueMatching.Verdict {
+        RescueMatching.identify(recordedNumber: 12, recordedEdge: DisplayEdge.right.rawValue,
+            recordedFrame: saved, recordedDisplay: laptop.frame,
+            among: ids.map { .init(windowID: $0, frame: shape) },
+            allowRecordedNumberMatch: original, inventoryIsComplete: complete)
+    }
+    expect(relaunchMatch([15], complete: true) == .matched(15)
+           && relaunchMatch([15, 16], complete: true) == .unresolved
+           && relaunchMatch([15], complete: false) == .unresolved,
+           "a relaunch needs one plausible shape across all candidate processes, not one per process")
+    expect(relaunchMatch([12, 16], complete: false, original: true) == .matched(12),
+           "unreadable siblings do not discredit a verified current-process window number")
+
+    let desktop = RescueDesktop([laptop])
+    let firstKey = ScreenSetWindowKey(windowNumber: 41, bundleID: "one"), secondKey = ScreenSetWindowKey(windowNumber: 42, bundleID: "two")
+    let untouched = CGRect(x: 37, y: 81, width: 845, height: 500)
+    expect(desktop.exitFrame(untouched, key: firstKey, displayID: "gone", edge: .right) == untouched,
+           "a saved placement already on this desktop is not adjusted on exit")
+    let missing = CGRect(x: 1800, y: 80, width: 600, height: 380)
+    let one = desktop.exitFrame(missing, key: firstKey, displayID: "gone", edge: .right)
+    let two = desktop.exitFrame(missing, key: secondKey, displayID: "gone", edge: .right)
+    expect(one.map(desktop.contains) == true && two.map(desktop.contains) == true && one != two,
+           "quitting before display settle gives two stranded stashes distinct usable landings")
+    expect(RescueDesktop([]).exitFrame(missing, key: firstKey, displayID: "gone", edge: .right) == nil,
+           "without a desktop a release cannot apply stale off-screen coordinates")
+
     // reliability capture admission and explicit input identity.
     let frame = CGRect(x: 10, y: 10, width: 600, height: 400)
     func admission(standard: Bool = true, minimized: Bool? = false, fullscreen: Bool? = false,
@@ -20,8 +92,26 @@ func runReliabilityTests(_ expect: (Bool, String) -> Void) {
     expect(!AppShortcutPolicy.shouldCaptureIdleFrontWindow(hasIdleWindow: true, hasManagedWindow: true)
         && AppShortcutPolicy.targetExpanded(hasVisibleWindow: false, hasHiddenWindow: true) == true,
            "five-window app with two stashes opens those stashes without capturing the other three")
+    // The recorder uses a process-local key monitor; only its current field
+    // and key window are allowed to consume a chord.
+    func record(_ active: UInt?, monitor: UInt = 1, owner: Bool = true,
+                key: UInt16 = 8, flags: UInt = 1 << 20) -> ShortcutRecordingPolicy.KeyAction {
+        ShortcutRecordingPolicy.action(activeGeneration: active, monitorGeneration: monitor,
+                                      ownsKeyWindow: owner, keyCode: key, modifiers: flags)
+    }
+    expect(record(nil) == .pass && record(2, owner: false) == .pass,
+           "closed editor and stale callbacks neither write nor cancel a newer recording")
+    expect(record(2, monitor: 1, owner: true) == .pass && record(2, monitor: 1, key: 53) == .pass,
+           "after rearming the same field an old key or Escape cannot change the new session")
+    expect(record(1, owner: false) == .cancelAndPass && record(1, owner: false, key: 53) == .cancelAndPass,
+           "modified keys and Escape outside the originating key window remain with that window")
+    expect(record(1, key: 53) == .cancel && record(1, flags: 1 << 16) == .pass,
+           "Escape cancels the visible editor; unmodified typing is not a shortcut")
+    expect(record(2, monitor: 2, flags: (1 << 20) | (1 << 16)) == .record(modifiers: 1 << 20),
+           "only the current editor records, with transient modifier flags removed")
+
     for action in AllStashedDockAction.allCases {
-        expect(StashActivationPolicy.decision(kind: .unknown, hasOnDesktopWindow: false,
+        expect(StashActivationPolicy.decision(kind: .unknown,
             allStandardWindowsStashed: true, allStashedDock: action) == .doNotOpenStash,
                "notification or unknown activation never borrows the all-stashed Cmd-Tab policy")
     }

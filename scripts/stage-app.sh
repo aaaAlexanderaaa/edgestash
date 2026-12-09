@@ -70,6 +70,8 @@ if "$distribution"; then
 fi
 
 app_name="EdgeStash.app"
+recorder_name=EdgeStashPerformanceRecorder
+recorder_id=top.whatif.edgestash.performance-recorder
 dist="$root/dist"
 work=$(mktemp -d "${TMPDIR:-/tmp}/edgestash-stage.XXXXXX")
 trap 'rm -rf "$work"' EXIT
@@ -121,6 +123,10 @@ else
   xcrun swiftc "${flags[@]}" -module-name EdgeStash -I "$derived" -L "$derived" \
     -lEdgeStashLogic "${app_sources[@]}" "$derived/DisplaySpaceBridge.o" \
     -o "$product/Contents/MacOS/EdgeStash"
+  mkdir -p "$product/Contents/Helpers"
+  xcrun swiftc -swift-version 5 -target "$target" -O -parse-as-library \
+    "$root/scripts/PerformanceRecorderMain.swift" "$root/scripts/WindowServerIncident.swift" \
+    -o "$product/Contents/Helpers/$recorder_name"
   cp "$root/Sources/Info.plist" "$product/Contents/Info.plist"
   cp "$root/Sources/EdgeStash/AppIcon.icns" "$product/Contents/Resources/AppIcon.icns"
   printf 'APPL????' > "$product/Contents/PkgInfo"
@@ -133,6 +139,16 @@ fi
 
 app="$staged/$app_name"
 ditto "$product" "$app"
+recorder="$app/Contents/Helpers/$recorder_name"
+if [ ! -f "$recorder" ] || [ -L "$recorder" ] || [ ! -x "$recorder" ]; then
+  echo "packaged performance recorder is missing or not an executable" >&2
+  exit 1
+fi
+architecture=$(xcrun lipo -archs "$app/Contents/MacOS/EdgeStash")
+if [ "$(xcrun lipo -archs "$recorder")" != "$architecture" ]; then
+  echo "performance recorder architecture does not match EdgeStash" >&2
+  exit 1
+fi
 # Apply package metadata before signing. Optimization and local diagnostics
 # are independent: an explicit diagnostic Release retains all Release flags.
 /usr/libexec/PlistBuddy -c 'Delete :EdgeStashRuntimeDiagnostics' "$app/Contents/Info.plist" 2>/dev/null || true
@@ -143,6 +159,8 @@ mode="development"
 signing="ad-hoc (not a distribution identity)"
 notarization="not requested"
 if "$distribution"; then
+  codesign --force --sign "$EDGESTASH_SIGNING_IDENTITY" \
+    --identifier "$recorder_id" --options runtime --timestamp "$recorder"
   codesign --force --sign "$EDGESTASH_SIGNING_IDENTITY" \
     --identifier top.whatif.edgestash --options runtime --timestamp \
     --entitlements "$root/packaging/EdgeStash.entitlements" "$app"
@@ -178,6 +196,7 @@ if "$distribution"; then
   notarization="Accepted; ticket stapled and validated; Gatekeeper accepted"
 else
   # Make both build paths explicitly local; never reuse a distribution identity.
+  codesign --force --sign - --identifier "$recorder_id" "$recorder"
   codesign --force --sign - "$app"
   codesign --verify --deep --strict "$app"
 fi
@@ -185,7 +204,8 @@ fi
 ditto -c -k --keepParent "$app" "$staged/EdgeStash.zip"
 version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")
 build=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Contents/Info.plist")
-architecture=$(xcrun lipo -archs "$app/Contents/MacOS/EdgeStash")
+# Check the actual ZIP, not just its adjacent app; keep dist untouched on a bad archive.
+unzip -p "$staged/EdgeStash.zip" "$app_name/Contents/Helpers/$recorder_name" | cmp -s - "$recorder"
 
 {
   echo "open: $dist/$app_name"

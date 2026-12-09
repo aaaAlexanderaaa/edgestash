@@ -136,6 +136,9 @@ defect.
 The live merged rail always uses `merge-hit` as its window frame. Hover labels
 use a separate, mouse-transparent panel and update as soon as the hover target
 changes; they do not enlarge the interactive window or restart its dwell.
+Slots follow window height. Short slots borrow space from longer ones to reach
+44pt; if the rail cannot fit 44pt each, it divides evenly. The rail keeps the
+same footprint.
 
 Merged seam segments keep the same 28pt inward / 12pt overshoot approach band,
 partitioned by the merged segment layout. They participate in the engine's

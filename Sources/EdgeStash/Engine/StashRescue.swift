@@ -9,6 +9,16 @@ enum RescueTrigger {
 }
 
 enum StashRescue {
+    struct Deferred {
+        struct Match {
+            let app: NSRunningApplication
+            let windowID: UInt32
+        }
+
+        let dossier: RescueDossier
+        var match: Match? = nil
+    }
+
     @discardableResult
     static func persist(session: StashSession) -> Bool {
         guard let windowID = session.windowID,
@@ -48,15 +58,24 @@ enum StashRescue {
         Preferences.shared.removeRescueDossier(processID: processID, windowNumber: windowNumber)
     }
 
+    /// An empty desktop leaves these records for one retry after screen enumeration settles.
+    @discardableResult
     static func recoverPending(
         reason: String,
-        liveHolds: [SessionLifecyclePolicy.LiveRescueHold] = []
-    ) {
-        let preferences = Preferences.shared
-        guard preferences.hasPendingRescueDossiers() else { return }
+        subjectBundleID: String? = nil,
+        liveHolds: [SessionLifecyclePolicy.LiveRescueHold] = [],
+        resuming deferred: [Deferred]? = nil
+    ) -> [Deferred] {
+        let records = Preferences.shared.rescueDossiers
+        func includes(_ record: RescueDossier) -> Bool {
+            (subjectBundleID == nil || record.subject.bundleID == subjectBundleID)
+                && (deferred?.contains { $0.dossier == record } ?? true)
+        }
+        guard records.contains(where: includes) else { return [] }
 
         if !AccessibilityGrant.isTrusted(prompt: false) {
-            for dossier in preferences.rescueDossiers {
+            let eligible = records.filter(includes)
+            for dossier in eligible {
                 guard SessionLifecyclePolicy.shouldRestoreRescueRecord(
                     processID: dossier.subject.processID,
                     windowNumber: dossier.subject.windowNumber,
@@ -70,122 +89,197 @@ enum StashRescue {
                     _ = StashSurface.setAlpha(windowID: dossier.subject.windowNumber, alpha: 1)
                 }
             }
-            NSLog("[EdgeStash] rescue \(reason): AX untrusted, alpha-only for \(preferences.rescueDossiers.count) dossier(s)")
-            return
+            NSLog("[EdgeStash] rescue \(reason): AX untrusted, alpha-only for \(eligible.count) dossier(s)")
+            return []
         }
 
-        let queue = preferences.rescueDossiers.sorted { $0.recordedAt < $1.recordedAt }
-        let geometries = DisplayCatalog.adjacencyGeometries()
-        var onSet: [RescueDossier] = []
-        var offSet: [RescueDossier] = []
+        // Keep every pending slot in the layout. Only the requested app is
+        // touched on relaunch; its windows retain their original scatter slots.
+        let queue = records.sorted { $0.recordedAt < $1.recordedAt }
+        let desktop = RescueDesktop(DisplayCatalog.adjacencyGeometries())
+        var pending: [Deferred] = []
         for dossier in queue {
-            if displayStillPresent(dossier.placement.display.rect, in: geometries) {
-                onSet.append(dossier)
-            } else {
-                offSet.append(dossier)
+            let home = RescueMatching.display(for: dossier.placement.display.rect, in: desktop.displays)
+            // Reserve even another app's slot. A scoped relaunch must not shift
+            // the remaining windows, and a small first window cannot size the rest.
+            let key = ScreenSetWindowKey(windowNumber: dossier.subject.windowNumber, bundleID: dossier.subject.bundleID)
+            let slot = home == nil ? dossier.placement.frame.rect.flatMap { desktop.fallback(for: key, size: $0.size) } : nil
+            guard includes(dossier) else { continue }
+            let prior = deferred?.first { $0.dossier == dossier }
+            let match = recover(dossier, on: home ?? slot?.display, desktop: desktop, liveHolds: liveHolds,
+                                records: records, resuming: prior, scatterOrigin: slot?.origin)
+            if desktop.displays.isEmpty {
+                pending.append(Deferred(dossier: dossier, match: match ?? prior?.match))
             }
         }
-        for dossier in onSet {
-            _ = recover(dossier, liveHolds: liveHolds)
-        }
-        let scatterOrigins: [CGPoint]
-        if let host = geometries.max(by: {
-            $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height
-        }), !offSet.isEmpty {
-            let size = offSet.first.flatMap { $0.placement.frame.rect?.size } ?? CGSize(width: 640, height: 480)
-            scatterOrigins = ScreenSetPolicy.scatterOrigins(
-                count: offSet.count,
-                on: host.frame,
-                windowSize: size
+        return pending
+    }
+
+    private static func recover(
+        _ dossier: RescueDossier, on display: DisplayGeometry?, desktop: RescueDesktop,
+        liveHolds: [SessionLifecyclePolicy.LiveRescueHold], records: [RescueDossier],
+        resuming prior: Deferred?, scatterOrigin: CGPoint?
+    ) -> Deferred.Match? {
+        guard let target = target(for: dossier, desktop: desktop, liveHolds: liveHolds, records: records,
+                                  verifiedMatch: prior?.match) else { return nil }
+        let (app, element, windowID, frame) = target
+        let pid = app.processIdentifier
+        // A user may have already placed the window while the desktop was returning.
+        if prior != nil, desktop.contains(frame),
+           isVisiblyRestored(element, windowID: windowID, pid: pid, on: desktop.displays) {
+            Preferences.shared.removeRescueDossier(
+                processID: dossier.subject.processID, windowNumber: dossier.subject.windowNumber
             )
+            return nil
+        }
+        let alphaRestored = StashSurface.setAlpha(windowID: windowID, alpha: 1)
+        let unminimized: Bool
+        if StashAX.isMinimized(element) == false {
+            unminimized = true
         } else {
-            scatterOrigins = []
+            unminimized = StashAX.setMinimized(element, false)
         }
-        for (index, dossier) in offSet.enumerated() {
-            let origin = index < scatterOrigins.count ? scatterOrigins[index] : scatterOrigins.last
-            _ = recover(dossier, liveHolds: liveHolds, scatterOrigin: origin)
+        // WindowServer may be reconfiguring displays. Undo the hide above,
+        // but keep the dossier until there is a usable landing to confirm.
+        guard let display else { return Deferred.Match(app: app, windowID: windowID) }
+        // On-desktop geometry does not prove visibility: minimized seam
+        // windows retain that same frame, and alpha restoration can fail.
+        let alreadyPlaced = scatterOrigin == nil && RescueMatching.hasUsablePlacement(frame, on: display.visibleFrame)
+        let savedSize = dossier.placement.frame.rect?.size ?? frame.size
+        let placement = RescueMatching.landingFrame(
+            size: CGSize(width: savedSize.width > 1 ? savedSize.width : frame.width,
+                         height: savedSize.height > 1 ? savedSize.height : frame.height),
+            edge: DisplayEdge(rawValue: dossier.placement.edge) ?? .right,
+            y: dossier.landing.point.y, on: display.visibleFrame, scatterOrigin: scatterOrigin
+        )
+        let applied = alreadyPlaced ? (sized: true, moved: true) : StashAX.applyFrame(element, placement)
+        guard RescueMatching.recordIsSettled(moved: applied.moved, resized: applied.sized,
+                alphaRestored: alphaRestored, unminimized: unminimized),
+              isVisiblyRestored(element, windowID: windowID, pid: pid, on: [display]) else {
+            return nil
         }
+        Preferences.shared.removeRescueDossier(
+            processID: dossier.subject.processID, windowNumber: dossier.subject.windowNumber
+        )
+        return nil
     }
 
-    private static func displayStillPresent(_ saved: CGRect?, in geometries: [DisplayGeometry]) -> Bool {
-        guard let saved else { return false }
-        let tolerance = DisplayEdgePolicy.adjacencyTolerance
-        return geometries.contains { geometry in
-            let visible = saved.intersection(geometry.frame)
-            return visible.width > tolerance && visible.height > tolerance
-        }
-    }
-
-    @discardableResult
-    static func recover(
-        _ dossier: RescueDossier,
-        liveHolds: [SessionLifecyclePolicy.LiveRescueHold] = [],
-        scatterOrigin: CGPoint? = nil
+    static func isVisiblyRestored(
+        _ element: AXUIElement, windowID: UInt32, pid: pid_t, on displays: [DisplayGeometry]
     ) -> Bool {
-        guard SessionLifecyclePolicy.shouldRestoreRescueRecord(
-            processID: dossier.subject.processID,
-            windowNumber: dossier.subject.windowNumber,
-            liveHolds: liveHolds
-        ) else {
-            return false
-        }
-        for pid in restorationTargets(for: dossier) {
-            reviveApp(pid: pid)
-            let appElement = AXUIElementCreateApplication(pid)
-            guard let (element, windowID, frame) = locateRecordedWindow(in: appElement, dossier: dossier) else {
-                continue
-            }
-            // On-desktop geometry does not prove visibility: minimized seam
-            // windows retain that same frame, and alpha restoration can fail.
-            let alreadyPlaced = scatterOrigin == nil && dossier.placement.display.rect.map {
-                RescueMatching.shouldSkipRestoreBecauseAlreadyVisible(frame: frame, display: $0)
-                    && displayStillPresent($0, in: DisplayCatalog.adjacencyGeometries())
-            } == true
-            let placement = placementFrame(for: dossier, current: frame, scatterOrigin: scatterOrigin)
-            let alphaRestored = StashSurface.setAlpha(windowID: windowID, alpha: 1)
-            let unminimized: Bool
-            if StashAX.isMinimized(element) == false {
-                unminimized = true
-            } else {
-                unminimized = StashAX.setMinimized(element, false)
-            }
-            let applied = alreadyPlaced ? (sized: true, moved: true) : StashAX.applyFrame(element, placement)
-            if RescueMatching.recordIsSettled(
-                moved: applied.moved,
-                resized: applied.sized,
-                alphaRestored: alphaRestored,
-                unminimized: unminimized
-            ) {
-                Preferences.shared.removeRescueDossier(
-                    processID: dossier.subject.processID,
-                    windowNumber: dossier.subject.windowNumber
-                )
-                if pid != dossier.subject.processID {
-                    Preferences.shared.removeRescueDossier(processID: pid, windowNumber: windowID)
-                }
-                return true
-            }
-        }
-        return false
+        guard !displays.isEmpty, StashAX.isMinimized(element) == false,
+              let observed = StashAX.frame(of: element),
+              displays.contains(where: { RescueMatching.hasUsablePlacement(observed, on: $0.visibleFrame) }),
+              let alpha = StashSurface.recoverySurface(windowID: windowID, pid: pid)?.alpha else { return false }
+        return alpha >= 0.99
     }
 
-    /// Processes that may own the recorded window now: the recorded process
-    /// itself, plus any live process sharing the recorded bundle identifier
-    /// (the app may have relaunched under a new pid). Original pid first.
-    private static func restorationTargets(for dossier: RescueDossier) -> [pid_t] {
-        let alive = NSWorkspace.shared.runningApplications.filter { !$0.isTerminated }
-        let original = alive.first {
-            $0.processIdentifier == dossier.subject.processID
-                && recordedProcessIsStillSame(dossier)
-        }
-        let bundleKin = alive.filter {
-            $0.processIdentifier != original?.processIdentifier
-                && $0.bundleIdentifier == dossier.subject.bundleID
-        }
+    private typealias Window = (app: NSRunningApplication, element: AXUIElement, id: UInt32, frame: CGRect)
 
-        var targets: [pid_t] = original.map { [$0.processIdentifier] } ?? []
-        targets.append(contentsOf: bundleKin.map(\.processIdentifier))
-        return targets
+    private static func target(
+        for dossier: RescueDossier, desktop: RescueDesktop, liveHolds: [SessionLifecyclePolicy.LiveRescueHold],
+        records: [RescueDossier], verifiedMatch: Deferred.Match?
+    ) -> Window? {
+        let subject = dossier.subject
+        func available(_ pid: pid_t, _ id: UInt32) -> Bool {
+            SessionLifecyclePolicy.shouldRestoreRescueRecord(processID: pid, windowNumber: id, liveHolds: liveHolds)
+        }
+        guard available(subject.processID, subject.windowNumber) else { return nil }
+        if let verifiedMatch {
+            // The first pass may already have made this window visible. Recheck
+            // its identity and live ownership without asking it to look hidden.
+            let app = verifiedMatch.app
+            let pid = app.processIdentifier
+            let id = verifiedMatch.windowID
+            guard available(pid, id), !app.isTerminated, !app.isHidden,
+                  NSRunningApplication(processIdentifier: pid)?.isEqual(app) == true,
+                  StashSurface.belongsToProcess(windowID: id, pid: pid) else { return nil }
+            guard !records.contains(where: { other in
+                other != dossier && other.subject.processID == pid && other.subject.windowNumber == id
+                    && recordedProcessIsStillSame(other)
+            }) else { return nil }
+            let windows = StashAX.windows(of: AXUIElementCreateApplication(pid)).filter { StashAX.windowID(of: $0) == id }
+            guard windows.count == 1, let element = windows.first, StashAX.isStandardWindow(element),
+                  let frame = StashAX.frame(of: element) else { return nil }
+            return (app, element, id, frame)
+        }
+        let kin = NSWorkspace.shared.runningApplications.filter {
+            !$0.isTerminated && $0.bundleIdentifier == subject.bundleID
+        }
+        let original = kin.first { $0.processIdentifier == subject.processID && recordedProcessIsStillSame(dossier) }
+        let candidates = original.map { [$0] } ?? kin.filter {
+            $0.launchDate.map { $0 > dossier.recordedAt } == true
+        }
+        var match = locate(dossier, in: candidates, original: original)
+        var unhidden = false
+        if let original, match?.id != subject.windowNumber,
+           StashSurface.belongsToProcess(windowID: subject.windowNumber, pid: subject.processID) {
+            // A hidden application may omit its windows from AX. Only the
+            // original, positively owned number permits unhiding before a match.
+            let wasHidden = original.isHidden
+            if wasHidden, original.unhide() {
+                guard !original.isTerminated else { return nil }
+                unhidden = true
+                match = locate(dossier, in: [original], original: original)
+            }
+            guard match?.id == subject.windowNumber else {
+                if wasHidden {
+                    guard !original.isTerminated,
+                          StashSurface.belongsToProcess(windowID: subject.windowNumber, pid: subject.processID) else { return nil }
+                }
+                _ = StashSurface.setAlpha(windowID: subject.windowNumber, alpha: 1)
+                return nil
+            }
+        }
+        guard let match else { return nil }
+        let pid = match.app.processIdentifier
+        guard available(pid, match.id), StashSurface.belongsToProcess(windowID: match.id, pid: pid) else { return nil }
+        let exactOriginal = original?.processIdentifier == pid && match.id == subject.windowNumber
+        if !exactOriginal && records.contains(where: { other in
+            let owner = other.subject
+            guard owner.bundleID == subject.bundleID,
+                  owner.processID != subject.processID || owner.windowNumber != subject.windowNumber,
+                  available(owner.processID, owner.windowNumber) else { return false }
+            return couldOwn(match, dossier: other)
+        }) { return nil }
+        guard exactOriginal || needsRescue(match, on: desktop) else { return nil }
+        if !unhidden, match.app.isHidden {
+            // Showing an app can replace or reposition its windows.
+            guard match.app.unhide(), !match.app.isTerminated,
+                  StashAX.windowID(of: match.element) == match.id,
+                  let frame = StashAX.frame(of: match.element),
+                  StashSurface.belongsToProcess(windowID: match.id, pid: pid) else { return nil }
+            return (match.app, match.element, match.id, frame)
+        }
+        return match
+    }
+
+    // A new display can make the old stashing position usable. Don't adopt
+    // an ordinary window there unless it still shows evidence of a hide.
+    private static func needsRescue(_ window: Window, on desktop: RescueDesktop) -> Bool {
+        if window.app.isHidden { return true }
+        if desktop.isOffscreenForShapeMatch(window.frame) { return true }
+        if StashAX.isMinimized(window.element) == true { return true }
+        let surface = StashSurface.recoverySurface(windowID: window.id, pid: window.app.processIdentifier)
+        guard let alpha = surface?.alpha else { return false }
+        return alpha < 0.99
+    }
+
+    /// A shape match must be unique in both directions: one window for the
+    /// dossier, and no other pending dossier that could own that window.
+    private static func couldOwn(_ window: Window, dossier: RescueDossier) -> Bool {
+        let owner = dossier.subject
+        if recordedProcessIsStillSame(dossier) {
+            guard window.app.processIdentifier == owner.processID else { return false }
+            if window.id == owner.windowNumber { return true }
+            if StashSurface.belongsToProcess(windowID: owner.windowNumber, pid: owner.processID) { return false }
+        } else {
+            guard let launched = window.app.launchDate, launched > dossier.recordedAt else { return false }
+        }
+        guard let frame = dossier.placement.frame.rect, let display = dossier.placement.display.rect else { return false }
+        return RescueMatching.resemblesRecordedWindow(frame: window.frame,
+            record: .init(windowID: owner.windowNumber, edge: dossier.placement.edge,
+                          visibleFrame: frame, displayFrame: display))
     }
 
     private static func recordedProcessIsStillSame(_ dossier: RescueDossier) -> Bool {
@@ -196,115 +290,41 @@ enum StashRescue {
         )
     }
 
-    private static func reviveApp(pid: pid_t) {
-        guard let app = NSRunningApplication(processIdentifier: pid), app.isHidden else { return }
-        app.unhide()
-    }
-
-    /// Prefers the recorded window number; otherwise accepts a single
-    /// plausible shape-match decided by the matching policy.
-    private static func locateRecordedWindow(
-        in appElement: AXUIElement,
-        dossier: RescueDossier
-    ) -> (element: AXUIElement, windowID: UInt32, frame: CGRect)? {
-        guard let savedFrame = dossier.placement.frame.rect,
-              let savedDisplay = dossier.placement.display.rect else {
+    /// A verified original ID wins even with unreadable siblings. A geometric
+    /// fallback needs one unambiguous window across the entire candidate set.
+    private static func locate(
+        _ dossier: RescueDossier, in apps: [NSRunningApplication], original: NSRunningApplication?
+    ) -> Window? {
+        guard let savedFrame = dossier.placement.frame.rect, let savedDisplay = dossier.placement.display.rect else {
             return nil
         }
-        var sightings: [(AXUIElement, UInt32, CGRect)] = []
-        var candidates: [RescueMatching.Candidate] = []
-        for window in StashAX.windows(of: appElement) where StashAX.isStandardWindow(window) {
-            guard let frame = StashAX.frame(of: window) else { continue }
-            let windowID = StashAX.windowID(of: window)
-            candidates.append(.init(windowID: windowID, frame: frame))
-            if let windowID {
-                sightings.append((window, windowID, frame))
+        var sightings: [Window] = []
+        var complete = true
+        for app in apps {
+            let appElement = AXUIElementCreateApplication(app.processIdentifier)
+            guard let windows = StashAX.windowsResult(of: appElement).value else { complete = false; continue }
+            if app.processIdentifier == original?.processIdentifier,
+               let exact = windows.first(where: { StashAX.windowID(of: $0) == dossier.subject.windowNumber }) {
+                guard StashAX.isStandardWindow(exact), let frame = StashAX.frame(of: exact) else { return nil }
+                return (app, exact, dossier.subject.windowNumber, frame)
+            }
+            for window in windows {
+                guard let subrole = StashAX.string(window, kAXSubroleAttribute as String) else { complete = false; continue }
+                guard subrole == kAXStandardWindowSubrole else { continue }
+                guard let id = StashAX.windowID(of: window), let frame = StashAX.frame(of: window) else {
+                    complete = false
+                    continue
+                }
+                sightings.append((app, window, id, frame))
             }
         }
-
         let verdict = RescueMatching.identify(
-            recordedNumber: dossier.subject.windowNumber,
-            recordedEdge: dossier.placement.edge,
-            recordedFrame: savedFrame,
-            recordedDisplay: savedDisplay,
-            among: candidates,
-            allowRecordedNumberMatch: {
-                var pid: pid_t = 0
-                return AXUIElementGetPid(appElement, &pid) == .success
-                    && pid == dossier.subject.processID && recordedProcessIsStillSame(dossier)
-            }()
+            recordedNumber: dossier.subject.windowNumber, recordedEdge: dossier.placement.edge,
+            recordedFrame: savedFrame, recordedDisplay: savedDisplay,
+            among: sightings.map { .init(windowID: $0.id, frame: $0.frame) },
+            allowRecordedNumberMatch: false, inventoryIsComplete: complete
         )
-        switch verdict {
-        case .matched(let windowID):
-            return sightings.first { $0.1 == windowID }.map { ($0.0, $0.1, $0.2) }
-        case .unresolved:
-            return nil
-        }
-    }
-
-    /// Restored windows park one-sixteenth of the display width in from the
-    /// stash edge (clamped to 24–120pt) so they sit clear of the edge marker
-    /// on every display size, and keep a title-bar height of vertical guard
-    /// below the menu bar.
-    private static func edgeRestInset(for screenWidth: CGFloat) -> CGFloat {
-        min(120, max(24, screenWidth / 16))
-    }
-
-    private static let titleBarGuard: CGFloat = 28
-
-    private static func placementFrame(
-        for dossier: RescueDossier,
-        current: CGRect,
-        scatterOrigin: CGPoint? = nil
-    ) -> CGRect {
-        guard let visible = dossier.placement.frame.rect,
-              let display = dossier.placement.display.rect else {
-            return current
-        }
-        let width = savedDimension(visible.width, or: current.width)
-        let height = savedDimension(visible.height, or: current.height)
-        if let scatterOrigin {
-            return CGRect(origin: scatterOrigin, size: CGSize(width: width, height: height))
-        }
-        let screens = NSScreen.screens
-        let primaryHeight = DisplayCatalog.primaryHeight(screens: screens)
-        let screenFrame = screens.first {
-            $0.frame.intersects(
-                StashGeometryPolicy.appKitRect(fromQuartz: display, primaryHeight: primaryHeight)
-                    .insetBy(dx: -StashGeometryPolicy.captureBand, dy: -StashGeometryPolicy.captureBand)
-            )
-        }.map {
-            StashGeometryPolicy.cgRect(fromAppKit: $0.frame, primaryHeight: primaryHeight)
-        }
-        guard let screenFrame else {
-            let geometries = DisplayCatalog.adjacencyGeometries(screens: screens)
-            if let host = geometries.first {
-                let origin = ScreenSetPolicy.scatterOrigins(
-                    count: 1,
-                    on: host.frame,
-                    windowSize: CGSize(width: width, height: height)
-                ).first ?? host.frame.origin
-                return CGRect(origin: origin, size: CGSize(width: width, height: height))
-            }
-            return current
-        }
-        let restInset = edgeRestInset(for: screenFrame.width)
-        let clampedY = min(
-            max(dossier.landing.point.y, screenFrame.minY + titleBarGuard),
-            max(screenFrame.minY, screenFrame.maxY - height - titleBarGuard)
-        )
-        let x: CGFloat
-        if dossier.placement.edge == DisplayEdge.left.rawValue {
-            x = screenFrame.minX + restInset
-        } else {
-            x = screenFrame.maxX - width - restInset
-        }
-        return CGRect(x: x, y: clampedY, width: width, height: height)
-    }
-
-    /// A stored dimension of zero or one is a placeholder, not a real size;
-    /// fall back to what the window measures right now.
-    private static func savedDimension(_ stored: CGFloat, or measured: CGFloat) -> CGFloat {
-        stored > 1 ? stored : measured
+        guard case let .matched(id) = verdict else { return nil }
+        return sightings.first { $0.id == id }
     }
 }

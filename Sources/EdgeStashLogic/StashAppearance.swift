@@ -1,8 +1,44 @@
 import Foundation
+#if canImport(CoreGraphics)
 import CoreGraphics
+#endif
 
 public enum StashMaterial: String, CaseIterable, Codable {
     case glass, enamel, glow, prism
+}
+
+/// The picker order and the stored names describe the same named accents.
+public enum StashTintPreset: String, CaseIterable {
+    case adaptive, ivory, graphite, amber, gold, moss, azure, violet, rose, crimson
+
+    public var hueDegrees: CGFloat? {
+        switch self {
+        case .amber: return 32
+        case .gold: return 48
+        case .moss: return 140
+        case .azure: return 207
+        case .violet: return 268
+        case .rose: return 334
+        case .crimson: return 356
+        case .adaptive, .ivory, .graphite: return nil
+        }
+    }
+
+    public static func restoredToken(_ value: String) -> String {
+        if Self(rawValue: value) != nil || value.hasPrefix("#") { return value }
+        if value.hasPrefix("custom_") { return "#" + value.dropFirst("custom_".count) }
+        switch value {
+        case "white": return Self.ivory.rawValue
+        case "black": return Self.graphite.rawValue
+        case "blue": return Self.azure.rawValue
+        case "green": return Self.moss.rawValue
+        case "red": return Self.crimson.rawValue
+        case "yellow", "orange": return Self.amber.rawValue
+        case "purple": return Self.violet.rawValue
+        case "pink": return Self.rose.rawValue
+        default: return Self.adaptive.rawValue
+        }
+    }
 }
 
 public enum StashWindowMotion: String, CaseIterable, Codable {

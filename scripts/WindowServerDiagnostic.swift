@@ -259,6 +259,8 @@ private enum Main {
         do {
             let args = Array(CommandLine.arguments.dropFirst())
             switch args.first {
+            case "comparison-summary": try WindowServerComparison.run(arguments: Array(args.dropFirst()))
+            case "watch": try WindowServerIncident.run(arguments: Array(args.dropFirst()))
             case "snapshot": try snapshot()
             case "subject-pids":
                 let pids = rescueSubjects().compactMap { subject -> Int32? in
@@ -283,7 +285,7 @@ private enum Main {
                 app.delegate = probe
                 app.run()
                 withExtendedLifetime(probe) {}
-            default: throw NSError(domain: "Use snapshot, measure SECONDS PID..., or occlusion-probe", code: 1)
+            default: throw NSError(domain: "Use watch --output DIR [--seconds N --interval N --threshold N --after N], snapshot, subject-pids, measure SECONDS PID..., comparison-summary DIR WINDOWSERVER_PID EDGESTASH_PID, or occlusion-probe", code: 1)
             }
         } catch {
             FileHandle.standardError.write(Data("Diagnostic failed: \(error)\n".utf8))

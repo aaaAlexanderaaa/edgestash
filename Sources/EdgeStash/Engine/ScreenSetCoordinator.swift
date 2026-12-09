@@ -30,6 +30,11 @@ final class ScreenSetCoordinator {
 
     static var blocksUserGeometry: Bool { isApplying || isQuiet || isReconfiguringDisplays }
 
+    /// Quartz reports the previous desktop until native reconfiguration completes.
+    static func releaseDesktop(_ displays: @autoclosure () -> [DisplayGeometry] = DisplayCatalog.adjacencyGeometries()) -> RescueDesktop {
+        RescueDesktop(isReconfiguringDisplays ? [] : displays())
+    }
+
     private var memory: ScreenSetMemoryCoordinator?
     private var committedFingerprint: ScreenSetFingerprint? { memory?.observation.fingerprint }
     private var lastObserved: ScreenSetObservation?
@@ -95,6 +100,9 @@ final class ScreenSetCoordinator {
     func handleDisplayReconfiguration(display: CGDirectDisplayID, began: Bool, flags: UInt32) {
         if began {
             Self.isReconfiguringDisplays = true
+            // Don't apply the previous layout in the middle of a new display change.
+            settleWork?.cancel()
+            settleWork = nil
             diagnose("display.reconfig-begin", ["cgDisplay": display, "flags": flags])
         } else {
             Self.isReconfiguringDisplays = false
@@ -126,6 +134,7 @@ final class ScreenSetCoordinator {
     func noteScreensDidSleep() {
         diagnose("power.screens-did-sleep")
         power.screensDidSleep()
+        wakeSubsetSince = nil
         if preSleepFingerprint == nil { preSleepFingerprint = committedFingerprint }
         beginQuiet()
         settleWork?.cancel()
@@ -141,8 +150,7 @@ final class ScreenSetCoordinator {
             preSleepFingerprint = committedFingerprint
         }
         Self.isQuiet = true
-        rememberObservation()
-        scheduleSettle()
+        scheduleSettle(observing: Self.metrics())
     }
 
     func noteTopologyChanged(sessions: @escaping () -> [StashSession]) {
@@ -152,8 +160,7 @@ final class ScreenSetCoordinator {
             return
         }
         beginQuiet()
-        rememberObservation()
-        scheduleSettle()
+        scheduleSettle(observing: Self.metrics())
     }
 
     func recordPlacement(of session: StashSession, sessions: [StashSession]) {
@@ -184,9 +191,8 @@ final class ScreenSetCoordinator {
            session.pendingScreenSetRecovery == nil, session.pendingVisibleFallbackOrigin == nil {
             // A failed first capture can leave a visibility debt after its
             // disputed AX binding is replaced. Finish release, never re-stash.
-            session.shutdown(event: .miniaturized)
-        }
-        if session.pendingVisibleFallbackOrigin != nil {
+            session.shutdown(event: .visibleFallback)
+        } else if session.isIdle, session.pendingVisibleFallbackOrigin != nil {
             let applying = Self.isApplying
             Self.isApplying = true
             session.completePendingVisibleFallback()
@@ -194,15 +200,13 @@ final class ScreenSetCoordinator {
         }
         let key = ScreenSetWindowKey(windowNumber: number, bundleID: session.bundleID)
         if let intent = restorationRetry.intent(for: key) { session.retainRecoveryIntent(intent) }
-        restorationRetry.controlBecameReady(key)
-        scheduleRestorationRetry()
+        if restorationRetry.controlBecameReady(key) { scheduleRestorationRetry() }
     }
 
     func cancelRestoration(of session: StashSession) {
         guard let number = session.windowID else { return }
         let key = ScreenSetWindowKey(windowNumber: number, bundleID: session.bundleID)
-        restorationRetry.remove(key)
-        scheduleRestorationRetry()
+        if restorationRetry.remove(key) { scheduleRestorationRetry() }
     }
 
     /// AX moved can arrive before the screen-parameter notification. Compare
@@ -239,13 +243,9 @@ final class ScreenSetCoordinator {
         Self.isQuiet = true
     }
 
-    private func rememberObservation() {
-        lastObserved = Self.metrics()
-    }
-
-    private func scheduleSettle() {
+    private func scheduleSettle(observing snapshot: ScreenSetObservation) {
         settleWork?.cancel()
-        let snapshot = Self.metrics()
+        lastObserved = snapshot
         let delay = ScreenSetSettlePolicy.delay(
             wakePass: wakePass,
             isShrinkFromCommitted: ScreenSetSettlePolicy.isShrink(
@@ -289,8 +289,7 @@ final class ScreenSetCoordinator {
             noteDidWake(sessions: sessionSource ?? { [] })
             return
         case .reschedule:
-            lastObserved = snapshot
-            scheduleSettle()
+            scheduleSettle(observing: snapshot)
         case .apply:
             settleWork = nil
             settleScheduledAt = nil
@@ -305,7 +304,7 @@ final class ScreenSetCoordinator {
 
     private func finishWake(snapshot: ScreenSetObservation) {
         // An empty enumeration cannot complete wake or consume its baseline.
-        guard !snapshot.displays.isEmpty else { scheduleSettle(); return }
+        guard !snapshot.displays.isEmpty else { scheduleSettle(observing: snapshot); return }
         let baseline = preSleepFingerprint ?? committedFingerprint
         let preIDs = baseline.map { Set($0.displayIDs) }
         let currentIDs = Set(snapshot.fingerprint.displayIDs)
@@ -333,7 +332,7 @@ final class ScreenSetCoordinator {
         switch decision {
         case .waitLonger:
             Self.isQuiet = true
-            scheduleSettle()
+            scheduleSettle(observing: snapshot)
         case .keepPreSleep:
             clearWake()
             apply(snapshot: snapshot, keepMissingDisplay: knownBuiltinID, afterWake: true)
@@ -351,7 +350,7 @@ final class ScreenSetCoordinator {
 
     private func apply(snapshot: ScreenSetObservation, keepMissingDisplay: String? = nil, afterWake: Bool = false) {
         // An empty enumeration is not a desktop on which restoration can work.
-        guard !snapshot.displays.isEmpty else { scheduleSettle(); return }
+        guard !snapshot.displays.isEmpty else { scheduleSettle(observing: snapshot); return }
         let sessions = sessionSource?() ?? []
         let previousKey = memory?.memoryFingerprint
         let previousObservation = memory?.observation
@@ -387,7 +386,8 @@ final class ScreenSetCoordinator {
         for session in sessions {
             guard let pending = session.pendingScreenSetRecovery,
                   restorationRetry.intent(for: pending.placement.key) == nil else { continue }
-            session.cancelPendingRecovery()
+            // The old stash target is gone. Its window may still need a visible landing.
+            session.cancelPendingPlacement()
         }
 
         Self.isApplying = true
@@ -400,12 +400,21 @@ final class ScreenSetCoordinator {
             onSettled?(true)
             scheduleRestorationRetry()
         }
+        guard !targets.isEmpty || !plan.release.isEmpty || sessions.contains(where: {
+            $0.isManaged || $0.pendingVisibleFallbackOrigin != nil
+        }) else { return }
         StashSession.withSharedRecoverySnapshot {
-            var toScatter = sessions.filter { session in
-                guard let number = session.windowID else { return false }
-                return plan.release.contains(ScreenSetWindowKey(windowNumber: number, bundleID: session.bundleID))
-            }
+            let desktopChanged = previousObservation?.displays != snapshot.displays
+            var toScatter: [StashSession] = []
             var applied = Set<ScreenSetWindowKey>()
+            func needsLanding(_ session: StashSession) -> Bool {
+                guard let number = session.windowID else { return false }
+                let key = ScreenSetWindowKey(windowNumber: number, bundleID: session.bundleID)
+                if plan.release.contains(key) { return true }
+                guard session.pendingVisibleFallbackOrigin != nil else { return false }
+                if session.awaitingWindowControl { return desktopChanged }
+                return session.isIdle && !applied.contains(key)
+            }
             for slot in targets {
                 guard let edge = DisplayEdge(rawValue: slot.edge) else { continue }
                 guard let session = sessions.first(where: { $0.bundleID == slot.bundleID && $0.windowID == slot.windowNumber }) else {
@@ -437,7 +446,7 @@ final class ScreenSetCoordinator {
                 diagnoseRecoveryResult("session.restore-result", session: session, slot: slot, result: result)
             }
             for session in sessions where session.isManaged {
-                guard !toScatter.contains(where: { $0 === session }),
+                guard !needsLanding(session), !toScatter.contains(where: { $0 === session }),
                       let slot = session.screenSetSlot,
                       !applied.contains(slot.key), restorationRetry.intent(for: slot.key) == nil,
                       plan.refresh.contains(slot.key) || session.needsScreenSetRepair else { continue }
@@ -457,7 +466,7 @@ final class ScreenSetCoordinator {
                 }
                 diagnoseRecoveryResult("session.refresh-result", session: session, slot: slot, result: result)
             }
-            scatterLeavingStash(toScatter, on: snapshot.displays)
+            scatterLeavingStash(toScatter + sessions.filter(needsLanding), on: snapshot.displays)
         }
     }
 
@@ -540,6 +549,7 @@ final class ScreenSetCoordinator {
             if lhs.bundleID != rhs.bundleID { return lhs.bundleID < rhs.bundleID }
             return (lhs.windowID ?? 0) < (rhs.windowID ?? 0)
         }
+        lazy var desktop = Self.releaseDesktop(displays)
         for session in ordered {
             guard let number = session.windowID else { continue }
             let key = ScreenSetWindowKey(windowNumber: number, bundleID: session.bundleID)
@@ -552,7 +562,7 @@ final class ScreenSetCoordinator {
                            height: min(rawSize.height, $0.visibleFrame.height))
                 } ?? rawSize
                 let intent = restorationRetry.intent(for: key)
-                session.leaveStash(to: origin, maxSize: clampedSize, preservingRecovery: intent)
+                session.leaveStash(to: origin, maxSize: clampedSize, preservingRecovery: intent, on: desktop)
             }
         }
     }

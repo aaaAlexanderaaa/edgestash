@@ -4,10 +4,12 @@ import SwiftUI
 struct AppsPage: View {
     @ObservedObject var appCatalog: AppCatalog
     @ObservedObject var preferences: Preferences
+    @ObservedObject var access: AccessibilityGrant
+    let showAccess: () -> Void
     @Environment(\.settingsPageWidth) private var pageWidth
     @State private var searchText = ""
     @State private var selectedBundleID: String?
-    @State private var showsDefaults = false
+    @State private var showsSharedSettings = false
 
     private var visibleApps: [AppEntry] {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -17,31 +19,39 @@ struct AppsPage: View {
         }
     }
 
-    private var selectedApp: AppEntry? {
-        visibleApps.first { $0.id == selectedBundleID } ?? visibleApps.first
+    private func enablement(for app: AppEntry) -> Binding<Bool> {
+        Binding(get: { preferences.stashActive(bundleID: app.id) }, set: { enabled in
+            selectedBundleID = app.id
+            preferences.applyAppStash(bundleID: app.id, stashOn: enabled, tint: preferences.tintKey(for: app.id))
+        })
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        let matches = visibleApps
+        let selected = matches.first { $0.id == selectedBundleID } ?? matches.first
+        return VStack(alignment: .leading, spacing: 0) {
             SettingsPageHeader(tab: .apps)
-            DisclosureGroup(isExpanded: $showsDefaults) {
-                StripDefaultsCard(appCatalog: appCatalog, preferences: preferences)
+            DisclosureGroup(isExpanded: $showsSharedSettings) {
+                SharedAppSettingsCard(preferences: preferences)
                     .padding(.top, 8)
             } label: {
-                Text(L10n.appsDefaultsCard).font(.subheadline.weight(.medium))
+                Text(L10n.appsSharedSettings).font(.subheadline.weight(.medium))
             }
             .padding(.horizontal, SettingsTheme.Space.page)
             .padding(.bottom, 16)
 
             HStack(alignment: .top, spacing: 16) {
-                applicationList
+                applicationList(matches, selectedID: selected?.id)
                     .frame(width: pageWidth < 620 ? 150 : 178)
                 ScrollView {
-                    if let app = selectedApp {
-                        StashAppRow(app: app, preferences: preferences)
+                    if let app = selected {
+                        StashAppRow(app: app, preferences: preferences, isEnabled: enablement(for: app),
+                                    accessState: access.state, showAccess: showAccess)
                             .id(app.id)
+                    } else if appCatalog.apps.isEmpty {
+                        SettingsEmptyState(symbol: "macwindow", message: L10n.appsEmptyHint)
                     } else {
-                        SettingsEmptyState(symbol: "sidebar.left", message: L10n.text("apps.selectApp"))
+                        SettingsEmptyState(symbol: "magnifyingglass", message: L10n.appsSearchEmpty)
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -50,20 +60,24 @@ struct AppsPage: View {
             .padding(.bottom, SettingsTheme.Space.page)
         }
         .onAppear {
-            selectedBundleID = selectedApp?.id
+            if selectedBundleID == nil { selectedBundleID = selected?.id }
         }
-        .onChange(of: visibleApps.map(\.id)) { _ in
-            if !visibleApps.contains(where: { $0.id == selectedBundleID }) {
-                selectedBundleID = visibleApps.first?.id
-            }
+        .onChange(of: appCatalog.apps.map(\.id)) { ids in
+            if !ids.contains(where: { $0 == selectedBundleID }) { selectedBundleID = ids.first }
         }
     }
 
-    private var applicationList: some View {
+    private func applicationList(_ matches: [AppEntry], selectedID: String?) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
                 TextField(L10n.appsSearch, text: $searchText).textFieldStyle(.plain)
+                if !searchText.isEmpty {
+                    Button { searchText = "" } label: { Image(systemName: "xmark.circle.fill") }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel(L10n.text("apps.clearSearch"))
+                        .help(L10n.text("apps.clearSearch"))
+                }
             }
             .font(.subheadline)
             .padding(8)
@@ -72,14 +86,10 @@ struct AppsPage: View {
 
             ScrollView {
                 LazyVStack(spacing: 3) {
-                    ForEach(visibleApps) { app in
+                    ForEach(matches) { app in
                         HStack(spacing: 2) {
-                            TickBox(isOn: Binding(
-                                get: { preferences.stashActive(bundleID: app.id) },
-                                set: { preferences.applyAppStash(bundleID: app.id, stashOn: $0,
-                                                                  tint: preferences.tintKey(for: app.id)) }
-                            ))
-                            .accessibilityLabel(L10n.text("apps.enable") + " " + app.name)
+                            TickBox(isOn: enablement(for: app))
+                                .accessibilityLabel(String(format: L10n.text("apps.enableFor"), app.name))
                             Button { selectedBundleID = app.id } label: {
                                 HStack(spacing: 7) {
                                     AppIdentityIcon(app: app).frame(width: 22, height: 22)
@@ -90,15 +100,11 @@ struct AppsPage: View {
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
-                            .accessibilityAddTraits(selectedApp?.id == app.id ? .isSelected : [])
+                            .accessibilityAddTraits(selectedID == app.id ? .isSelected : [])
                         }
                         .padding(.horizontal, 5)
-                        .background(selectedApp?.id == app.id ? Color.accentColor.opacity(0.12) : .clear)
+                        .background(selectedID == app.id ? Color.accentColor.opacity(0.12) : .clear)
                         .clipShape(RoundedRectangle(cornerRadius: 8))
-                    }
-                    if visibleApps.isEmpty {
-                        SettingsEmptyState(symbol: "magnifyingglass", message: appCatalog.apps.isEmpty
-                            ? L10n.appsEmptyHint : L10n.appsSearchEmpty)
                     }
                 }
             }
@@ -110,14 +116,13 @@ struct AppsPage: View {
     }
 }
 
-private struct StripDefaultsCard: View {
-    @ObservedObject var appCatalog: AppCatalog
+private struct SharedAppSettingsCard: View {
     @ObservedObject var preferences: Preferences
 
     var body: some View {
-        let enabledApps = appCatalog.apps.filter { preferences.stashActive(bundleID: $0.id) }
-        let edgeState = uniformEdgeChoice(among: enabledApps)
-        let sharedEdgeChoice = edgeState.choice
+        let sides = Set(preferences.appProfiles.values.lazy.filter(\.stashOn).map { Preferences.normalizeSnapSide($0.sides) })
+        let commonSide = sides.count == 1 ? sides.first : nil
+        let sideTitle = commonSide.map(snapSideLabel) ?? L10n.text(sides.isEmpty ? "apps.noEnabledApps" : "apps.edgesMixed")
         let dockSide = preferences.resolvedDockSide()
         let probedDockSide = Preferences.detectedDockSide()
 
@@ -125,37 +130,33 @@ private struct StripDefaultsCard: View {
             VStack(alignment: .leading, spacing: 16) {
                 HStack {
                     VStack(alignment: .leading, spacing: 4) {
-                        HStack(spacing: 6) {
-                            Text(L10n.appsUniformEdges)
-                                .font(.headline)
-                            NoteBadge(note: L10n.appsUniformEdgesNote)
-                        }
-                        Text(L10n.appsUniformEdgesApply)
+                        Text(L10n.appsBulkSides).font(.headline)
+                        Text(L10n.appsBulkSidesScope)
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
                     FieldMenu(
-                        title: edgeState.isMixed ? L10n.text("apps.edgesMixed") : snapSideLabel(sharedEdgeChoice),
+                        title: sideTitle,
                         minWidth: defaultsFieldWidth,
-                        leadingImage: edgeGlyphImage(side: sharedEdgeChoice, colorScheme: colorScheme),
+                        leadingImage: commonSide.map { edgeGlyphImage(side: $0, colorScheme: colorScheme) },
                         alignment: .trailing,
                         choices: snapSideChoices.map { key in
-                            let usable = edgeIsFree(key, dockSide: dockSide)
+                            let usable = canUseSnapChoice(key, dockSide: dockSide)
                             return MenuChoice(
                                 title: snapSideLabel(key),
                                 image: edgeGlyphImage(side: key, colorScheme: colorScheme, enabled: usable),
-                                isSelected: !edgeState.isMixed && key == sharedEdgeChoice,
+                                isSelected: commonSide == key,
                                 isEnabled: usable
                             ) {
-                                preferences.applyGlobalSnapSide(key)
+                                preferences.setSnapSideForEnabledApps(key)
                             }
                         }
                     )
+                    .disabled(sides.isEmpty)
                 }
 
-                if !edgeState.isMixed,
-                   let note = dockConflictNote(for: sharedEdgeChoice, dockSide: dockSide) {
+                if let commonSide, let note = dockConflictNote(for: commonSide, dockSide: dockSide) {
                     Text(note)
                         .font(.caption)
                         .foregroundStyle(SettingsTheme.ColorToken.rail)
@@ -193,16 +194,4 @@ private struct StripDefaultsCard: View {
 
     @Environment(\.colorScheme) private var colorScheme
 
-    private struct UniformEdgeState {
-        let choice: String
-        let isMixed: Bool
-    }
-
-    private func uniformEdgeChoice(among apps: [AppEntry]) -> UniformEdgeState {
-        let choices = Set(apps.map { preferences.snapPreference(for: $0.id) })
-        if choices.count == 1, let only = choices.first {
-            return UniformEdgeState(choice: only, isMixed: false)
-        }
-        return UniformEdgeState(choice: "both", isMixed: choices.count > 1)
-    }
 }

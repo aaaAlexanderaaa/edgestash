@@ -87,7 +87,8 @@ extension StashSession {
 
     func startLeaveWatch() {
         leaveTimer?.invalidate()
-        lastLeaveFrameReadAt = .distantPast
+        outsideSince = nil
+        leaveFrameSample = nil
         lastLeaveMouseLocation = nil
         lastLeaveSiblingCheckResult = false
         leaveTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
@@ -174,8 +175,7 @@ extension StashSession {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
             guard let self, self.focusReturn.consume(ticket, phase: self.phase, busy: self.busy) else { return }
             let context = self.focusContext?()
-            StashFocusReturn.release(
-                sourcePID: self.pid,
+            self.focusReturn.release(
                 settingsIsKey: context?.settingsIsKey ?? (NSApp.keyWindow != nil),
                 collapsedManagedPIDs: context?.collapsedPIDs ?? []
             )
@@ -187,8 +187,7 @@ extension StashSession {
     }
 
     func refreshPinControl() {
-        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        guard !awaitingWindowControl,
+        guard !awaitingWindowControl, !markerHiddenForSpace,
               PinControlPolicy.shouldShowControl(isExpanded: isExpanded, isPinned: isPinned, isBusy: busy),
               let restoreFrame,
               let edge else {
@@ -221,7 +220,7 @@ extension StashSession {
             pinned: isPinned,
             accent: Preferences.shared.stripColor(for: bundleID),
             material: Preferences.shared.appearance(for: bundleID).resolvedMaterial,
-            reduceMotion: reduceMotion
+            reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         )
     }
 
@@ -299,14 +298,17 @@ extension StashSession {
             return
         }
         let frame: CGRect
-        if let cached = restoreFrame, now.timeIntervalSince(lastLeaveFrameReadAt) < 1.0 {
-            frame = cached
+        if let sample = leaveFrameSample, sample.placement == restoreFrame,
+           now.timeIntervalSince(sample.readAt) < 1.0 {
+            frame = sample.observed
         } else {
-            lastLeaveFrameReadAt = now
             guard let live = StashAX.frame(of: windowElement) ?? restoreFrame else {
                 diagnoseLeaveGate("no-frame")
                 return
             }
+            // A live resize can precede the saved placement update. Hit-test
+            // the observed frame on every tick without changing that placement.
+            leaveFrameSample = restoreFrame.map { (live, $0, now) }
             frame = live
         }
         let screens = NSScreen.screens
@@ -345,8 +347,9 @@ extension StashSession {
             pointerInSibling = lastLeaveSiblingCheckResult
             if pointerInSibling {
                 lastSiblingInteractionAt = now
+            } else {
+                siblingFocused = isSiblingWindowFocused()
             }
-            siblingFocused = isSiblingWindowFocused()
         } else {
             lastLeaveSiblingCheckResult = false
         }
@@ -401,6 +404,9 @@ extension StashSession {
             // An owned capture may still be waiting for this notification's
             // actual AX state. It must commit before normal lifecycle handling.
             if reconcilePendingWindowWrites() { return }
+            // Native minimize on a window we only observe is not a stash event.
+            guard ownsWindowPresentation || isTemporary || recoveryEpochActive
+                    || pendingScreenSetRecovery != nil else { return }
             let observedMinimized = StashAX.isMinimized(element)
             guard observedMinimized != nil else { markWindowControlUnavailable(); return }
             // Environment recovery owns presentation until it has verified
@@ -429,7 +435,7 @@ extension StashSession {
             return
         }
         if (name == kAXMovedNotification as String || name == kAXResizedNotification as String), !busy, isManaged {
-            lastLeaveFrameReadAt = .distantPast
+            leaveFrameSample = nil
             if ScreenSetCoordinator.active?.reconcileUnannouncedTopology() == true { return }
             externalGeometryWasDragged = externalGeometryWasDragged || (NSEvent.pressedMouseButtons & 1) != 0
             scheduleDeferredGeometryReconciliation()
@@ -522,7 +528,7 @@ extension StashSession {
                 onControlReady?(self)
                 return
             }
-            if !refreshCollapsePresentation(), !awaitingWindowControl { shutdown(event: .miniaturized) }
+            if !refreshCollapsePresentation(), !awaitingWindowControl { shutdown(event: .visibleFallback) }
         case let .rebind(destinationID, side):
             guard let display = displays.first(where: { $0.id == destinationID }) else { return }
             adoptExternalPlacement(frame: frame, display: display, edge: side)

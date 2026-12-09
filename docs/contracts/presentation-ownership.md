@@ -36,6 +36,13 @@ busy are committed before completion notifications; a replay rechecks control
 and pin protection before writing. Pin changes wait for a settled operation and
 discard older deferred input.
 
+A retiring edge marker or pin stops taking clicks and accessibility presses as
+soon as it starts disappearing. Its fade is decoration, not another target.
+Merged buttons follow the visual rail from top to bottom. Repeated app names
+include a window number; an accessibility press targets the same window after
+a reorder. Removing the segment or dismissing the strip retires the button. A disabled seam still
+offers its existing pointer explanation, with the same reason in accessibility help.
+
 ## Input priority and scope
 
 1. Environment/identity safety gates can refuse an operation. Refusal records a

@@ -1,4 +1,6 @@
+#if canImport(CoreGraphics)
 import CoreGraphics
+#endif
 import Foundation
 
 public enum StashSessionPhase: Equatable {
@@ -108,8 +110,11 @@ public enum StashSessionPolicy {
         to currentFrame: CGRect,
         minimumTranslation: CGFloat = 1
     ) -> Bool {
-        abs(currentFrame.minX - initialFrame.minX) >= minimumTranslation
-            || abs(currentFrame.minY - initialFrame.minY) >= minimumTranslation
+        hasDragTranslation(from: initialFrame.origin, to: currentFrame.origin, minimum: minimumTranslation)
+    }
+
+    public static func hasDragTranslation(from start: CGPoint, to end: CGPoint, minimum: CGFloat = 1) -> Bool {
+        abs(end.x - start.x) >= minimum || abs(end.y - start.y) >= minimum
     }
 
     public static func phase(

@@ -32,7 +32,6 @@
 		E21000000000000000000031 /* CheckmarkToggle.swift in Sources */ = {isa = PBXBuildFile; fileRef = E22000000000000000000031 /* CheckmarkToggle.swift */; };
 		E21000000000000000000032 /* ColorMenus.swift in Sources */ = {isa = PBXBuildFile; fileRef = E22000000000000000000032 /* ColorMenus.swift */; };
 		E21000000000000000000033 /* AppRows.swift in Sources */ = {isa = PBXBuildFile; fileRef = E22000000000000000000033 /* AppRows.swift */; };
-		E21000000000000000000034 /* SteppedTrack.swift in Sources */ = {isa = PBXBuildFile; fileRef = E22000000000000000000034 /* SteppedTrack.swift */; };
 		E21000000000000000000035 /* HoverControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = E22000000000000000000035 /* HoverControls.swift */; };
 		E21000000000000000000036 /* ShortcutControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = E22000000000000000000036 /* ShortcutControls.swift */; };
 		E21000000000000000000025 /* ArrangementMapView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E22000000000000000000025 /* ArrangementMapView.swift */; };
@@ -63,7 +62,19 @@
 		E30000000000000000000003 /* EdgeStashLogic in Frameworks */ = {isa = PBXBuildFile; productRef = E30000000000000000000002 /* EdgeStashLogic */; };
 		E51000000000000000000001 /* StashMaterialPainter.swift in Sources */ = {isa = PBXBuildFile; fileRef = E52000000000000000000001 /* StashMaterialPainter.swift */; };
 		E51000000000000000000002 /* StashAppearanceEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = E52000000000000000000002 /* StashAppearanceEditor.swift */; };
+		E90000000000000000000002 /* PerformanceRecordingController.swift in Sources */ = {isa = PBXBuildFile; fileRef = E90000000000000000000001; };
+		E90000000000000000000004 /* WindowServerIncident.swift in Sources */ = {isa = PBXBuildFile; fileRef = E90000000000000000000003; };
+		E90000000000000000000006 /* PerformanceRecorderMain.swift in Sources */ = {isa = PBXBuildFile; fileRef = E90000000000000000000005; };
+		E9000000000000000000000D /* EdgeStashPerformanceRecorder in Helpers */ = {isa = PBXBuildFile; fileRef = E90000000000000000000007; settings = {ATTRIBUTES = (CodeSignOnCopy, ); }; };
 /* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		E90000000000000000000010 /* Recorder target proxy */ = {isa = PBXContainerItemProxy; containerPortal = E10000000000000000000060; proxyType = 1; remoteGlobalIDString = E90000000000000000000008; remoteInfo = EdgeStashPerformanceRecorder; };
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		E9000000000000000000000E /* Embed performance recorder */ = {isa = PBXCopyFilesBuildPhase; buildActionMask = 2147483647; dstPath = Contents/Helpers; dstSubfolderSpec = 1; files = (E9000000000000000000000D, ); name = "Embed performance recorder"; runOnlyForDeploymentPostprocessing = 0; };
+/* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
 		E10000000000000000000001 /* EdgeStash.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = EdgeStash.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -93,7 +104,6 @@
 		E22000000000000000000031 /* CheckmarkToggle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CheckmarkToggle.swift; sourceTree = "<group>"; };
 		E22000000000000000000032 /* ColorMenus.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ColorMenus.swift; sourceTree = "<group>"; };
 		E22000000000000000000033 /* AppRows.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppRows.swift; sourceTree = "<group>"; };
-		E22000000000000000000034 /* SteppedTrack.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SteppedTrack.swift; sourceTree = "<group>"; };
 		E22000000000000000000035 /* HoverControls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HoverControls.swift; sourceTree = "<group>"; };
 		E22000000000000000000036 /* ShortcutControls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShortcutControls.swift; sourceTree = "<group>"; };
 		E22000000000000000000025 /* ArrangementMapView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArrangementMapView.swift; sourceTree = "<group>"; };
@@ -123,6 +133,10 @@
 		E42000000000000000000030 /* AppIcon.icns */ = {isa = PBXFileReference; lastKnownFileType = image.icns; path = AppIcon.icns; sourceTree = "<group>"; };
 		E52000000000000000000001 /* StashMaterialPainter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StashMaterialPainter.swift; sourceTree = "<group>"; };
 		E52000000000000000000002 /* StashAppearanceEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StashAppearanceEditor.swift; sourceTree = "<group>"; };
+		E90000000000000000000001 /* PerformanceRecordingController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PerformanceRecordingController.swift; sourceTree = "<group>"; };
+		E90000000000000000000003 /* WindowServerIncident.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = scripts/WindowServerIncident.swift; sourceTree = SOURCE_ROOT; };
+		E90000000000000000000005 /* PerformanceRecorderMain.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = scripts/PerformanceRecorderMain.swift; sourceTree = SOURCE_ROOT; };
+		E90000000000000000000007 /* EdgeStashPerformanceRecorder */ = {isa = PBXFileReference; explicitFileType = "compiled.mach-o.executable"; includeInIndex = 0; path = EdgeStashPerformanceRecorder; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -141,6 +155,8 @@
 			isa = PBXGroup;
 			children = (
 				E10000000000000000000041 /* EdgeStash */,
+				E90000000000000000000003 /* WindowServerIncident.swift */,
+				E90000000000000000000005 /* PerformanceRecorderMain.swift */,
 				E10000000000000000000042 /* Sources */,
 				E10000000000000000000043 /* Products */,
 			);
@@ -151,6 +167,7 @@
 			children = (
 				E10000000000000000000020 /* main.swift */,
 				E10000000000000000000021 /* AppDelegate.swift */,
+				E90000000000000000000001 /* PerformanceRecordingController.swift */,
 				E23000000000000000000001 /* Preferences */,
 				E23000000000000000000002 /* Settings */,
 				E43000000000000000000001 /* Engine */,
@@ -173,6 +190,7 @@
 			isa = PBXGroup;
 			children = (
 				E10000000000000000000001 /* EdgeStash.app */,
+				E90000000000000000000007 /* EdgeStashPerformanceRecorder */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -227,7 +245,6 @@
 				E22000000000000000000031 /* CheckmarkToggle.swift */,
 				E22000000000000000000032 /* ColorMenus.swift */,
 				E22000000000000000000033 /* AppRows.swift */,
-				E22000000000000000000034 /* SteppedTrack.swift */,
 				E22000000000000000000035 /* HoverControls.swift */,
 				E22000000000000000000036 /* ShortcutControls.swift */,
 			);
@@ -290,10 +307,12 @@
 				E10000000000000000000051 /* Sources */,
 				E10000000000000000000030 /* Frameworks */,
 				E10000000000000000000052 /* Resources */,
+				E9000000000000000000000E /* Embed performance recorder */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				E9000000000000000000000F /* Recorder dependency */,
 			);
 			name = EdgeStash;
 			packageProductDependencies = (
@@ -303,6 +322,7 @@
 			productReference = E10000000000000000000001 /* EdgeStash.app */;
 			productType = "com.apple.product-type.application";
 		};
+		E90000000000000000000008 /* EdgeStashPerformanceRecorder */ = {isa = PBXNativeTarget; buildConfigurationList = E9000000000000000000000C; buildPhases = (E90000000000000000000009, ); buildRules = (); dependencies = (); name = EdgeStashPerformanceRecorder; productName = EdgeStashPerformanceRecorder; productReference = E90000000000000000000007; productType = "com.apple.product-type.tool"; };
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -330,6 +350,7 @@
 			projectRoot = "";
 			targets = (
 				E10000000000000000000050 /* EdgeStash */,
+				E90000000000000000000008 /* EdgeStashPerformanceRecorder */,
 			);
 		};
 /* End PBXProject section */
@@ -352,6 +373,7 @@
 			files = (
 				E10000000000000000000010 /* main.swift in Sources */,
 				E10000000000000000000011 /* AppDelegate.swift in Sources */,
+				E90000000000000000000002 /* PerformanceRecordingController.swift in Sources */,
 				E21000000000000000000001 /* PreferenceStore.swift in Sources */,
 				E21000000000000000000002 /* PreferenceTypes.swift in Sources */,
 				E21000000000000000000003 /* ColorHex.swift in Sources */,
@@ -375,7 +397,6 @@
 				E21000000000000000000031 /* CheckmarkToggle.swift in Sources */,
 				E21000000000000000000032 /* ColorMenus.swift in Sources */,
 				E21000000000000000000033 /* AppRows.swift in Sources */,
-				E21000000000000000000034 /* SteppedTrack.swift in Sources */,
 				E21000000000000000000035 /* HoverControls.swift in Sources */,
 				E21000000000000000000036 /* ShortcutControls.swift in Sources */,
 				E21000000000000000000025 /* ArrangementMapView.swift in Sources */,
@@ -407,7 +428,12 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		E90000000000000000000009 /* Recorder Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (E90000000000000000000004, E90000000000000000000006, ); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		E9000000000000000000000F /* Recorder dependency */ = {isa = PBXTargetDependency; target = E90000000000000000000008; targetProxy = E90000000000000000000010; };
+/* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
 		E10000000000000000000080 /* Debug */ = {
@@ -483,6 +509,8 @@
 			};
 			name = Release;
 		};
+		E9000000000000000000000A /* Recorder Debug */ = {isa = XCBuildConfiguration; buildSettings = { CODE_SIGN_IDENTITY = "-"; CODE_SIGN_STYLE = Manual; ENABLE_HARDENED_RUNTIME = YES; PRODUCT_BUNDLE_IDENTIFIER = top.whatif.edgestash.performance-recorder; PRODUCT_NAME = "$(TARGET_NAME)"; SKIP_INSTALL = YES; SWIFT_VERSION = 5.0; }; name = Debug; };
+		E9000000000000000000000B /* Recorder Release */ = {isa = XCBuildConfiguration; buildSettings = { CODE_SIGN_IDENTITY = "-"; CODE_SIGN_STYLE = Manual; ENABLE_HARDENED_RUNTIME = YES; PRODUCT_BUNDLE_IDENTIFIER = top.whatif.edgestash.performance-recorder; PRODUCT_NAME = "$(TARGET_NAME)"; SKIP_INSTALL = YES; SWIFT_VERSION = 5.0; }; name = Release; };
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -504,6 +532,7 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
+		E9000000000000000000000C /* Recorder configurations */ = {isa = XCConfigurationList; buildConfigurations = (E9000000000000000000000A, E9000000000000000000000B, ); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
 /* End XCConfigurationList section */
 
 /* Begin XCLocalSwiftPackageReference section */

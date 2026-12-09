@@ -1,4 +1,6 @@
+#if canImport(CoreGraphics)
 import CoreGraphics
+#endif
 import Foundation
 
 /// One collapsed seam beacon's approach zone, in Quartz coordinates (y down),

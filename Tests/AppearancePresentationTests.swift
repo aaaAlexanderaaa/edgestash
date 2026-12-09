@@ -1,4 +1,6 @@
+#if canImport(CoreGraphics)
 import CoreGraphics
+#endif
 import Foundation
 import EdgeStashLogic
 
@@ -71,6 +73,13 @@ func runAppearancePresentationTests(_ expect: (Bool, String) -> Void) {
             }
         }
     }
+
+    expect(StashTintPreset.allCases.allSatisfy { StashTintPreset.restoredToken($0.rawValue) == $0.rawValue },
+           "every color in the picker survives repeated profile loads")
+    let oldTints = ["blue": "azure", "orange": "amber", "custom_a0Bc12": "#a0Bc12",
+                    "#F011aa": "#F011aa", "unknown": "adaptive"]
+    expect(oldTints.allSatisfy { StashTintPreset.restoredToken($0.key) == $0.value },
+           "older colors, custom hex values and unknown names keep their established meanings")
 
     let decoder = JSONDecoder()
     let legacy = try? decoder.decode(StashAppearance.self, from: Data("{}".utf8))

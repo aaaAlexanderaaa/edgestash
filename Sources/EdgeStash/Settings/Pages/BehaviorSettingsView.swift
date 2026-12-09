@@ -93,12 +93,7 @@ private struct AppearanceCard: View {
                     title: L10n.systemMergedStrip,
                     subtitle: L10n.systemMergedStripNote,
                     symbol: "rectangle.split.3x1.fill",
-                    isOn: $preferences.mergesStrips,
-                    help: [
-                        L10n.stripNoteTint,
-                        L10n.stripNoteFlourish,
-                        L10n.stripNoteSpeed
-                    ].map { "· \($0)" }.joined(separator: "\n")
+                    isOn: $preferences.mergesStrips
                 )
             }
         }
@@ -109,27 +104,30 @@ private struct ShortcutsCard: View {
     @ObservedObject var appCatalog: AppCatalog
     @ObservedObject var preferences: Preferences
 
-    private var enabledApps: [AppEntry] {
-        appCatalog.apps.filter { preferences.stashActive(bundleID: $0.id) }
-    }
-
     var body: some View {
-        SettingsCard(L10n.behaviorCardShortcuts) {
+        let owners = appCatalog.shortcutApps.filter {
+            guard let profile = preferences.appProfiles[$0.id] else { return false }
+            return profile.stashOn || profile.chord != nil
+        }
+        let enabled = owners.filter { preferences.stashActive(bundleID: $0.id) }
+        let off = owners.filter { !preferences.stashActive(bundleID: $0.id) }.sorted {
+            let order = $0.name.localizedStandardCompare($1.name)
+            return order == .orderedSame ? $0.id < $1.id : order == .orderedAscending
+        }
+        return SettingsCard(L10n.behaviorCardShortcuts) {
             VStack(alignment: .leading, spacing: 8) {
-                TransientChordRow(preferences: preferences, appInfos: appCatalog.apps)
-
-                if enabledApps.isEmpty {
-                    SettingsEmptyState(
-                        symbol: "keyboard.badge.ellipsis",
-                        message: L10n.behaviorShortcutsEmpty
-                    )
-                } else {
-                    ForEach(enabledApps) { app in
-                        AppChordRow(
-                            app: app,
-                            preferences: preferences,
-                            appInfos: appCatalog.apps
-                        )
+                TransientChordRow(preferences: preferences, appInfos: owners)
+                if owners.isEmpty {
+                    SettingsEmptyState(symbol: "keyboard.badge.ellipsis", message: L10n.behaviorShortcutsEmpty)
+                }
+                ForEach(enabled) { app in
+                    AppChordRow(app: app, preferences: preferences, appInfos: owners)
+                }
+                if !off.isEmpty {
+                    Divider()
+                    Text(L10n.text("shortcut.appsOff")).font(.subheadline.weight(.medium))
+                    ForEach(off) { app in
+                        AppChordRow(app: app, preferences: preferences, appInfos: owners)
                     }
                 }
             }

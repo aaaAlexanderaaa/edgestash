@@ -1,4 +1,6 @@
+#if canImport(CoreGraphics)
 import CoreGraphics
+#endif
 import Foundation
 
 public struct MergeMember: Equatable {
@@ -99,10 +101,7 @@ public enum MergeGroupPolicy {
     /// Width of the only mouse-consuming band. Labels sit past this and
     /// must not own a window.
     public static let mouseOpaqueWidth: CGFloat = trackInset + trackWidth + hitPad
-    /// Comfortable hit-target span for one fused segment (HIG minimum for a
-    /// row-like target). A strip is overloaded when its members no longer fit
-    /// that target, so the warning follows the strip's own span instead of a
-    /// fixed window count.
+    /// A comfortable segment height, fitted within the existing rail.
     public static let minimumSegmentSpan: CGFloat = 44
     /// Two markers fuse when they overlap by at least a quarter of the
     /// smaller one's height; a bare corner-touch does not merge.
@@ -172,19 +171,8 @@ public enum MergeGroupPolicy {
         Set(groups.flatMap { $0.members.map(\.id) })
     }
 
-    public static func shouldWarnOverload(_ groups: [MergeGroup]) -> Bool {
-        groups.contains { group in
-            let unionMinY = group.members.map(\.visibleMinY).min() ?? 0
-            let unionMaxY = group.members.map(\.visibleMaxY).max() ?? 0
-            let span = max(1, unionMaxY - unionMinY)
-            return CGFloat(group.members.count) * minimumSegmentSpan > span
-        }
-    }
-
-    /// Segments are height-weighted: each member's share of the track is
-    /// proportional to its own window height (never smaller than one hit
-    /// target), so a tall window owns a proportionally taller slice and the
-    /// strip's geometry mirrors the windows it stands for.
+    /// Keep height-weighted slots unless they would make a short window hard
+    /// to target. Borrow only from surplus space inside this same track.
     public static func layout(
         group: MergeGroup,
         labelWidths: [CGFloat]
@@ -235,9 +223,16 @@ public enum MergeGroupPolicy {
 
         let weights = members.map { max($0.windowHeight, minimumSegmentSpan) }
         let totalWeight = weights.reduce(0, +)
+        var heights = weights.map { unionHeight * $0 / totalWeight }
+        let floor = min(minimumSegmentSpan, unionHeight / CGFloat(members.count))
+        if heights.contains(where: { $0 < floor }) {
+            let remaining = max(0, unionHeight - floor * CGFloat(members.count))
+            let excess = heights.map { max(0, $0 - floor) }
+            let totalExcess = excess.reduce(0, +)
+            heights = excess.map { floor + (totalExcess > 0 ? remaining * $0 / totalExcess : 0) }
+        }
         var cursor = unionMinY
-        let segments = zip(members, weights).map { member, weight in
-            let slotHeight = unionHeight * weight / totalWeight
+        let segments = zip(members, heights).map { member, slotHeight in
             let slot = CGRect(
                 x: trackRect.minX,
                 y: cursor - panelY,
@@ -279,17 +274,25 @@ public enum MergeGroupPolicy {
         )
     }
 
-    public static func hitSegment(
-        at point: CGPoint,
-        layout: MergeStripLayout
-    ) -> String? {
-        if let exact = layout.segments.first(where: { $0.slotRect.contains(point) }) {
-            return exact.id
+    /// The narrow hit band belongs to the visible segments for its full
+    /// width. Nearest-center picking would give a short neighbor part of a
+    /// tall segment. Only the padding beyond the track belongs to an end cap.
+    public static func hitSegment<Segment>(
+        at point: CGPoint, in hitRect: CGRect, track: CGRect,
+        segments: [Segment], slot: (Segment) -> CGRect
+    ) -> Segment? {
+        guard hitRect.contains(point) else { return nil }
+        if point.y < track.minY { return segments.first }
+        if point.y >= track.maxY { return segments.last }
+        return segments.first { segment in
+            let rect = slot(segment)
+            return point.y >= rect.minY && point.y < rect.maxY
         }
-        guard layout.hitRect.contains(point) else { return nil }
-        return layout.segments.min { lhs, rhs in
-            abs(lhs.slotRect.midY - point.y) < abs(rhs.slotRect.midY - point.y)
-        }?.id
+    }
+
+    public static func hitSegment(at point: CGPoint, layout: MergeStripLayout) -> String? {
+        hitSegment(at: point, in: layout.hitRect, track: layout.trackRect,
+                   segments: layout.segments, slot: \.slotRect)?.id
     }
 
     public static func activeAfterReconcile(

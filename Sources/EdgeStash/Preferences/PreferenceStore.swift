@@ -170,7 +170,7 @@ enum PreferenceStore {
         }
     }
 
-    private static func readRescues(at url: URL, legacy: StoredDocument) -> RescueRead {
+    private static func readRescues(at url: URL, legacy: @autoclosure () -> StoredDocument) -> RescueRead {
         var exists = false
         for name in ["rescues.json", "rescues.previous.json"] {
             let candidate = sibling(url, name)
@@ -184,21 +184,28 @@ enum PreferenceStore {
                 }
             }
         }
-        guard !exists, !legacy.unreadableRescues else { return .unavailable }
-        return .available(legacy.rescues ?? [])
+        guard !exists else { return .unavailable }
+        let document = legacy()
+        guard !document.unreadableRescues else { return .unavailable }
+        return .available(document.rescues ?? [])
     }
 
     private static func loadPreferences(at url: URL) -> StoredDocument {
-        let original = readData(at: url)
+        var foundUnreadable = false
         for candidate in [url, sibling(url, "store.previous.json")] {
-            if case let .available(data) = readData(at: candidate),
-               var document = try? JSONDecoder().decode(StoredDocument.self, from: data) {
-                if candidate != url { document.partiallyDecoded = true }
-                return document
+            switch readData(at: candidate) {
+            case .absent: continue
+            case .unavailable: foundUnreadable = true
+            case let .available(data):
+                if var document = try? JSONDecoder().decode(StoredDocument.self, from: data) {
+                    if candidate != url { document.partiallyDecoded = true }
+                    return document
+                }
+                foundUnreadable = true
             }
         }
         var empty = StoredDocument()
-        if case .absent = original {} else { empty.unreadableRescues = true }
+        empty.unreadableRescues = foundUnreadable
         return empty
     }
 

@@ -25,9 +25,13 @@ enum EdgeAlert {
     }
 }
 
-final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelegate {
+    private let recorder = PerformanceRecordingController.shared
+    private weak var recordItem: NSMenuItem?
+    private weak var saveReportItem: NSMenuItem?
     private var statusItem: NSStatusItem?
     private var settingsWindow: NSWindow?
+    private let access = AccessibilityGrant()
     private var engine: StashEngine?
     private var trustTimer: Timer?
     private var trustTimerInterval: TimeInterval = 0
@@ -36,19 +40,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         StashDiagnostics.start()
         NSApp.setActivationPolicy(.accessory)
         installTextEditingChords()
+        recorder.changed = { [weak self] in self?.updateRecordingItems() }
         updateStatusBarVisibility()
+        recorder.refresh()
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(handleMenuBarVisibilityChange),
             name: PreferenceSignal.menuBarVisibilityDidChange,
             object: nil
         )
-        StashRescue.recoverPending(reason: RescueTrigger.appLaunch)
-        if AccessibilityGrant.isTrusted(prompt: false) {
-            startEngineIfTrusted()
+        if access.refresh() {
+            startEngine(recoveryReason: RescueTrigger.appLaunch)
         } else {
+            StashRescue.recoverPending(reason: RescueTrigger.appLaunch)
             showSettings()
-            if Preferences.shared.hasPendingRescueDossiers() {
+            if access.state == .permissionRequired, Preferences.shared.hasPendingRescueDossiers() {
                 notifyPendingRescueNeedsAccessibility()
             }
         }
@@ -111,26 +117,63 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             window.minSize = NSSize(width: SettingsSurfacePolicy.minimumWindowWidth, height: 580)
             window.isReleasedWhenClosed = false
             window.delegate = self
-            window.contentView = NSHostingView(rootView: SettingsView())
+            let initialTab: SettingsTab = access.refresh() ? .apps : .system
+            window.contentView = NSHostingView(rootView: SettingsView(initialTab: initialTab, access: access))
             settingsWindow = window
         }
+        guard let window = settingsWindow else { return }
         NSApp.activate(ignoringOtherApps: true)
-        settingsWindow?.makeKeyAndOrderFront(nil)
-        HaloController.shared.settingsVisibilityChanged(isVisible: true)
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        window.makeKeyAndOrderFront(nil)
+        refreshSettingsVisibility()
+    }
+
+    private func refreshSettingsVisibility() {
+        let visible = settingsWindow.map { $0.isVisible && !$0.isMiniaturized } ?? false
+        HaloController.shared.settingsVisibilityChanged(isVisible: visible && !NSApp.isHidden)
+    }
+
+    func applicationDidHide(_ notification: Notification) {
+        HaloController.shared.settingsVisibilityChanged(isVisible: false)
+    }
+
+    func applicationDidUnhide(_ notification: Notification) { refreshSettingsVisibility() }
+
+    func windowDidBecomeKey(_ notification: Notification) {
+        guard notification.object as? NSWindow === settingsWindow else { return }
+        Preferences.shared.refreshLaunchAtLogin()
+        reconcileEngineTrust()
+    }
+
+    func windowDidResignKey(_ notification: Notification) {
+        guard notification.object as? NSWindow === settingsWindow else { return }
+        ChordRecorder.shared.end()
+    }
+
+    func windowWillMiniaturize(_ notification: Notification) {
+        guard notification.object as? NSWindow === settingsWindow else { return }
+        CustomTintPicker.dismissActive()
+        HaloController.shared.settingsVisibilityChanged(isVisible: false)
+    }
+
+    func windowDidDeminiaturize(_ notification: Notification) {
+        guard notification.object as? NSWindow === settingsWindow else { return }
+        refreshSettingsVisibility()
     }
 
     func windowWillClose(_ notification: Notification) {
         guard notification.object as? NSWindow === settingsWindow else { return }
+        CustomTintPicker.dismissActive()
+        ChordRecorder.shared.end()
         HaloController.shared.settingsVisibilityChanged(isVisible: false)
-        HaloController.shared.clear()
     }
 
-    private func startEngineIfTrusted() {
-        guard AccessibilityGrant.isTrusted(prompt: false) else { return }
+    private func startEngine(recoveryReason: String) {
         if engine == nil {
             engine = StashEngine()
         }
-        engine?.start()
+        engine?.start(recoveryReason: recoveryReason)
+        access.update(granted: true, running: engine?.isRunning == true)
     }
 
     private func updateTrustTimer() {
@@ -144,11 +187,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func reconcileEngineTrust() {
-        if AccessibilityGrant.isTrusted(prompt: false) {
-            if engine?.isRunning != true {
-                StashRescue.recoverPending(reason: RescueTrigger.trustRegained)
-            }
-            startEngineIfTrusted()
+        if access.refresh() {
+            startEngine(recoveryReason: RescueTrigger.trustRegained)
         } else {
             engine?.suspendTrustLost()
         }
@@ -220,10 +260,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
+    func menuWillOpen(_ menu: NSMenu) { recorder.refresh() }
+
+    @objc private func startPerformanceRecording() { recorder.start() }
+    @objc private func stopPerformanceRecording() { recorder.stopAndSave() }
+    @objc private func savePerformanceReport() { recorder.saveLast() }
+
+    private func updateRecordingItems() {
+        recordItem?.title = recorder.primaryTitle
+        recordItem?.action = !recorder.primaryEnabled ? nil :
+            (recorder.phase == .recording ? #selector(stopPerformanceRecording) : #selector(startPerformanceRecording))
+        recordItem?.isEnabled = recorder.primaryEnabled
+        saveReportItem?.isHidden = recorder.latest == nil || recorder.phase != .idle
+    }
+
     private func makeStatusMenu() -> NSMenu {
         let menu = NSMenu()
+        menu.delegate = self
         menu.addItem(NSMenuItem(title: L10n.menuSettings, action: #selector(showSettings), keyEquivalent: ","))
         menu.addItem(NSMenuItem(title: L10n.text("menu.expandAll"), action: #selector(expandAllStashes), keyEquivalent: ""))
+        menu.addItem(NSMenuItem.separator())
+        let record = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+        record.target = self; menu.addItem(record); recordItem = record
+        let save = NSMenuItem(title: L10n.text("performance.saveLast"), action: #selector(savePerformanceReport), keyEquivalent: "")
+        save.target = self; menu.addItem(save); saveReportItem = save
+        updateRecordingItems()
         menu.addItem(NSMenuItem.separator())
         menu.addItem(NSMenuItem(title: L10n.menuQuit, action: #selector(quitApp), keyEquivalent: "q"))
         return menu

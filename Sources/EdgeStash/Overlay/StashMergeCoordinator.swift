@@ -22,7 +22,6 @@ final class StashMergeCoordinator {
     private var diagnosticSelections: [String: String] = [:]
     var onPointerActivity: (() -> Void)?
     var seamApproachSegments: [SeamApproachSegment] { approachSegments.values.flatMap { $0 } }
-    private var warnedOverload = false
 
     func reconcile(sessions: [StashSession]) {
         guard Preferences.shared.mergesStrips else {
@@ -36,14 +35,6 @@ final class StashMergeCoordinator {
         let suppressed = MergeGroupPolicy.suppressedIDs(in: groups)
         for session in sessions {
             session.setMarkerSuppressed(suppressed.contains(session.mergeID))
-        }
-
-        if !warnedOverload, MergeGroupPolicy.shouldWarnOverload(groups) {
-            warnedOverload = true
-            if !Preferences.shared.advisedStripOverload {
-                Preferences.shared.advisedStripOverload = true
-                presentOverloadWarning()
-            }
         }
 
         let desiredKeys = Set(groups.map(groupKey))
@@ -303,16 +294,5 @@ final class StashMergeCoordinator {
     private func groupKey(_ group: MergeGroup) -> String {
         let ids = group.members.map(\.id).sorted().joined(separator: "|")
         return "\(group.edge.rawValue)-\(Int(group.screenFrame.minX))-\(ids)"
-    }
-
-    private func presentOverloadWarning() {
-        DispatchQueue.main.async {
-            EdgeAlert.run(
-                style: .informational,
-                title: L10n.stripOverloadTitle,
-                detail: L10n.stripOverloadBody,
-                buttons: [L10n.stripOverloadOK]
-            )
-        }
     }
 }

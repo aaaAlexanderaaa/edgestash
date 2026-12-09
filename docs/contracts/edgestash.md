@@ -164,7 +164,9 @@ logical display map, edge halo, and seam beacon, and defer later product ideas.
   reveal, pin action, direct pointer/keyboard interaction, session end, or
   environment cancellation invalidates it, including the right of an older
   animation completion to schedule another return. The existing Dock/shortcut
-  return policy remains; later user interaction wins. A covered or fully
+  return policy remains. A later operation or another focused window of the
+  same app cancels the older handoff; a recycled PID is not the original app.
+  A covered or fully
   transparent sibling is not pointer interaction with that app.
 - Named reveal/collapse requests during an owned transition retain at most one
   newest target. A toggle addresses that target, not the uncommitted phase;
@@ -176,9 +178,12 @@ logical display map, edge halo, and seam beacon, and defer later product ideas.
   named reveal entry point updates that selection when its request is accepted;
   replaying an earlier queued request does not make it newer again. Pin priority
   remains unchanged.
-- Marker, strip, and pin panels stay above other apps' windows as permanent
-  signals: main-menu level, visible on every Space including full-screen, and
-  stationary through full-screen transitions.
+- Marker, strip, and pin panels stay at main-menu level and can appear on any
+  Space, including full-screen. They stay stationary through transitions. A pin
+  hides when its expanded window is known to be on another Space.
+  A merged strip uses the same Space visibility as individual markers. A
+  display-anchored collapsed seam remains reachable while other markers wait
+  for the new Space to settle.
 - Marker hover and click accept the whole marker panel, and a collapsed seam
   beacon is additionally reachable through an approach band inside the owning
   display with a small overshoot tolerance across the seam, because a pointer

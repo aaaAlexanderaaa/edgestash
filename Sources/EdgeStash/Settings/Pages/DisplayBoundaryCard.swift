@@ -28,7 +28,8 @@ struct DisplayBoundarySettingsView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        let displays = self.displays
+        return VStack(alignment: .leading, spacing: 12) {
             Text(L10n.displayIntro)
                 .font(.system(size: 11))
                 .foregroundColor(.secondary)
@@ -40,11 +41,11 @@ struct DisplayBoundarySettingsView: View {
                     .foregroundColor(.secondary)
                     .padding(.leading, 8)
             } else {
-                ForEach(Array(displays.enumerated()), id: \.element.id) { index, display in
+                ForEach(displays) { display in
                     DisplayBoundaryRow(
                         preferences: preferences,
                         display: display,
-                        displayName: resolvedName(for: display, at: index)
+                        displayName: display.settingsName(in: displays)
                     )
                 }
 
@@ -87,11 +88,6 @@ struct DisplayBoundarySettingsView: View {
         guard let url = URL(string: "x-apple.systempreferences:com.apple.preference.dock") else { return }
         NSWorkspace.shared.open(url)
     }
-
-    private func resolvedName(for display: ConnectedDisplay, at index: Int) -> String {
-        let duplicateCount = displays.filter { $0.name == display.name }.count
-        return duplicateCount > 1 ? "\(display.name) \(index + 1)" : display.name
-    }
 }
 
 struct DisplayBoundaryRow: View {
@@ -129,6 +125,7 @@ struct DisplayBoundaryRow: View {
                     }
                     .buttonStyle(.link)
                     .font(.system(size: 11))
+                    .accessibilityLabel(Text(verbatim: String(format: L10n.text("display.resetNamed"), displayName)))
                 }
             }
 
@@ -157,12 +154,9 @@ struct DisplayBoundaryRow: View {
             in: geometries
         )
         let isShared = adjacency != .outer
-        let detail = edgeDetail(for: adjacency)
+        let detail = displayEdgeDetail(adjacency, sharedAvailable: DisplaySpaceTransport.shared.isAvailable)
 
-        HStack(spacing: 8) {
-            Toggle("", isOn: binding(for: edge))
-                .labelsHidden()
-                .toggleStyle(.switch)
+        Toggle(isOn: binding(for: edge)) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
                     .font(.system(size: 12, weight: .medium))
@@ -170,23 +164,11 @@ struct DisplayBoundaryRow: View {
                     .font(.caption)
                     .foregroundStyle(isShared ? SettingsTheme.ColorToken.rail : .secondary)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func edgeDetail(for adjacency: DisplayEdgeAdjacency) -> String {
-        switch adjacency {
-        case .outer:
-            return L10n.displayOuterEdge
-        case .partiallyShared:
-            return DisplaySpaceTransport.shared.isAvailable
-                ? L10n.displayPartialShared
-                : L10n.displayPartialSharedUnavailable
-        case .fullyShared:
-            return DisplaySpaceTransport.shared.isAvailable
-                ? L10n.displayFullyShared
-                : L10n.displayFullySharedUnavailable
-        }
+        .toggleStyle(.switch)
+        .accessibilityLabel(Text(verbatim: String(format: L10n.text("display.namedEdge"), title, displayName)))
+        .accessibilityHint(Text(verbatim: detail))
     }
 
     private func binding(for edge: DisplayEdge) -> Binding<Bool> {
@@ -198,5 +180,22 @@ struct DisplayBoundaryRow: View {
                 preferences.setDisplayEdgeEnabled(enabled, edge: edge, display: display)
             }
         )
+    }
+}
+
+extension ConnectedDisplay {
+    /// Identical monitors are numbered within their name, in arrangement order.
+    func settingsName(in displays: [ConnectedDisplay]) -> String {
+        let matches = displays.filter { $0.name == name }
+        guard matches.count > 1, let index = matches.firstIndex(where: { $0.id == id }) else { return name }
+        return "\(name) \(index + 1)"
+    }
+}
+
+func displayEdgeDetail(_ adjacency: DisplayEdgeAdjacency, sharedAvailable: Bool) -> String {
+    switch adjacency {
+    case .outer: return L10n.displayOuterEdge
+    case .partiallyShared: return sharedAvailable ? L10n.displayPartialShared : L10n.displayPartialSharedUnavailable
+    case .fullyShared: return sharedAvailable ? L10n.displayFullyShared : L10n.displayFullySharedUnavailable
     }
 }

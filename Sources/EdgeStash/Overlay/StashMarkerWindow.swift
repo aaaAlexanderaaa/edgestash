@@ -56,7 +56,7 @@ final class StashMarkerWindow: NSPanel {
         isOpaque = false
         backgroundColor = .clear
         hasShadow = false
-        ignoresMouseEvents = false
+        ignoresMouseEvents = true
         level = .mainMenu
         // The marker is a permanent signal above every app's windows:
         // canJoinAllSpaces + fullScreenAuxiliary keep it visible on any Space
@@ -65,9 +65,9 @@ final class StashMarkerWindow: NSPanel {
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         contentView = markView
         markView.onPress = { [weak self] in
-            guard let self else { return false }
-            if self.interactionEnabled { self.onClicked?() }
-            else { self.showDisabledExplanation() }
+            guard let self, self.presented, self.isVisible, self.interactionEnabled,
+                  let onClicked = self.onClicked else { return false }
+            onClicked()
             return true
         }
         markView.autoresizingMask = [.width, .height]
@@ -103,6 +103,7 @@ final class StashMarkerWindow: NSPanel {
         guard presentation != next || arriving || self.frame != frame else { return }
         presentation = next
         presented = true
+        ignoresMouseEvents = false
         fadeGeneration += 1
         if interactionEnabled, !enabled, pointerInside {
             onHoverExited?()
@@ -110,7 +111,8 @@ final class StashMarkerWindow: NSPanel {
         interactionEnabled = enabled
         self.disabledExplanation = disabledExplanation
         currentEdge = edge
-        markView.apply(kind: kind, edge: edge, color: color, material: material, title: title, enabled: enabled)
+        markView.apply(kind: kind, edge: edge, color: color, material: material, title: title, enabled: enabled,
+                       help: enabled ? nil : disabledExplanation)
         if self.frame != frame { setFrame(frame, display: true) }
         if arriving {
             fade(visible: true, reduceMotion: reduceMotion)
@@ -124,6 +126,8 @@ final class StashMarkerWindow: NSPanel {
         dismissExplanation()
         guard presented else { return }
         presented = false
+        ignoresMouseEvents = true
+        markView.setAccessibilityElement(false)
         fadeGeneration += 1
         let generation = fadeGeneration
         fade(visible: false, reduceMotion: reduceMotion) { [weak self] in
@@ -141,11 +145,12 @@ final class StashMarkerWindow: NSPanel {
     }
 
     private func highlight(_ event: NSEvent) {
-        guard interactionEnabled else { return }
+        guard presented, interactionEnabled else { return }
         markView.highlight(at: markView.convert(event.locationInWindow, from: nil))
     }
 
     override func mouseDown(with event: NSEvent) {
+        guard presented else { return }
         reconcilePointer(inside: true)
         if interactionEnabled {
             onClicked?()
@@ -155,7 +160,7 @@ final class StashMarkerWindow: NSPanel {
     }
 
     private func reconcilePointer(inside: Bool) {
-        guard inside != pointerInside else { return }
+        guard presented, inside != pointerInside else { return }
         pointerInside = inside
         guard interactionEnabled else { return }
         if inside {
@@ -274,8 +279,6 @@ private final class StashMarkerView: NSView {
     var onPress: (() -> Bool)?
     private var kind: StashOverlayKind = .outerStrip
     private var edge: DisplayEdge = .left
-    private var fill = NSColor.white
-    private var title = ""
     private var enabled = true
     private let glass = StashAppearanceSurface()
 
@@ -299,15 +302,15 @@ private final class StashMarkerView: NSView {
         glass.frame = bounds
     }
 
-    func apply(kind: StashOverlayKind, edge: DisplayEdge, color: NSColor, material: StashMaterial, title: String, enabled: Bool) {
+    func apply(kind: StashOverlayKind, edge: DisplayEdge, color: NSColor, material: StashMaterial,
+               title: String, enabled: Bool, help: String?) {
         self.kind = kind
         self.edge = edge
-        self.fill = color
-        self.title = title
         self.enabled = enabled
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
         setAccessibilityLabel(title)
+        setAccessibilityHelp(help)
         setAccessibilityEnabled(enabled)
         glass.apply(role: .rail(kind: kind, edge: edge, enabled: enabled), tint: color, material: material)
         if !enabled { glass.highlight(at: nil) }

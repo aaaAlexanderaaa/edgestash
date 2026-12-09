@@ -4,13 +4,7 @@ import SwiftUI
 
 // MARK: - System chord reference
 
-/// Well-known system chords used only to warn when a chosen per-app chord
-/// duplicates one. Key codes are the fixed Carbon values. Entries render
-/// glyph-first ("⌘C Copy") so the table reads like a key map rather than a
-/// menu transcript, and the catalog is assembled per query so a language
-/// switch re-renders without relaunch. The curation covers chords that are
-/// active system-wide or in most apps; single-app menu chords (save, print,
-/// new) are left out on purpose.
+/// Common chords that are valid to save but may already be in use.
 enum SystemChordCatalog {
     struct Entry {
         let modifiers: UInt
@@ -31,7 +25,7 @@ enum SystemChordCatalog {
     }
 
     /// The reference table, regrouped by what the chord does.
-    static func catalog() -> [Entry] {
+    private static let entries: [Entry] = {
         let cmd = NSEvent.ModifierFlags.command.rawValue
         let cmdShift = cmd | NSEvent.ModifierFlags.shift.rawValue
         let cmdOption = cmd | NSEvent.ModifierFlags.option.rawValue
@@ -59,47 +53,40 @@ enum SystemChordCatalog {
             Entry(modifiers: cmdShift, keyCode: 23, label: L10n.chordScreenshotPanel),
             Entry(modifiers: cmdOption, keyCode: 53, label: L10n.chordForceQuit)
         ]
-    }
+    }()
 
-    /// The rendered chord for the system entry that matches, if any.
     static func clashNote(modifiers: UInt, keyCode: UInt16) -> String? {
-        catalog().first { $0.modifiers == modifiers && $0.keyCode == keyCode }.map {
-            "\(glyphs(for: $0.modifiers))\($0.label)"
-        }
+        entries.first { $0.modifiers == modifiers && $0.keyCode == keyCode }?.label
     }
 }
 
 let transientChordTarget = "stash.front.temporary"
 
-/// Returns the display name of the owner whose chord would collide, or nil.
-func chordConflictSource(
-    modifiers: UInt,
-    keyCode: UInt16,
-    excluding owner: String?,
-    preferences: Preferences,
-    appEntries: [AppEntry]
-) -> String? {
-    if owner != transientChordTarget,
-       preferences.transientChordModifiers.map(AppShortcutPolicy.normalizedModifiers)
-        == AppShortcutPolicy.normalizedModifiers(modifiers),
+/// A duplicate cannot replace the old binding; a common system chord is advisory.
+func assignShortcut(
+    modifiers: UInt, keyCode: UInt16, targetID: String, preferences: Preferences,
+    appEntries: [AppEntry], save: (UInt, UInt16) -> Void
+) -> ChordComplaint? {
+    let mods = AppShortcutPolicy.normalizedModifiers(modifiers)
+    if targetID != transientChordTarget,
+       preferences.transientChordModifiers.map(AppShortcutPolicy.normalizedModifiers) == mods,
        preferences.transientChordKeyCode == keyCode {
-        return L10n.shortcutStashFront
+        return .taken(L10n.shortcutStashFront)
     }
-
     for (ownerID, profile) in preferences.appProfiles {
-        guard ownerID != owner,
-              let chord = profile.chord,
-              AppShortcutPolicy.normalizedModifiers(chord.mods)
-                == AppShortcutPolicy.normalizedModifiers(modifiers),
-              chord.key == keyCode else { continue }
-        return chordOwnerName(for: ownerID, appEntries: appEntries)
+        guard ownerID != targetID, let chord = profile.chord,
+              AppShortcutPolicy.normalizedModifiers(chord.mods) == mods, chord.key == keyCode else { continue }
+        let name = chordOwnerName(for: ownerID, appEntries: appEntries)
+        return profile.stashOn ? .taken(name) : .dormant(id: ownerID, name: name, chord: chord)
     }
-    return nil
+    save(mods, keyCode)
+    return SystemChordCatalog.clashNote(modifiers: mods, keyCode: keyCode).map(ChordComplaint.systemReserved)
 }
 
-func chordOwnerName(for bundleID: String, appEntries: [AppEntry]) -> String {
+private func chordOwnerName(for bundleID: String, appEntries: [AppEntry]) -> String {
     if let match = appEntries.first(where: { $0.id == bundleID }) {
-        return match.name
+        let duplicate = appEntries.contains { $0.id != bundleID && $0.name == match.name }
+        return duplicate ? "\(match.name) (\(bundleID))" : match.name
     }
     return NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first?.localizedName ?? bundleID
 }
@@ -112,6 +99,9 @@ final class ChordRecorder: ObservableObject {
     static let shared = ChordRecorder()
 
     @Published private(set) var activeTarget: String?
+    private(set) var inputRevision: UInt = 0
+    private weak var ownerWindow: NSWindow?
+    private var lastPress: (mods: UInt, key: UInt16, time: TimeInterval, carbon: Bool)?
     private var monitor: Any?
     private var commit: ((UInt, UInt16) -> Void)?
 
@@ -121,310 +111,221 @@ final class ChordRecorder: ObservableObject {
             return
         }
         end()
+        guard let window = NSApp.keyWindow else { return }
+        inputRevision &+= 1
+        let revision = inputRevision
+        ownerWindow = window
         activeTarget = targetID
         commit = onCommit
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self, self.activeTarget != nil else { return event }
-            switch event.keyCode {
-            case 53: // Escape only cancels the capture.
-                self.end()
-                return nil
-            default:
-                let chord = event.modifierFlags.intersection([.control, .option, .shift, .command])
-                guard !chord.isEmpty else { return event }
-                self.commit?(chord.rawValue, event.keyCode)
-                self.end()
-                return nil
-            }
+            guard let self else { return event }
+            let consumed = self.consume(modifiers: event.modifierFlags.rawValue, keyCode: event.keyCode,
+                                        timestamp: event.timestamp, fromCarbon: false,
+                                        revision: revision, matchesOwner: event.window === self.ownerWindow)
+            return consumed ? nil : event
         }
+        if monitor == nil { end() }
+    }
+
+    /// A registered chord may reach Carbon instead of the local key monitor.
+    func acceptRegisteredChord(modifiers: UInt, keyCode: UInt16, timestamp: TimeInterval) -> Bool {
+        consume(modifiers: modifiers, keyCode: keyCode, timestamp: timestamp, fromCarbon: true,
+                revision: inputRevision, matchesOwner: true)
+    }
+
+    /// Both native routes can report the same press. Only its counterpart is consumed.
+    func consumeDuplicate(modifiers: UInt, keyCode: UInt16, timestamp: TimeInterval, fromCarbon: Bool) -> Bool {
+        guard let press = lastPress else { return false }
+        guard press.time == timestamp, press.key == keyCode,
+              press.mods == AppShortcutPolicy.normalizedModifiers(modifiers) else {
+            lastPress = nil
+            return false
+        }
+        guard press.carbon != fromCarbon else { return false }
+        lastPress = nil
+        return true
+    }
+
+    private func consume(modifiers: UInt, keyCode: UInt16, timestamp: TimeInterval, fromCarbon: Bool,
+                         revision: UInt, matchesOwner: Bool) -> Bool {
+        if consumeDuplicate(modifiers: modifiers, keyCode: keyCode, timestamp: timestamp, fromCarbon: fromCarbon) {
+            return true
+        }
+        let ownsKeyWindow = matchesOwner && NSApp.isActive && ownerWindow?.isKeyWindow == true
+        switch ShortcutRecordingPolicy.action(
+            activeGeneration: activeTarget == nil ? nil : inputRevision, monitorGeneration: revision,
+            ownsKeyWindow: ownsKeyWindow, keyCode: keyCode, modifiers: modifiers
+        ) {
+        case .pass: return false
+        case .cancelAndPass: end(); return false
+        case .cancel: end(); return true
+        case let .record(normalized):
+            if timestamp.isFinite, timestamp > 0 { lastPress = (normalized, keyCode, timestamp, fromCarbon) }
+            let finish = commit
+            end()
+            finish?(normalized, keyCode)
+            return true
+        }
+    }
+
+    func end(ifTarget targetID: String) {
+        if activeTarget == targetID { end() }
     }
 
     func end() {
-        if let monitor {
-            NSEvent.removeMonitor(monitor)
-        }
+        guard activeTarget != nil || monitor != nil else { return }
+        inputRevision &+= 1
+        if let monitor { NSEvent.removeMonitor(monitor) }
         monitor = nil
-        activeTarget = nil
+        ownerWindow = nil
         commit = nil
+        activeTarget = nil
     }
 }
 
-// MARK: - Chord field
+// MARK: - Shortcut settings
 
-/// Compact capsule showing the captured chord: modifier glyphs then the key
-/// glyph, or an ellipsis while capturing.
-struct ChordField: View {
-    @Environment(\.colorScheme) private var colorScheme
+/// The field owns recording and its feedback; each row only supplies its setting.
+private struct ShortcutEditor<Title: View>: View {
+    let targetID: String
+    let targetName: String
     let modifiers: UInt?
     let keyCode: UInt16?
-    let isCapturing: Bool
-    let onTap: () -> Void
-    let onClear: () -> Void
+    @ObservedObject var preferences: Preferences
+    let apps: [AppEntry]
+    let save: (UInt, UInt16) -> Void
+    let clear: () -> Void
+    var canRecord = true
+    @ViewBuilder var title: () -> Title
 
-    private static let glyphOrder: [(String, NSEvent.ModifierFlags)] = [
-        ("⌃", .control), ("⌥", .option), ("⇧", .shift), ("⌘", .command)
-    ]
+    @ObservedObject private var recorder = ChordRecorder.shared
+    @State private var complaint: ChordComplaint?
+    @FocusState private var fieldFocused: Bool
 
-    private var isSet: Bool { modifiers != nil && keyCode != nil }
+    private var isRecording: Bool { recorder.activeTarget == targetID }
 
-    var body: some View {
-        HStack(spacing: 6) {
-            Text(isSet ? chordGlyphs : (isCapturing ? "…" : "＋"))
-                .font(.system(size: 13, weight: .semibold, design: .rounded))
-                .foregroundStyle(isSet ? Color.white : Color.secondary.opacity(0.55))
-                .padding(.horizontal, 7)
-                .frame(minWidth: 34, minHeight: 21)
-                .background(
-                    RoundedRectangle(cornerRadius: 5.5, style: .continuous)
-                        .fill(isSet ? AnyShapeStyle(SettingsTheme.ColorToken.rail) : AnyShapeStyle(Color.primary.opacity(0.07)))
-                )
-
-            if isSet {
-                Text(KeyGlyphs.label(for: keyCode!))
-                    .font(.system(size: 12, weight: .medium, design: .rounded))
-                    .foregroundStyle(SettingsTheme.ColorToken.rail)
-            }
-
-            if isSet {
-                Button(action: onClear) {
-                    Image(systemName: "multiply.circle")
-                        .font(.system(size: 13))
-                        .foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 4)
-        .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(isCapturing ? SettingsTheme.ColorToken.rail.opacity(0.10) : SettingsTheme.ColorToken.glass(for: colorScheme))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .strokeBorder(
-                            isCapturing ? SettingsTheme.ColorToken.rail : Color.primary.opacity(0.12),
-                            style: StrokeStyle(lineWidth: isCapturing ? 1.5 : 1, dash: isCapturing ? [4, 3] : [])
-                        )
-                )
-        )
-        .contentShape(Rectangle())
-        .onTapGesture(perform: onTap)
+    private var chordTitle: String? {
+        guard let modifiers, let keyCode else { return nil }
+        return SystemChordCatalog.glyphs(for: modifiers) + KeyGlyphs.label(for: keyCode)
     }
 
-    private var chordGlyphs: String {
-        guard let modifiers else { return "" }
-        return Self.glyphOrder
-            .filter { modifiers & $0.1.rawValue != 0 }
-            .map(\.0)
-            .joined()
+    var body: some View {
+        let feedback = complaint?.current(in: preferences.appProfiles)
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                title()
+                Spacer(minLength: 8)
+                if canRecord {
+                    Button(action: toggleRecording) {
+                        Text(isRecording ? L10n.text("shortcut.pressKeys") : chordTitle ?? L10n.text("shortcut.record"))
+                            .lineLimit(1)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .focused($fieldFocused)
+                    .accessibilityLabel(Text(String(format: L10n.text(isRecording ? "shortcut.cancelFor" : "shortcut.recordFor"), targetName)))
+                    .accessibilityValue(Text(chordTitle ?? L10n.text("shortcut.notSet")))
+                    .accessibilityHint(Text(isRecording ? L10n.text("shortcut.recordHint") : feedback?.message ?? ""))
+                } else if let chordTitle {
+                    Text(chordTitle).font(.callout).foregroundStyle(.secondary)
+                }
+                if chordTitle != nil {
+                    Button {
+                        recorder.end(ifTarget: targetID)
+                        if canRecord { fieldFocused = true }
+                        clear()
+                        complaint = nil
+                    } label: {
+                        Image(systemName: "xmark.circle").frame(width: 22, height: 22)
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel(Text(String(format: L10n.text("shortcut.clearFor"), targetName)))
+                    .help(String(format: L10n.text("shortcut.clearFor"), targetName))
+                }
+            }
+            if isRecording {
+                Text(L10n.text("shortcut.recordHint")).font(.caption).foregroundStyle(.secondary)
+            } else if let feedback {
+                ComplaintLine(complaint: feedback)
+            }
+        }
+        .onChange(of: fieldFocused) { focused in
+            if !focused { recorder.end(ifTarget: targetID) }
+        }
+        .onDisappear { recorder.end(ifTarget: targetID) }
+    }
+
+    private func toggleRecording() {
+        complaint = nil
+        fieldFocused = true
+        recorder.begin(targetID: targetID) { mods, key in
+            complaint = assignShortcut(modifiers: mods, keyCode: key, targetID: targetID,
+                                       preferences: preferences, appEntries: apps, save: save)
+        }
     }
 }
 
-// MARK: - Rows
-
-/// Per-app chord editor shown inside the Apps list.
 struct AppChordRow: View {
     let app: AppEntry
     @ObservedObject var preferences: Preferences
     let appInfos: [AppEntry]
-    @ObservedObject private var recorder = ChordRecorder.shared
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    @State private var complaint: ChordComplaint?
-    @State private var drift: CGFloat = 0
-
-    private var isCapturingHere: Bool {
-        recorder.activeTarget == app.id
-    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
-                if let icon = app.icon {
-                    Image(nsImage: icon)
-                        .resizable()
-                        .frame(width: 20, height: 20)
-                }
-                Text(app.name)
-                    .font(.callout)
-                    .lineLimit(1)
-                Spacer()
-                ChordField(
-                    modifiers: preferences.appProfiles[app.id]?.chord?.mods,
-                    keyCode: preferences.appProfiles[app.id]?.chord?.key,
-                    isCapturing: isCapturingHere,
-                    onTap: {
-                        recorder.begin(targetID: app.id) { mods, code in
-                            handleCommit(mods: mods, code: code)
-                        }
-                    },
-                    onClear: {
-                        preferences.clearChord(bundleID: app.id)
-                        complaint = nil
+            let chord = preferences.appProfiles[app.id]?.chord
+            let enabled = preferences.stashActive(bundleID: app.id)
+            let name = chordOwnerName(for: app.id, appEntries: appInfos)
+            ShortcutEditor(targetID: app.id, targetName: name, modifiers: chord?.mods, keyCode: chord?.key,
+                           preferences: preferences, apps: appInfos,
+                           save: { preferences.setChord(bundleID: app.id, modifiers: $0, keyCode: $1) },
+                           clear: {
+                               if let chord { preferences.clearChord(bundleID: app.id, matching: chord, expectedEnabled: enabled) }
+                           }, canRecord: enabled) {
+                AppIdentityIcon(app: app).frame(width: 20, height: 20)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(app.name).font(.callout).lineLimit(1)
+                    if name != app.name {
+                        Text(app.id).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                     }
-                )
-                .offset(x: drift)
-            }
-
-            scopeSwitch
-
-            if let complaint {
-                ComplaintLine(complaint: complaint)
-            }
-        }
-        .animation(SettingsMotion.fade(reduceMotion: reduceMotion), value: complaint)
-    }
-
-    private var scopeSwitch: some View {
-        HStack(spacing: 8) {
-            Spacer()
-                .frame(width: 28)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(L10n.shortcutScopeAll)
-                    .font(.system(size: 11, weight: .medium))
-                Text(L10n.shortcutScopeAllNote)
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
-            }
-            Spacer()
-            Toggle("", isOn: Binding(
-                get: { preferences.chordScope(for: app.id) == .allManagedWindows },
-                set: { all in
-                    preferences.setShortcutWindowScope(
-                        all ? .allManagedWindows : .recentWindow,
-                        bundleID: app.id
-                    )
                 }
-            ))
-            .labelsHidden()
-            .toggleStyle(.switch)
-            .controlSize(.small)
-        }
-    }
+            }
 
-    private func handleCommit(mods: UInt, code: UInt16) {
-        if let owner = chordConflictSource(
-            modifiers: mods,
-            keyCode: code,
-            excluding: app.id,
-            preferences: preferences,
-            appEntries: appInfos
-        ) {
-            complain(.taken(owner))
-            return
-        }
-        if let note = SystemChordCatalog.clashNote(modifiers: mods, keyCode: code) {
-            complaint = .systemReserved(note)
-        } else {
-            complaint = nil
-        }
-        preferences.setChord(bundleID: app.id, modifiers: mods, keyCode: code)
-    }
-
-    private func complain(_ value: ChordComplaint) {
-        complaint = value
-        jolt()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
-            withAnimation { complaint = nil }
-        }
-    }
-
-    private func jolt() {
-        guard !reduceMotion else { return }
-        let path: [(TimeInterval, CGFloat)] = [(0, 8), (0.06, -6), (0.12, 4), (0.18, -2), (0.24, 0)]
-        for (delay, offset) in path {
-            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
-                withAnimation(.easeOut(duration: 0.05)) { drift = offset }
+            if enabled {
+                Toggle(isOn: Binding(
+                    get: { preferences.chordScope(for: app.id) == .allManagedWindows },
+                    set: { preferences.setShortcutWindowScope($0 ? .allManagedWindows : .recentWindow, bundleID: app.id) }
+                )) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(L10n.shortcutScopeAll).font(.caption.weight(.medium))
+                        Text(L10n.shortcutScopeAllNote).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .padding(.leading, 28)
+                .accessibilityLabel(Text("\(app.name): \(L10n.shortcutScopeAll)"))
+                .accessibilityHint(Text(L10n.shortcutScopeAllNote))
             }
         }
     }
 }
 
-/// The global "stash the frontmost window right now" chord.
 struct TransientChordRow: View {
     @ObservedObject var preferences: Preferences
     let appInfos: [AppEntry]
-    @ObservedObject private var recorder = ChordRecorder.shared
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    @State private var complaint: ChordComplaint?
-    @State private var drift: CGFloat = 0
-
-    private var isCapturingHere: Bool {
-        recorder.activeTarget == transientChordTarget
-    }
 
     var body: some View {
-        HStack(alignment: .top, spacing: 12) {
-            leadingBadge
-                .frame(width: 24, height: 24)
-
+        ShortcutEditor(targetID: transientChordTarget, targetName: L10n.shortcutStashFront,
+                       modifiers: preferences.transientChordModifiers, keyCode: preferences.transientChordKeyCode,
+                       preferences: preferences, apps: appInfos,
+                       save: { preferences.setTransientChord(modifiers: $0, keyCode: $1) },
+                       clear: { preferences.clearTransientChord() }) {
+            Image(systemName: "macwindow").frame(width: 20, height: 20).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
-                Text(L10n.shortcutStashFront)
-                    .font(.callout)
+                Text(L10n.shortcutStashFront).font(.callout)
                 Text(L10n.shortcutStashFrontNote)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-            }
-
-            Spacer(minLength: 14)
-
-            ChordField(
-                modifiers: preferences.transientChordModifiers,
-                keyCode: preferences.transientChordKeyCode,
-                isCapturing: isCapturingHere,
-                onTap: {
-                    recorder.begin(targetID: transientChordTarget) { mods, code in
-                        if let owner = chordConflictSource(
-                            modifiers: mods,
-                            keyCode: code,
-                            excluding: transientChordTarget,
-                            preferences: preferences,
-                            appEntries: appInfos
-                        ) {
-                            complaint = .taken(owner)
-                            jolt()
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
-                                withAnimation { complaint = nil }
-                            }
-                            return
-                        }
-                        complaint = SystemChordCatalog.clashNote(modifiers: mods, keyCode: code)
-                            .map(ChordComplaint.systemReserved)
-                        preferences.setTransientChord(modifiers: mods, keyCode: code)
-                    }
-                },
-                onClear: {
-                    preferences.clearTransientChord()
-                    complaint = nil
-                }
-            )
-            .offset(x: drift)
-        }
-        .animation(SettingsMotion.fade(reduceMotion: reduceMotion), value: complaint)
-    }
-
-    private var leadingBadge: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(Color.primary.opacity(0.07))
-            VStack(spacing: 2) {
-                Image(systemName: "arrow.down.to.line.compact")
-                    .font(.system(size: 10, weight: .semibold))
-                Capsule(style: .continuous)
-                    .fill(Color.primary.opacity(0.55))
-                    .frame(width: 7, height: 6)
-            }
-        }
-    }
-
-    private func jolt() {
-        guard !reduceMotion else { return }
-        let path: [(TimeInterval, CGFloat)] = [(0, 8), (0.06, -6), (0.12, 4), (0.18, -2), (0.24, 0)]
-        for (delay, offset) in path {
-            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
-                withAnimation(.easeOut(duration: 0.05)) { drift = offset }
             }
         }
     }
@@ -434,12 +335,21 @@ struct TransientChordRow: View {
 
 enum ChordComplaint: Equatable {
     case taken(String)
+    case dormant(id: String, name: String, chord: AppChord)
     case systemReserved(String)
+
+    func current(in profiles: [String: AppStashProfile]) -> Self? {
+        guard case let .dormant(id, name, chord) = self else { return self }
+        guard let owner = profiles[id], owner.chord == chord else { return nil }
+        return owner.stashOn ? .taken(name) : self
+    }
 
     var message: String {
         switch self {
         case .taken(let owner):
             return L10n.shortcutTaken(owner)
+        case let .dormant(_, name, _):
+            return String(format: L10n.text("shortcut.heldByOffApp"), name)
         case .systemReserved(let note):
             return L10n.shortcutSystemClash(note)
         }
@@ -447,7 +357,7 @@ enum ChordComplaint: Equatable {
 
     var isBlocking: Bool {
         switch self {
-        case .taken: return true
+        case .taken, .dormant: return true
         case .systemReserved: return false
         }
     }
@@ -499,16 +409,29 @@ enum KeyGlyphs {
         let punctuation: [(UInt16, String)] = [
             (27, "-"), (24, "="), (33, "["), (30, "]"), (39, "'"), (41, ";"),
             (42, "\\"), (43, ","), (44, "/"), (47, "."), (50, "`"),
-            (49, "Space"), (48, "Tab"), (36, "↩"), (51, "⌫"), (53, "Esc")
+            (49, "Space"), (48, "Tab"), (36, "↩"), (51, "⌫"), (53, "Esc"),
+            (114, "Help"), (115, "Home"), (116, "Page Up"), (117, "Forward Delete"),
+            (119, "End"), (121, "Page Down")
         ]
         for (code, glyph) in punctuation { pair(code, glyph) }
 
         // Function keys arrive out of order on the hardware; list them as-is.
         let functionKeys: [(UInt16, String)] = [
             (122, "F1"), (120, "F2"), (99, "F3"), (118, "F4"), (96, "F5"), (97, "F6"),
-            (98, "F7"), (100, "F8"), (101, "F9"), (109, "F10"), (103, "F11"), (111, "F12")
+            (98, "F7"), (100, "F8"), (101, "F9"), (109, "F10"), (103, "F11"), (111, "F12"),
+            (105, "F13"), (107, "F14"), (113, "F15"), (106, "F16"),
+            (64, "F17"), (79, "F18"), (80, "F19"), (90, "F20")
         ]
         for (code, glyph) in functionKeys { pair(code, glyph) }
+
+        // Keypad bindings are distinct from the number row and Return.
+        let keypad: [(UInt16, String)] = [
+            (82, "0"), (83, "1"), (84, "2"), (85, "3"), (86, "4"),
+            (87, "5"), (88, "6"), (89, "7"), (91, "8"), (92, "9"),
+            (65, "Decimal"), (67, "×"), (69, "+"), (71, "Clear"), (75, "/"),
+            (76, "Enter"), (78, "−"), (81, "="), (95, "Comma")
+        ]
+        for (code, glyph) in keypad { pair(code, "Keypad \(glyph)") }
 
         // Arrow cluster.
         pair(123, "←"); pair(124, "→"); pair(125, "↓"); pair(126, "↑")
@@ -517,6 +440,6 @@ enum KeyGlyphs {
     }()
 
     static func label(for code: UInt16) -> String {
-        base[code] ?? "?"
+        base[code] ?? "Key \(code)"
     }
 }

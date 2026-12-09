@@ -28,7 +28,7 @@ struct AppStashProfile: Codable, Equatable {
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         stashOn = try values.decode(Bool.self, forKey: .stashOn)
-        tint = try values.decode(String.self, forKey: .tint)
+        tint = StashTintPreset.restoredToken(try values.decode(String.self, forKey: .tint))
         alpha = try? values.decodeIfPresent(Double.self, forKey: .alpha)
         sides = try? values.decodeIfPresent(String.self, forKey: .sides)
         chord = try? values.decodeIfPresent(AppChord.self, forKey: .chord)

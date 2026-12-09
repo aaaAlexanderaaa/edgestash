@@ -280,11 +280,11 @@ public enum SpaceChangePolicy {
     public static func pendingSeamRevealCancellation(
         phase: StashSessionPhase,
         revealInFlight: Bool,
-        observedMinimized: Bool?
+        observedMinimized: @autoclosure () -> Bool?
     ) -> PendingSeamRevealCancellationAction {
         guard revealInFlight else { return .none }
         guard phase == .collapsed else { return .clearTransaction }
-        guard observedMinimized == true else {
+        guard observedMinimized() == true else {
             // An unreadable value is not evidence that a collapsed window is
             // safely hidden. Re-applying minimize is idempotent and fail-closed.
             return .restoreCollapsedMinimizeThenClear

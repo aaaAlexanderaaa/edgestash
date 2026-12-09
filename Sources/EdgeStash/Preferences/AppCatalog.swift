@@ -7,6 +7,8 @@ import Foundation
 /// list mirrors what the engine is actually watching.
 final class AppCatalog: ObservableObject {
     @Published var apps: [AppEntry] = []
+    private var closedShortcutOwners: [AppEntry] = []
+    var shortcutApps: [AppEntry] { apps + closedShortcutOwners }
 
     private var eventTokens: [NSObjectProtocol] = []
 
@@ -33,6 +35,7 @@ final class AppCatalog: ObservableObject {
         let ownBundle = Bundle.main.bundleIdentifier
         var claimed = Set<String>()
         var entries: [AppEntry] = []
+        var reservations: [AppEntry] = []
 
         for candidate in NSWorkspace.shared.runningApplications {
             guard candidate.activationPolicy == .regular,
@@ -45,17 +48,19 @@ final class AppCatalog: ObservableObject {
             entries.append(AppEntry(id: bundleID, name: title, icon: candidate.icon, isRunning: true))
         }
 
-        for (bundleID, profile) in Preferences.shared.appProfiles where profile.stashOn {
+        for (bundleID, profile) in Preferences.shared.appProfiles where profile.stashOn || profile.chord != nil {
             guard claimed.insert(bundleID).inserted else { continue }
             let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID)
             let name = url.flatMap { Bundle(url: $0)?.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String }
                 ?? url?.deletingPathExtension().lastPathComponent
                 ?? bundleID
             let icon = url.map { NSWorkspace.shared.icon(forFile: $0.path) }
-            entries.append(AppEntry(id: bundleID, name: name, icon: icon, isRunning: false))
+            let entry = AppEntry(id: bundleID, name: name, icon: icon, isRunning: false)
+            if profile.stashOn { entries.append(entry) } else { reservations.append(entry) }
         }
 
         entries.sort(by: catalogOrder)
+        closedShortcutOwners = reservations
         apps = entries
     }
 

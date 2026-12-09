@@ -1,4 +1,6 @@
+#if canImport(CoreGraphics)
 import CoreGraphics
+#endif
 import Foundation
 
 /// What the live engine can measure about the Dock on one display. Both
@@ -60,31 +62,61 @@ public enum DockHitPolicy {
         return pointerStillInDock
     }
 
+    /// Most clicks are nowhere near the Dock. Reject solely by *depth* before
+    /// asking WindowServer for the length and midpoint of the Dock's run.
+    /// A measured run can legitimately extend past either end of this screen.
+    public static func contains(
+        _ point: CGPoint,
+        screenFrame: CGRect,
+        side: String,
+        measurement: DockMeasurement,
+        readRun: () -> (extent: CGFloat, midpoint: CGFloat)?
+    ) -> Bool {
+        guard let rail = Rail(rawValue: side),
+              let depth = hitDepth(screenFrame: screenFrame, rail: rail, measurement: measurement)
+        else { return false }
+        let coordinate: CGFloat
+        let start: CGFloat
+        switch rail {
+        case .left: coordinate = point.x; start = screenFrame.minX
+        case .right: coordinate = point.x; start = screenFrame.maxX - depth
+        case .bottom: coordinate = point.y; start = screenFrame.minY
+        }
+        // Match CGRect.contains on this axis: near boundary included, far
+        // boundary excluded. Do not prefilter along the direction of the run.
+        guard coordinate >= start, coordinate < start + depth else { return false }
+
+        var full = measurement
+        if let run = readRun() {
+            full.extent = run.extent
+            full.extentMidpoint = run.midpoint
+        }
+        return hitRect(screenFrame: screenFrame, rail: rail, depth: depth, measurement: full)
+            .contains(point)
+    }
+
     public static func hitRect(
         screenFrame: CGRect,
         side: String,
         measurement: DockMeasurement
     ) -> CGRect? {
-        let rail: Rail
-        switch side {
-        case "left": rail = .left
-        case "right": rail = .right
-        case "bottom": rail = .bottom
-        default: return nil
-        }
+        guard let rail = Rail(rawValue: side),
+              let depth = hitDepth(screenFrame: screenFrame, rail: rail, measurement: measurement)
+        else { return nil }
+        return hitRect(screenFrame: screenFrame, rail: rail, depth: depth, measurement: measurement)
+    }
 
+    private static func hitDepth(screenFrame: CGRect, rail: Rail, measurement: DockMeasurement) -> CGFloat? {
         let axis = rail.ownedAxis(of: screenFrame)
-        let measuredDepth: CGFloat
-        if let measured = measurement.depth {
-            measuredDepth = measured
-        } else {
-            measuredDepth = measurement.revealsOnApproach
-                ? parkedSliver
-                : fallbackDepth(owningAxis: axis)
-        }
+        let measuredDepth = measurement.depth ?? (measurement.revealsOnApproach
+            ? parkedSliver : fallbackDepth(owningAxis: axis))
         let depth = min(measuredDepth, axis - edgeGuard)
-        guard depth > 0 else { return nil }
+        return depth > 0 ? depth : nil
+    }
 
+    private static func hitRect(
+        screenFrame: CGRect, rail: Rail, depth: CGFloat, measurement: DockMeasurement
+    ) -> CGRect {
         let run: (start: CGFloat, length: CGFloat)
         if let extent = measurement.extent, extent > 0 {
             let mid = measurement.extentMidpoint ?? rail.ownedMidpoint(of: screenFrame)
@@ -152,7 +184,7 @@ public enum DockItemPolicy {
 }
 
 private extension DockHitPolicy {
-    enum Rail {
+    enum Rail: String {
         case bottom
         case left
         case right

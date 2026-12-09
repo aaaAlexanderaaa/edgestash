@@ -33,7 +33,7 @@ def main():
     driver = root / "NativeTests/SessionRecoveryReplay.swift"
     methods = ["reconcileScreenSetPresentation", "confirmScreenSetPresentation",
                "cancelPresentationConfirmation", "deferPendingPresentation",
-               "cancelPendingRecovery", "prepareForScreenSetChange", "applyScreenSetSlot",
+               "cancelPendingRecovery", "cancelPendingPlacement", "prepareForScreenSetChange", "applyScreenSetSlot",
                "rehideCollapsed", "collapse", "confirmOwnedMinimize", "expand",
                "prepareAndExpandSharedMinimize", "placeSeamFrame", "commitSeamReveal",
                "advancePendingSeamReveal", "reconcilePendingWindowWrites",
@@ -41,26 +41,36 @@ def main():
                "runPendingPresentation", "adoptSeamRecollapse", "refreshSeamSpaceAvailability",
                "requestPresentation", "performPresentation", "performExpand", "performCollapse",
                "setPresentation", "toggleFromShortcut", "expandFromDock", "mergeReveal", "mergeHide",
-               "canBeginHoverReveal"]
+               "canBeginHoverReveal", "hideMarkerForSpaceChange", "undoPresentation", "releaseOwnedMinimize"]
     native = source.read_text()
-    def extract(text, name):
-        start = re.search(r"^    (?:private )?func " + re.escape(name) + r"\(", text, re.M)
+    def extract(text, name, kind="func"):
+        start = re.search(r"^    (?:private )?" + kind + " " + re.escape(name) + r"\b", text, re.M)
         if not start:
-            raise SystemExit(f"Missing live method: {name}")
+            raise SystemExit(f"Missing live {kind}: {name}")
         end = re.search(r"^    }$", text[start.start():], re.M)
         if not end:
-            raise SystemExit(f"Missing method end: {name}")
+            raise SystemExit(f"Missing end of {kind}: {name}")
         return text[start.start():start.start() + end.end()]
     extracted = [extract(native, name) for name in methods]
     bodies = "\n\n".join(extracted).replace("ProcessInfo.processInfo.systemUptime", "ReplayClock.now")
     engine = root / "Sources/EdgeStash/Engine/StashEngine.swift"
+    rescue = root / "Sources/EdgeStash/Engine/StashRescue.swift"
+    preference_types = root / "Sources/EdgeStash/Preferences/PreferenceTypes.swift"
     merge = root / "Sources/EdgeStash/Overlay/StashMergeCoordinator.swift"
     models = root / "Sources/EdgeStash/Overlay/StashMergeStrip.swift"
     engine_methods = ["handleAppShortcut", "applyPresentationCommand", "applyShowAll"]
+    engine_methods += ["remember", "preferred"]
     driver_text = driver.read_text().replace("    // INSERT_CURRENT_SESSION_METHODS", bodies)
-    driver_text = driver_text.replace("    // INSERT_CURRENT_SESSION_STATE", "\n".join(
-        re.search(r"^    var " + name + r"[^\n]+", native, re.M).group()
-        for name in ["desiredPresentationIsExpanded", "acceptsPresentationRequests"]))
+    session_state = [re.search(r"^    (?:private )?var " + name + r"[^\n]+", native, re.M).group()
+                     for name in ["desiredPresentationIsExpanded", "acceptsPresentationRequests", "windowHiddenForSpace"]]
+    session_state.append(extract(native, "markerHiddenForSpace", kind="var"))
+    driver_text = driver_text.replace("    // INSERT_CURRENT_SESSION_STATE", "\n".join(session_state))
+    rescue_text = rescue.read_text()
+    rescue_body = rescue_text[rescue_text.index("    static func clear("):rescue_text.rindex("\n}")]
+    driver_text = driver_text.replace("    // INSERT_CURRENT_RESCUE_METHODS",
+                                     extract(rescue_text, "Deferred", kind="struct") + "\n\n"
+                                     + rescue_body.replace("AXUIElementCreateApplication(", "replayApplicationElement("))
+    driver_text = driver_text.replace("// INSERT_CURRENT_RESCUE_TYPES", preference_types.read_text())
     driver_text = driver_text.replace("    // INSERT_CURRENT_ENGINE_METHODS",
                                      "\n\n".join(extract(engine.read_text(), name) for name in engine_methods))
     # Whole coordinator, including reconciliation and both hover gates. Only
@@ -92,7 +102,7 @@ def main():
     result["inputSHA256"] = {
         str(path.relative_to(root)) if path.is_relative_to(root) else str(path):
         hashlib.sha256(path.read_bytes()).hexdigest()
-        for path in [source, engine, merge, models, driver, Path(__file__).resolve(),
+        for path in [source, engine, rescue, preference_types, merge, models, driver, Path(__file__).resolve(),
                      *sorted((root / "Sources/EdgeStashLogic").glob("*.swift"))]
     }
     output = json.dumps(result, indent=2, sort_keys=True) + "\n"

@@ -1,4 +1,7 @@
+import Foundation
+#if canImport(CoreGraphics)
 import CoreGraphics
+#endif
 import EdgeStashLogic
 
 func runBackgroundObservationTests(_ expect: (Bool, String) -> Void) {
@@ -48,4 +51,60 @@ func runBackgroundObservationTests(_ expect: (Bool, String) -> Void) {
            "an absent window cannot inherit another stash's Space visibility")
     expect(WindowSurfacePolicy.frontmostWindow(at: CGPoint(x: 50, y: 50), in: snapshot)?.windowID == 6,
            "transparent parked windows do not consume pointer ownership")
+    // The lazy Dock path should match the full measured corridor. In
+    // particular a measured run can cross a display boundary along its
+    // length; rejecting by the full screen or the fallback run is incorrect.
+    var mismatches = 0
+    let screens = [
+        CGRect(x: 100, y: -50, width: 300, height: 180),
+        CGRect(x: -29, y: 11, width: 23, height: 21),
+        CGRect(x: -400, y: -20, width: 480, height: 640)
+    ]
+    for screen in screens {
+        for side in ["left", "right", "bottom", "top"] {
+            for base in [DockMeasurement(depth: 37), DockMeasurement(revealsOnApproach: true),
+                         DockMeasurement(), DockMeasurement(depth: 99_999), DockMeasurement(depth: 0)] {
+                let origin = side == "bottom" ? screen.minX : screen.minY
+                let runs: [(extent: CGFloat, midpoint: CGFloat)?] =
+                    [nil, (28, origin + 3), (800, origin - 48)]
+                for run in runs {
+                    var old = base
+                    old.extent = run?.extent
+                    old.extentMidpoint = run?.midpoint
+                    let fullRect = DockHitPolicy.hitRect(screenFrame: screen, side: side, measurement: old)
+                    let xs: [CGFloat] = [screen.minX - 30, screen.minX, screen.midX, screen.maxX, screen.maxX + 30,
+                                         fullRect?.minX ?? 0, (fullRect?.maxX ?? 0) - 0.25, fullRect?.maxX ?? 0]
+                    let ys: [CGFloat] = [screen.minY - 30, screen.minY, screen.midY, screen.maxY, screen.maxY + 30,
+                                         fullRect?.minY ?? 0, (fullRect?.maxY ?? 0) - 0.25, fullRect?.maxY ?? 0]
+                    for x in xs {
+                        for y in ys {
+                            let point = CGPoint(x: x, y: y)
+                            let hit = DockHitPolicy.contains(point, screenFrame: screen, side: side,
+                                                            measurement: base) { run }
+                            if hit != (fullRect?.contains(point) == true) { mismatches += 1 }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    expect(mismatches == 0, "lazy Dock hit tests preserve the existing exact corridor on every edge")
+
+    let screen = CGRect(x: 0, y: 0, width: 1440, height: 900)
+    var runReads = 0
+    func hit(_ point: CGPoint) -> Bool {
+        DockHitPolicy.contains(point, screenFrame: screen, side: "bottom",
+                               measurement: DockMeasurement(depth: 48)) {
+            runReads += 1
+            return (extent: 400, midpoint: 190)
+        }
+    }
+    for i in 0..<100 { _ = hit(CGPoint(x: i, y: 450)) }
+    expect(!hit(CGPoint(x: 50, y: 48)) && runReads == 0,
+           "interior clicks and the excluded far boundary make zero Dock footprint reads")
+    expect(hit(CGPoint(x: -5, y: 0)) && runReads == 1,
+           "a measured run extending past the screen is still discoverable from the near boundary")
+    expect(!hit(CGPoint(x: 900, y: 20)) && runReads == 2,
+           "a near-edge point outside the measured run requires exactly one fresh read")
+
 }

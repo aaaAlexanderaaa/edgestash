@@ -20,50 +20,44 @@ final class HaloController: ObservableObject {
 
     func settingsVisibilityChanged(isVisible: Bool) {
         settingsWindowVisible = isVisible
-        reconcile()
+        if !isVisible { clear() }
     }
 
     func settingsTabChanged(_ tab: SettingsTab) {
         settingsTabIsBehavior = tab == .behavior
-        reconcile()
+        if !settingsTabIsBehavior { clear() }
     }
 
     func select(displayID: String, edge: DisplayEdge) {
-        settingsTabIsBehavior = true
-        target = HaloPreviewTarget(displayID: displayID, edge: edge)
-        reconcile()
+        guard canPreview else { return }
+        let next = HaloPreviewTarget(displayID: displayID, edge: edge)
+        if target != next { target = next }
+        refreshSelection()
     }
 
     func clear() {
+        guard target != nil else { return }
         target = nil
-        hideWindow()
+        window?.hide(reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
     }
 
-    private func reconcile() {
-        if HaloPreviewPolicy.shouldForgetTarget(
-            settingsTabIsBehavior: settingsTabIsBehavior,
-            settingsWindowVisible: settingsWindowVisible
-        ) {
-            target = nil
-            hideWindow()
+    private var canPreview: Bool {
+        !HaloPreviewPolicy.shouldForgetTarget(settingsTabIsBehavior: settingsTabIsBehavior,
+                                             settingsWindowVisible: settingsWindowVisible)
+    }
+
+    func refreshSelection() {
+        guard canPreview, let target else { return }
+        let screens = NSScreen.screens
+        let geometries = DisplayCatalog.adjacencyGeometries(screens: screens)
+        guard let screen = DisplayCatalog.screen(withID: target.displayID, screens: screens),
+              let geometry = geometries.first(where: { $0.id == target.displayID }) else {
+            clear()
             return
         }
-        guard let target else {
-            hideWindow()
-            return
-        }
-        guard let screen = DisplayCatalog.screen(withID: target.displayID) else {
-            hideWindow()
-            return
-        }
-        let geometries = DisplayCatalog.adjacencyGeometries()
-        guard let geometry = geometries.first(where: { $0.id == target.displayID }) else {
-            hideWindow()
-            return
-        }
-        let display = DisplayCatalog.connectedDisplays().first(where: { $0.id == target.displayID })
-            ?? ConnectedDisplay(id: target.displayID, name: screen.localizedName, frame: screen.frame, isMain: false)
-        let selection = Preferences.shared.displayEdgeSelection(for: display)
+        let selection = DisplayEdgePolicy.resolvedSelection(
+            for: geometry, in: geometries, preferences: Preferences.shared.displayEdgePreferences
+        )
         let kind = DisplayArrangementPolicy.previewKind(
             at: target.edge,
             of: geometry,
@@ -76,9 +70,5 @@ final class HaloController: ObservableObject {
             window = EdgeHaloWindow()
         }
         window?.show(kind: kind, frame: frame, reduceMotion: reduceMotion)
-    }
-
-    private func hideWindow() {
-        window?.hide(reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
     }
 }

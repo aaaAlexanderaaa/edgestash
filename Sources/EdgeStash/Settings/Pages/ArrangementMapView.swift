@@ -8,17 +8,12 @@ struct ArrangementMapView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.settingsPageWidth) private var pageWidth
 
-    private var displays: [ConnectedDisplay] {
-        _ = preferences.displayTopologyRevision
-        return DisplayCatalog.connectedDisplays()
-    }
-
-    private var geometries: [DisplayGeometry] {
-        DisplayCatalog.geometries()
-    }
-
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        _ = preferences.displayTopologyRevision
+        let screens = NSScreen.screens
+        let displays = DisplayCatalog.connectedDisplays(screens: screens)
+        let geometries = displays.map { DisplayGeometry(id: $0.id, frame: $0.frame) }
+        return VStack(alignment: .leading, spacing: 10) {
             Text(L10n.mapIntro)
                 .font(.system(size: 11))
                 .foregroundColor(.secondary)
@@ -37,7 +32,7 @@ struct ArrangementMapView: View {
                     ZStack(alignment: .topLeading) {
                         ForEach(displays) { display in
                             if let slot = slots.first(where: { $0.id == display.id }) {
-                                displayTile(display: display, slot: slot)
+                                displayTile(display: display, name: display.settingsName(in: displays), slot: slot, geometries: geometries)
                             }
                         }
                     }
@@ -54,13 +49,16 @@ struct ArrangementMapView: View {
                 .accessibilityElement(children: .contain)
             }
         }
+        .onChange(of: preferences.displayTopologyRevision) { _ in halo.refreshSelection() }
+        .onChange(of: preferences.displayEdgePreferences) { _ in halo.refreshSelection() }
     }
 
     private var mapHeight: CGFloat {
         pageWidth < 700 ? 160 : 200
     }
 
-    private func displayTile(display: ConnectedDisplay, slot: DisplayArrangementSlot) -> some View {
+    private func displayTile(display: ConnectedDisplay, name: String, slot: DisplayArrangementSlot,
+                             geometries: [DisplayGeometry]) -> some View {
         let geometry = geometries.first { $0.id == display.id }
             ?? DisplayGeometry(id: display.id, frame: display.frame)
         let selection = preferences.displayEdgeSelection(for: display)
@@ -74,7 +72,7 @@ struct ArrangementMapView: View {
                         .stroke(SettingsTheme.ColorToken.hairline(for: colorScheme), lineWidth: 1)
                 )
             VStack(alignment: .leading, spacing: 2) {
-                Text(display.name)
+                Text(name)
                     .font(SettingsTheme.TypeRole.mono)
                     .lineLimit(1)
                 if display.isMain {
@@ -97,6 +95,7 @@ struct ArrangementMapView: View {
                     slot: slot,
                     display: geometry,
                     kind: kind,
+                    geometries: geometries,
                     selected: selected?.displayID == display.id && selected?.edge == edge
                 )
             }
@@ -107,7 +106,10 @@ struct ArrangementMapView: View {
             y: slot.canvasFrame.midY
         )
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(accessibilityLabel(for: display, geometry: geometry, selection: selection))
+        .accessibilityLabel(Text(verbatim: display.isMain ? "\(name), \(L10n.displayPrimary)" : name))
+        .accessibilityValue(Text(verbatim: edgeSummary(for: geometry, in: geometries, selection: selection)))
+        .accessibilityAction(named: Text(verbatim: L10n.text("map.previewLeft"))) { halo.select(displayID: display.id, edge: .left) }
+        .accessibilityAction(named: Text(verbatim: L10n.text("map.previewRight"))) { halo.select(displayID: display.id, edge: .right) }
     }
 
     @ViewBuilder
@@ -116,9 +118,11 @@ struct ArrangementMapView: View {
         slot: DisplayArrangementSlot,
         display: DisplayGeometry,
         kind: DisplayEdgePreviewKind,
+        geometries: [DisplayGeometry],
         selected: Bool
     ) -> some View {
-        let shared = DisplayEdgePolicy.sharedIntervals(at: edge, of: display, in: geometries)
+        // The base already paints a wholly shared or disabled edge.
+        let shared = kind == .slideOffscreen ? DisplayEdgePolicy.sharedIntervals(at: edge, of: display, in: geometries) : []
         let segments = DisplayArrangementPolicy.canvasSegments(
             worldIntervals: shared,
             display: display,
@@ -159,35 +163,14 @@ struct ArrangementMapView: View {
         }
     }
 
-    private func accessibilityLabel(
-        for display: ConnectedDisplay,
-        geometry: DisplayGeometry,
-        selection: DisplayEdgeSelection
-    ) -> String {
-        let left = DisplayArrangementPolicy.previewKind(
-            at: .left,
-            of: geometry,
-            in: geometries,
-            selection: selection
-        )
-        let right = DisplayArrangementPolicy.previewKind(
-            at: .right,
-            of: geometry,
-            in: geometries,
-            selection: selection
-        )
-        let main = display.isMain ? L10n.displayPrimary : display.name
-        return "\(main), \(strategyLabel(left)), \(strategyLabel(right))"
-    }
-
-    private func strategyLabel(_ kind: DisplayEdgePreviewKind) -> String {
-        switch kind {
-        case .disabled:
-            return L10n.mapStateOff
-        case .slideOffscreen:
-            return L10n.mapStateOuter
-        case .systemMinimize:
-            return L10n.mapStateSeam
+    private func edgeSummary(for display: DisplayGeometry, in geometries: [DisplayGeometry],
+                             selection: DisplayEdgeSelection) -> String {
+        func state(_ edge: DisplayEdge) -> String {
+            guard selection.isEnabled(edge) else { return L10n.mapStateOff }
+            let adjacency = DisplayEdgePolicy.adjacency(at: edge, of: display, in: geometries)
+            if adjacency == .outer { return L10n.mapStateOuter }
+            return displayEdgeDetail(adjacency, sharedAvailable: DisplaySpaceTransport.shared.isAvailable)
         }
+        return "\(L10n.displayLeftEdge): \(state(.left)). \(L10n.displayRightEdge): \(state(.right))."
     }
 }

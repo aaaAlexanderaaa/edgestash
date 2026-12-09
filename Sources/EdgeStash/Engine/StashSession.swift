@@ -8,10 +8,12 @@ enum ScreenSetApplicationResult: Equatable {
 
 final class StashSession {
     let pid: pid_t
+    let application: NSRunningApplication
     let bundleID: String
     private(set) var appElement: AXUIElement
     private(set) var windowElement: AXUIElement
     let processLaunchDate: Date?
+    var preferredOrder: UInt64 = 0
     var windowBindingGeneration: UInt = 0
     var observerContext: StashWindowObserverContext?
     private(set) var awaitingWindowControl = false
@@ -26,7 +28,7 @@ final class StashSession {
     /// The application's bundle icon is stable for this window/process life.
     /// Reuse its image in merge models instead of loading two new image objects
     /// per member on every discovery poll (which also defeats model equality).
-    lazy var applicationIcon = NSRunningApplication(processIdentifier: pid)?.icon
+    lazy var applicationIcon = application.icon
 
     private(set) var phase: StashSessionPhase = .idle
     private(set) var edge: DisplayEdge?
@@ -41,11 +43,12 @@ final class StashSession {
     var isCollapsed: Bool { phase == .collapsed }
     var isExpanded: Bool { phase == .expanded }
     var isManaged: Bool { phase != .idle }
-    /// On-desktop: idle and not yellow-minimized. Collapsed, expanded, and
-    /// pinned stay stashed.
-    var isOnDesktop: Bool {
-        guard phase == .idle else { return false }
-        return StashAX.isMinimized(windowElement) != true
+    /// Watching an ordinary window does not own its opacity, position, or a
+    /// dossier left by a previous process. A failed release can still own all
+    /// three after its phase becomes idle.
+    var ownsWindowPresentation: Bool {
+        isManaged || restoreFrame != nil || rescueVisibleFrame != nil || usingSharedMinimize
+            || unconfirmedOwnedMinimize || pendingMinimizeRelease != nil || pendingVisibleFallbackOrigin != nil
     }
     var screenSetSlot: StoredScreenSetSlot? {
         guard isManaged, let windowID, let displayID, let edge else { return nil }
@@ -106,11 +109,14 @@ final class StashSession {
     /// back out. While locked, a click expands immediately, so clicking
     /// toggles collapse/expand without hover fighting it.
     var clickCollapseLockActive = false
-    /// Set only by the post-Space-change rebuild (where the on-screen window
-    /// list has settled): a slide-stashed window parked on another Space keeps
-    /// its marker hidden until the user returns. Any local capture/expand
-    /// clears it, because interacting with the window proves it is here.
-    var markerHiddenForSpace = false
+    /// Park both individual and merged markers until the new Space settles.
+    /// A local capture or expansion makes the window current again.
+    private var windowHiddenForSpace = false
+    var markerHiddenForSpace: Bool {
+        windowHiddenForSpace && SpaceChangePolicy.shouldHideMarkerDuringSpaceTransition(
+            presentation: presentation, isCollapsed: isCollapsed
+        )
+    }
     /// Leave-collapse state: the first sample of a continuous outside run, and
     /// the last time the pointer was over a sibling window of the same app.
     var outsideSince: Date?
@@ -129,7 +135,9 @@ final class StashSession {
     /// Wall time of the last EdgeStash-owned `setMinimized(true)`. The poll
     /// must not treat AX lag during this settle as a Dock restore.
     var lastOwnedMinimizeAt = Date.distantPast
-    var focusReturn = FocusReturnCoordinator()
+    lazy var focusReturn = StashFocusReturn(source: application) { [weak self] window in
+        self?.sameWindow(as: window) == true
+    }
     var presentationRequests = StashPresentationCoordinator()
     var desiredPresentationIsExpanded: Bool { presentationRequests.desiredExpanded(phase: phase) }
     var acceptsPresentationRequests: Bool { isManaged && !awaitingWindowControl && !ScreenSetCoordinator.blocksUserGeometry }
@@ -163,17 +171,18 @@ final class StashSession {
     private var pendingMinimizeRelease: WindowWriteConfirmation? {
         didSet { onPendingWriteChanged?() }
     }
-    var lastLeaveFrameReadAt = Date.distantPast
+    var leaveFrameSample: (observed: CGRect, placement: CGRect, readAt: Date)?
     var lastLeaveMouseLocation: CGPoint?
     var lastLeaveSiblingCheckResult = false
 
-    init(appElement: AXUIElement, windowElement: AXUIElement, pid: pid_t, bundleID: String) {
+    init(application: NSRunningApplication, appElement: AXUIElement, windowElement: AXUIElement, windowID: UInt32?, bundleID: String) {
         self.appElement = appElement
         self.windowElement = windowElement
-        self.pid = pid
+        self.application = application
+        self.pid = application.processIdentifier
         self.bundleID = bundleID
-        processLaunchDate = NSRunningApplication(processIdentifier: pid)?.launchDate
-        self.windowID = StashAX.windowID(of: windowElement)
+        processLaunchDate = application.launchDate
+        self.windowID = windowID
         if let frame = StashAX.frame(of: windowElement) {
             lockedWidth = frame.width
         }
@@ -263,6 +272,11 @@ final class StashSession {
     }
 
     func cancelPendingRecovery() {
+        pendingVisibleFallbackOrigin = nil
+        cancelPendingPlacement()
+    }
+
+    func cancelPendingPlacement() {
         recoverySpacePreparation.cancel()
         cancelPresentationConfirmation()
         if pendingSeamReveal?.forRecovery == true {
@@ -271,7 +285,6 @@ final class StashSession {
             busy = false
         }
         pendingScreenSetRecovery = nil
-        pendingVisibleFallbackOrigin = nil
         recoveryEpochActive = false
         needsScreenSetRepair = false
         ScreenSetCoordinator.active?.cancelRestoration(of: self)
@@ -281,12 +294,15 @@ final class StashSession {
         guard pendingScreenSetRecovery != nil || pendingVisibleFallbackOrigin != nil, isIdle,
               let frame = captureGestureFrame,
               StashSessionPolicy.isWindowDrag(from: initialFrame, to: frame) else { return }
+        restoreFrame = frame
         cancelPendingRecovery()
         if let windowID {
             ScreenSetCoordinator.active?.forgetPlacement(windowNumber: windowID, bundleID: bundleID, everywhere: false)
         }
         diagnose("session.recovery-cancelled-by-drag")
     }
+
+    func observeWindowID(_ id: UInt32) { windowID = windowID ?? id }
 
     func resolveWindowID(fallback: UInt32) {
         windowID = windowID ?? StashAX.windowID(of: windowElement) ?? fallback
@@ -307,7 +323,8 @@ final class StashSession {
     }
 
     var mergeMember: MergeMember? {
-        guard isManaged, !awaitingWindowControl, let edge, let restoreFrame else { return nil }
+        guard isManaged, !awaitingWindowControl, !markerHiddenForSpace,
+              let edge, let restoreFrame else { return nil }
         // A disabled seam beacon must remain independently visible and
         // clickable for its explanation; it cannot disappear into an enabled
         // merged strip.
@@ -332,9 +349,8 @@ final class StashSession {
         )
     }
 
-    func considerCapture(mouseAppKit: CGPoint, initialFrame: CGRect) -> Bool {
-        guard phase == .idle, !busy, let frame = eligibleCaptureFrame else { return false }
-        guard StashSessionPolicy.isWindowDrag(from: initialFrame, to: frame) else { return false }
+    func considerCapture(atQuartz release: CGPoint, initialFrame: CGRect) -> Bool {
+        guard phase == .idle, !busy, let frame = eligibleCaptureFrame(movedFrom: initialFrame) else { return false }
         let screens = NSScreen.screens
         let primaryHeight = DisplayCatalog.primaryHeight(screens: screens)
         guard let (display, screen) = owningDisplay(for: frame, screens: screens, primaryHeight: primaryHeight) else {
@@ -357,12 +373,8 @@ final class StashSession {
         ) else {
             return false
         }
-        let mouseQuartz = CGPoint(
-            x: mouseAppKit.x,
-            y: StashGeometryPolicy.quartzOriginY(appKitY: mouseAppKit.y, height: 1, primaryHeight: primaryHeight)
-        )
         guard StashGeometryPolicy.pointerAllowsEdgeCapture(
-            mouse: mouseQuartz,
+            mouse: release,
             edge: edge,
             displayFrame: display.frame,
             windowFrame: frame
@@ -374,7 +386,7 @@ final class StashSession {
 
     @discardableResult
     func captureNearestAllowed() -> Bool {
-        guard phase == .idle, !busy, let frame = eligibleCaptureFrame else { return false }
+        guard phase == .idle, !busy, let frame = eligibleCaptureFrame() else { return false }
         let screens = NSScreen.screens
         let primaryHeight = DisplayCatalog.primaryHeight(screens: screens)
         guard let (display, screen) = owningDisplay(for: frame, screens: screens, primaryHeight: primaryHeight) else {
@@ -400,9 +412,10 @@ final class StashSession {
         return capture(edge: edge, frame: frame, display: display, screen: screen, primaryHeight: primaryHeight)
     }
 
-    private var eligibleCaptureFrame: CGRect? {
-        guard !awaitingWindowControl, !usingSharedMinimize, !ScreenSetCoordinator.blocksUserGeometry else { return nil }
-        let frame = StashAX.frame(of: windowElement)
+    private func eligibleCaptureFrame(movedFrom initialFrame: CGRect? = nil) -> CGRect? {
+        guard !awaitingWindowControl, !usingSharedMinimize, !ScreenSetCoordinator.blocksUserGeometry,
+              let frame = StashAX.frame(of: windowElement) else { return nil }
+        if let initialFrame, !StashSessionPolicy.isWindowDrag(from: initialFrame, to: frame) { return nil }
         return StashSessionPolicy.mayCapture(
             isStandard: StashAX.isStandardWindow(windowElement),
             minimized: StashAX.isMinimized(windowElement), fullScreen: StashAX.isFullScreen(windowElement),
@@ -410,7 +423,7 @@ final class StashSession {
         ) ? frame : nil
     }
 
-    var isEligibleForCapture: Bool { eligibleCaptureFrame != nil }
+    var isEligibleForCapture: Bool { eligibleCaptureFrame() != nil }
 
     func toggleFromShortcut() {
         guard isManaged else { return }
@@ -524,7 +537,6 @@ final class StashSession {
         // A quiet increment can skip every AX write and still needs to resume
         // the watcher paused during enumeration.
         if isExpanded, !isPinned, leaveTimer?.isValid != true {
-            outsideSince = nil
             lastSiblingInteractionAt = nil
             startLeaveWatch()
         }
@@ -539,7 +551,7 @@ final class StashSession {
         lockedWidth = frame.width
         preferredSize = frame.size
         preferredRelativeY = StashGeometryPolicy.relativeY(of: frame, in: display.visibleFrame)
-        if !refreshCollapsePresentation(), !awaitingWindowControl { shutdown(event: .miniaturized) }
+        if !refreshCollapsePresentation(), !awaitingWindowControl { shutdown(event: .visibleFallback) }
     }
 
     func adoptExpandedGeometry(frame: CGRect, display: DisplayGeometry) {
@@ -969,7 +981,7 @@ final class StashSession {
                 usingSharedMinimize = true
                 failSharedReveal(availability: .unavailable)
             } else {
-                shutdown(event: .miniaturized)
+                shutdown(event: .visibleFallback)
             }
             return .failed
         case .confirmed:
@@ -1038,7 +1050,7 @@ final class StashSession {
                 failSharedReveal(availability: .unavailable)
                 return .blockedSpace
             case .releaseRequired:
-                shutdown(event: .miniaturized)
+                shutdown(event: .visibleFallback)
                 return .failed
             }
         }
@@ -1049,12 +1061,12 @@ final class StashSession {
         unconfirmedOwnedMinimize = false
         recoverySpacePreparation.cancel()
         pendingScreenSetRecovery = nil
+        pendingVisibleFallbackOrigin = nil
         recoveryEpochActive = false
         needsScreenSetRepair = false
         if presentation == .systemMinimize { refreshSeamSpaceAvailability() }
         if let restoreFrame { showMarker(windowQuartz: restoreFrame) }
         if isExpanded, !isPinned {
-            outsideSince = nil
             lastSiblingInteractionAt = nil
             startLeaveWatch()
         }
@@ -1093,11 +1105,12 @@ final class StashSession {
         self.edge = edge
         self.displayID = displayID
         phase = intent?.expanded == true ? .expanded : .captured
-        markerHiddenForSpace = false
+        windowHiddenForSpace = false
         return reconcileScreenSetPresentation(inspectFirst: true)
     }
 
-    func leaveStash(to origin: CGPoint, maxSize: CGSize? = nil, preservingRecovery intent: ScreenSetRecoveryIntent? = nil) {
+    func leaveStash(to origin: CGPoint, maxSize: CGSize? = nil, preservingRecovery intent: ScreenSetRecoveryIntent? = nil,
+                    on desktop: RescueDesktop? = nil) {
         pendingScreenSetRecovery = intent
         ignoringGeometryNotifications = true
         let rawSize = restoreFrame?.size
@@ -1128,12 +1141,11 @@ final class StashSession {
             diagnose("session.fallback-waits-for-control")
             return
         }
-        shutdown(event: .miniaturized)
+        shutdown(event: .visibleFallback, desktop: { desktop ?? ScreenSetCoordinator.releaseDesktop() })
     }
 
     func completePendingVisibleFallback() {
         guard let origin = pendingVisibleFallbackOrigin, !awaitingWindowControl else { return }
-        pendingVisibleFallbackOrigin = nil
         leaveStash(to: origin, preservingRecovery: pendingScreenSetRecovery)
     }
 
@@ -1156,6 +1168,7 @@ final class StashSession {
     }
 
     func hideMarkerForSpaceChange() {
+        windowHiddenForSpace = true
         hideMarker()
         pinWindow.conceal()
     }
@@ -1165,7 +1178,7 @@ final class StashSession {
     /// current Space is an ordinary user Space. Expanded and slide-stashed
     /// windows show a marker only on the Space that contains the real window.
     func refreshMarkerAfterSpaceChange(
-        isOnScreen: (UInt32, pid_t) -> Bool = { StashSurface.isOnScreen(windowID: $0, pid: $1) }
+        isOnScreen: (UInt32, pid_t) -> Bool
     ) {
         guard isManaged, !awaitingWindowControl, let restoreFrame else {
             hideMarker()
@@ -1183,7 +1196,7 @@ final class StashSession {
             // rather than hiding a stash the user cannot verify.
             onActiveSpace = true
         }
-        markerHiddenForSpace = !SpaceChangePolicy.shouldShowMarker(
+        windowHiddenForSpace = !SpaceChangePolicy.shouldShowMarker(
             presentation: presentation,
             windowOnActiveSpace: onActiveSpace,
             isCollapsed: isCollapsed
@@ -1214,16 +1227,22 @@ final class StashSession {
         notifyChanged()
     }
 
-    func shutdown(event: SessionLifecyclePolicy.Event) {
+    func shutdown(event: SessionLifecyclePolicy.Event,
+                  desktop: () -> RescueDesktop = { ScreenSetCoordinator.releaseDesktop() }) {
         diagnose("session.shutdown", ["reason": String(describing: event)])
+        let owned = ownsWindowPresentation
+        let settledExpanded = isExpanded && !busy && !usingSharedMinimize
         let hadUnconfirmedMinimize = unconfirmedOwnedMinimize
         pendingMinimize = nil
         pendingPresentation = nil
         pendingSeamReveal = nil
         pendingMinimizeRelease = nil
-        let preservingRecovery = ScreenSetCoordinator.isApplying && event == .miniaturized
+        let preservingRecovery = ScreenSetCoordinator.isApplying && (event == .miniaturized || event == .visibleFallback)
             && pendingScreenSetRecovery != nil
-        if !preservingRecovery { cancelPendingRecovery() }
+        if !preservingRecovery {
+            if event == .visibleFallback { cancelPendingPlacement() }
+            else { cancelPendingRecovery() }
+        }
         focusReturn.cancel()
         presentationRequests.cancel()
         lifecycleGeneration += 1
@@ -1239,46 +1258,19 @@ final class StashSession {
         lastSiblingInteractionAt = nil
         hoverDelayTimer?.invalidate()
         leaveTimer?.invalidate()
-        if event == .detachedFromEdge, !awaitingWindowControl, let liveFrame = StashAX.frame(of: windowElement) {
-            // Keep the user's actual landing frame for a failed visibility
-            // undo; a later retry must not return a deliberate drag to the edge.
-            restoreFrame = liveFrame
-        }
-        let shouldRestore = SessionLifecyclePolicy.shouldRestoreVisibility(for: event)
-        var positionOK = true
-        var alphaOK = true
-        var unminimizeOK = true
-        if shouldRestore && awaitingWindowControl {
-            // Quit/disable/trust loss must not send AX writes through a
-            // disputed binding. Preserve the rescue dossier for later help.
-            positionOK = false
-            unminimizeOK = !usingSharedMinimize
-        } else if shouldRestore {
-            if usingSharedMinimize {
-                // An earlier accepted minimize can still be queued in the
-                // target app. Always submit the inverse, even on a false read.
-                unminimizeOK = releaseOwnedMinimize()
-            }
-            if let restoreFrame {
-                positionOK = StashAX.setFrame(windowElement, restoreFrame)
-            }
-        }
-        if SessionLifecyclePolicy.shouldRestoreAlpha(for: event), let windowID {
-            alphaOK = StashSurface.belongsToProcess(windowID: windowID, pid: pid)
-                && StashSurface.setAlpha(windowID: windowID, alpha: 1)
-        }
-        if event == .detachedFromEdge, usingSharedMinimize, !awaitingWindowControl {
-            unminimizeOK = releaseOwnedMinimize()
-        } else if event == .detachedFromEdge, usingSharedMinimize {
-            unminimizeOK = false
-        }
+        let needsExitLanding = event == .appQuitting || event == .appDisabled
+            || event == .visibleFallback || event == .accessibilityLost
+        let exitDesktop = owned && needsExitLanding && !awaitingWindowControl ? desktop() : nil
+        let undo = undoPresentation(for: event, owned: owned, exitDesktop: exitDesktop, settledExpanded: settledExpanded)
         let restorationSettled = SessionLifecyclePolicy.shouldClearRescueRecords(
             for: event,
-            restorePositionSucceeded: positionOK,
-            restoreAlphaSucceeded: alphaOK,
-            restoreUnminimizeSucceeded: unminimizeOK,
-            isFloating: phase == .idle
-        )
+            restorePositionSucceeded: undo.position,
+            restoreAlphaSucceeded: undo.alpha,
+            restoreUnminimizeSucceeded: undo.unminimized,
+            ownsPresentation: owned
+        ) && (!needsExitLanding || windowID.map {
+            StashRescue.isVisiblyRestored(windowElement, windowID: $0, pid: pid, on: (exitDesktop ?? desktop()).displays)
+        } == true)
         if restorationSettled {
             StashRescue.clear(processID: pid, windowNumber: windowID)
         }
@@ -1293,7 +1285,7 @@ final class StashSession {
         recoveryEpochActive = preservingRecovery
         edge = nil
         presentation = nil
-        usingSharedMinimize = !unminimizeOK
+        usingSharedMinimize = !undo.unminimized
         lastOwnedMinimizeAt = .distantPast
         isPinned = false
         if restorationSettled, SessionLifecyclePolicy.shouldClearDisplayBinding(for: event) {
@@ -1315,11 +1307,12 @@ final class StashSession {
                         everywhere: event != .detachedFromEdge
                     )
                 }
-            case .miniaturized, .appQuitting, .accessibilityLost:
+            case .miniaturized, .visibleFallback, .appQuitting, .accessibilityLost:
                 break
             }
         }
-        if isTemporary, !preservingRecovery, !TemporaryShortcutPolicy.shouldKeepAfterIdle(
+        if isTemporary, !preservingRecovery, pendingVisibleFallbackOrigin == nil,
+           !TemporaryShortcutPolicy.shouldKeepAfterIdle(
             stashActive: Preferences.shared.stashActive(bundleID: bundleID)
         ) {
             isTemporary = false
@@ -1331,15 +1324,77 @@ final class StashSession {
             onEnded?(self, event)
         }
         ignoringGeometryNotifications = false
-        if hadUnconfirmedMinimize, shouldRestore, !awaitingWindowControl, pendingMinimizeRelease == nil {
+        if hadUnconfirmedMinimize, SessionLifecyclePolicy.shouldRestoreVisibility(for: event),
+           !awaitingWindowControl, pendingMinimizeRelease == nil {
             // Fresh binding validation must finish release before the dossier
             // can be removed. The current read may predate both queued writes.
             markWindowControlUnavailable()
         }
         diagnose("session.shutdown-result", ["reason": String(describing: event),
-                                             "positionOK": positionOK, "alphaOK": alphaOK,
-                                             "unminimizeOK": unminimizeOK, "rescueCleared": restorationSettled])
+                                             "positionOK": undo.position, "alphaOK": undo.alpha,
+                                             "unminimizeOK": undo.unminimized, "rescueCleared": restorationSettled])
         notifyChanged()
+    }
+
+    private func undoPresentation(
+        for event: SessionLifecyclePolicy.Event, owned: Bool, exitDesktop: RescueDesktop?, settledExpanded: Bool
+    ) -> (position: Bool, alpha: Bool, unminimized: Bool) {
+        guard owned else { return (true, true, true) }
+        if event == .detachedFromEdge, !awaitingWindowControl, let liveFrame = StashAX.frame(of: windowElement) {
+            // Keep the user's actual landing frame for a failed visibility
+            // undo; a later retry must not return a deliberate drag to the edge.
+            restoreFrame = liveFrame
+        }
+        let shouldRestore = SessionLifecyclePolicy.shouldRestoreVisibility(for: event)
+        let isFallback = event == .visibleFallback
+        if isFallback, let restoreFrame {
+            pendingVisibleFallbackOrigin = restoreFrame.origin
+        }
+        var positionOK = true
+        var alphaOK = true
+        var unminimizeOK = true
+        if shouldRestore && awaitingWindowControl {
+            // Quit/disable/trust loss must not send AX writes through a
+            // disputed binding. Preserve the rescue dossier for later help.
+            positionOK = false
+            unminimizeOK = !usingSharedMinimize
+        } else if shouldRestore {
+            if usingSharedMinimize {
+                // An earlier accepted minimize can still be queued in the
+                // target app. Always submit the inverse, even on a false read.
+                unminimizeOK = releaseOwnedMinimize()
+            }
+            if let exitDesktop {
+                // An expanded window can have a just-dragged frame before AX
+                // posts its change. Leave a usable live window exactly as it is.
+                let keepLiveFrame = !isFallback && settledExpanded
+                    && StashAX.frame(of: windowElement).map(exitDesktop.contains) == true
+                if !keepLiveFrame {
+                    let key = windowID.map { ScreenSetWindowKey(windowNumber: $0, bundleID: bundleID) }
+                    let landing = restoreFrame.flatMap { exitDesktop.exitFrame($0, key: key, displayID: displayID, edge: edge) }
+                    if let landing {
+                        // A rejected write to a usable landing keeps the dossier
+                        // but consumes this automatic fallback attempt.
+                        if isFallback { pendingVisibleFallbackOrigin = nil }
+                        positionOK = StashAX.setFrame(windowElement, landing)
+                    } else {
+                        positionOK = false
+                    }
+                }
+            } else if let restoreFrame {
+                positionOK = StashAX.setFrame(windowElement, restoreFrame)
+            }
+        }
+        if SessionLifecyclePolicy.shouldRestoreAlpha(for: event), let windowID {
+            alphaOK = StashSurface.belongsToProcess(windowID: windowID, pid: pid)
+                && StashSurface.setAlpha(windowID: windowID, alpha: 1)
+        }
+        if event == .detachedFromEdge, usingSharedMinimize, !awaitingWindowControl {
+            unminimizeOK = releaseOwnedMinimize()
+        } else if event == .detachedFromEdge, usingSharedMinimize {
+            unminimizeOK = false
+        }
+        return (positionOK, alphaOK, unminimizeOK)
     }
 
     /// A false read immediately after reversing an unconfirmed hide can still
@@ -1406,7 +1461,7 @@ final class StashSession {
         guard !ScreenSetCoordinator.blocksUserGeometry, !awaitingWindowControl,
               StashSessionPolicy.phase(after: .capture, from: phase) == .captured else { return false }
         cancelPendingRecovery()
-        markerHiddenForSpace = false
+        windowHiddenForSpace = false
         self.edge = edge
         self.displayID = display.id
         self.rescueDisplayFrame = display.frame
@@ -1427,7 +1482,7 @@ final class StashSession {
         phase = .captured
         if collapse(source: .capture) { return true }
         restoreFrame = frame
-        shutdown(event: .miniaturized)
+        shutdown(event: .visibleFallback)
         return false
     }
 
@@ -1502,7 +1557,6 @@ final class StashSession {
         var collapseStarted = false
         defer {
             if !collapseStarted, phase == .expanded, !isPinned, !awaitingWindowControl {
-                outsideSince = nil
                 startLeaveWatch()
                 refreshPinControl()
             }
@@ -1562,7 +1616,7 @@ final class StashSession {
                 // Fully off-screen parking contributes zero pixels; a clamped
                 // sliver still requires zero window alpha so no content leaks.
                 guard placed, overlap <= 0.5 || alphaSet else {
-                    self.shutdown(event: .miniaturized)
+                    self.shutdown(event: .visibleFallback)
                     return
                 }
                 self.finishCollapse(next: next, frame: expanded, merged: merged)
@@ -1592,7 +1646,7 @@ final class StashSession {
             if pendingScreenSetRecovery != nil {
                 onControlReady?(self)
             } else {
-                shutdown(event: .miniaturized)
+                shutdown(event: .visibleFallback)
             }
             return true
         }
@@ -1661,7 +1715,7 @@ final class StashSession {
         focusReturn.beginOperation()
         busy = true
         hoverDelayTimer?.invalidate()
-        markerHiddenForSpace = false
+        windowHiddenForSpace = false
         if usingSharedMinimize {
             return prepareAndExpandSharedMinimize(
                 next: next,
@@ -1670,12 +1724,11 @@ final class StashSession {
             )
         }
 
+        if fromDock { focusReturn.rememberPreviousApp() }
         // Outer-edge reveals keep their existing activation-first animation;
         // only minimized seam reveals require confirmed Space membership.
         activateApp()
-        if fromDock {
-            StashFocusReturn.remember(excluding: pid)
-        }
+        let frontAfterRequest = NSWorkspace.shared.frontmostApplication
         let current = StashAX.frame(of: windowElement) ?? restoreFrame
         let motion = Preferences.shared.appearance(for: bundleID).resolvedMotion
         let usesOpacity = motion != .slide && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
@@ -1699,10 +1752,18 @@ final class StashSession {
             guard placed else {
                 self.presentationRequests.cancel()
                 self.busy = false
-                if !self.refreshCollapsePresentation(), !self.awaitingWindowControl { self.shutdown(event: .miniaturized) }
+                if !self.refreshCollapsePresentation(), !self.awaitingWindowControl { self.shutdown(event: .visibleFallback) }
                 return
             }
-            self.finishExpand(next: next, frame: restoreFrame, fromDock: fromDock)
+            let confirmFocus: Bool
+            if let first = frontAfterRequest, let current = NSWorkspace.shared.frontmostApplication {
+                confirmFocus = current.isEqual(first) || current.isEqual(self.application)
+            } else {
+                confirmFocus = true
+            }
+            // Finish the reveal without pulling focus back from a newer app.
+            if !confirmFocus { self.focusReturn.cancel() }
+            self.finishExpand(next: next, frame: restoreFrame, fromDock: fromDock, activatesApp: confirmFocus)
         }
         return true
     }
@@ -1770,7 +1831,7 @@ final class StashSession {
             }
             switch result {
             case let .success(targetSpaceID):
-                if fromDock { StashFocusReturn.remember(excluding: self.pid) }
+                if fromDock { self.focusReturn.rememberPreviousApp() }
                 switch self.commitSeamReveal(windowID: windowID, displayID: cgDisplayID,
                                              spaceID: targetSpaceID, frame: restoreFrame,
                                              displayFrame: displayFrame, edge: revealEdge) {
@@ -1794,7 +1855,7 @@ final class StashSession {
                     self.usingSharedMinimize = true
                     self.failSharedReveal(availability: .unavailable)
                 case .releaseRequired:
-                    self.shutdown(event: .miniaturized)
+                    self.shutdown(event: .visibleFallback)
                 }
             case let .failure(error):
                 self.diagnose("session.seam-prepare-failed", ["reason": String(describing: error)])
@@ -1821,11 +1882,10 @@ final class StashSession {
             presentationRequests.discardPending()
         }
         spaceRevealGeneration += 1
-        let observedMinimized = StashAX.isMinimized(windowElement)
         let action = SpaceChangePolicy.pendingSeamRevealCancellation(
             phase: phase,
             revealInFlight: restoringShared,
-            observedMinimized: observedMinimized
+            observedMinimized: StashAX.isMinimized(windowElement)
         )
         switch action {
         case .none:
@@ -1855,7 +1915,7 @@ final class StashSession {
                 // AX refused the only truthful collapsed presentation. Leave
                 // through the visibility-restoring release path; it keeps the
                 // rescue dossier if AX also refuses to make the window visible.
-                shutdown(event: .miniaturized)
+                shutdown(event: .visibleFallback)
                 return
             }
         }
@@ -1929,7 +1989,6 @@ final class StashSession {
         if activatesApp { activateApp() }
         showMarker(windowQuartz: frame)
         startLeaveWatch()
-        outsideSince = nil
         lastSiblingInteractionAt = nil
         diagnose("session.presentation-complete", ["boundary": "expand", "completedOperation": completedOperation])
         refreshPinControl()
@@ -1946,10 +2005,10 @@ final class StashSession {
     /// activation raises the app's whole window stack, so a passing hover must
     /// never trigger it.
     func activateApp() {
-        StashOwnedActivation.note(bundleID: bundleID)
-        if let running = NSRunningApplication(processIdentifier: pid) {
-            running.activate(options: .activateIgnoringOtherApps)
-        }
+        guard !application.isTerminated,
+              NSRunningApplication(processIdentifier: pid)?.isEqual(application) == true else { return }
+        if !application.isActive { StashOwnedActivation.note(pid) }
+        application.activate(options: .activateIgnoringOtherApps)
         _ = StashAX.setBool(windowElement, kAXMainAttribute as String, true)
         _ = StashAX.setBool(windowElement, kAXFocusedAttribute as String, true)
         _ = StashAX.raise(windowElement)

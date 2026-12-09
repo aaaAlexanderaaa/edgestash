@@ -7,9 +7,13 @@ import QuartzCore
 /// paths can call `conceal()` without the window having to intercept its own
 /// `orderOut` to stay consistent.
 final class StashPinWindow: NSPanel {
-    var onToggle: (() -> Void)?
+    var onToggle: (() -> Void)? {
+        get { button.onToggle }
+        set { button.onToggle = newValue }
+    }
 
     private let button = StashPinButton()
+    private var glideRevision: UInt = 0
     private var phase = Phase.hidden
 
     private enum Phase {
@@ -30,9 +34,8 @@ final class StashPinWindow: NSPanel {
         backgroundColor = .clear
         isOpaque = false
         hasShadow = false
-        ignoresMouseEvents = false
+        ignoresMouseEvents = true
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
-        button.onToggle = { [weak self] in self?.onToggle?() }
         button.autoresizingMask = [.width, .height]
         contentView = button
         alphaValue = 0
@@ -49,6 +52,7 @@ final class StashPinWindow: NSPanel {
         reduceMotion: Bool
     ) {
         button.apply(pinned: pinned, accent: accent, material: material)
+        setAcceptsActions(visible)
         if visible {
             surface(frames: frames, reduceMotion: reduceMotion)
         } else {
@@ -60,9 +64,17 @@ final class StashPinWindow: NSPanel {
     /// session down call this instead of ordering the panel out themselves.
     func conceal() {
         guard phase != .hidden || isVisible else { return }
+        glideRevision &+= 1
+        setAcceptsActions(false)
         phase = .hidden
         alphaValue = 0
         super.orderOut(nil)
+    }
+
+    private func setAcceptsActions(_ accepts: Bool) {
+        guard button.acceptsActions != accepts else { return }
+        button.acceptsActions = accepts
+        ignoresMouseEvents = !accepts
     }
 
     private func surface(frames: PinControlFrames, reduceMotion: Bool) {
@@ -112,62 +124,99 @@ final class StashPinWindow: NSPanel {
     /// Departures accelerate, arrivals decelerate — the standard screen-edge
     /// motion pairing — so the timing function follows the direction.
     private func glide(to frame: CGRect, alpha: CGFloat, span: TimeInterval, settling: @escaping () -> Void) {
+        glideRevision &+= 1
+        let revision = glideRevision
         NSAnimationContext.runAnimationGroup({ context in
             context.duration = span
             context.timingFunction = CAMediaTimingFunction(name: alpha > 0 ? .easeOut : .easeIn)
             animator().alphaValue = alpha
             animator().setFrame(frame, display: true)
-        }, completionHandler: settling)
+        }, completionHandler: { [weak self] in
+            if self?.glideRevision == revision { settling() }
+        })
     }
 }
 
 private final class StashPinButton: NSView {
     var onToggle: (() -> Void)?
+    var acceptsActions = false {
+        didSet {
+            setAccessibilityElement(acceptsActions)
+            if !acceptsActions {
+                pressed = false
+                glyph.alphaValue = 1
+                glass.highlight(at: nil)
+            }
+        }
+    }
     private var pinned = false
-    private var accent = NSColor.systemOrange
+    private var accent: NSColor?
     private var material: StashMaterial = .glass
     private var pressed = false
-    private var hovered = false
     private let glass = StashAppearanceSurface()
-    private var appliedLabel: String?
+    private let glyph = NSImageView()
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
-        wantsLayer = true
-        layer?.backgroundColor = NSColor.clear.cgColor
-        glass.autoresizingMask = [.width, .height]
-        addSubview(glass)
+        installContent()
     }
 
     required init?(coder: NSCoder) {
         super.init(coder: coder)
+        installContent()
+    }
+
+    private func installContent() {
         wantsLayer = true
-        glass.autoresizingMask = [.width, .height]
+        layer?.backgroundColor = NSColor.clear.cgColor
         addSubview(glass)
+        glyph.imageScaling = .scaleProportionallyUpOrDown
+        glyph.setAccessibilityElement(false)
+        addSubview(glyph)
+        setAccessibilityElement(false)
+        setAccessibilityRole(.checkBox)
+        setAccessibilityLabel(L10n.pinPlace)
     }
 
     override func layout() {
         super.layout()
         glass.frame = bounds
+        glyph.frame = CGRect(x: bounds.midX - 7, y: bounds.midY - 7, width: 14, height: 14)
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        // Both children are decoration; all presses belong to the toggle.
+        acceptsActions && super.hitTest(point) != nil ? self : nil
     }
 
     func apply(pinned: Bool, accent: NSColor, material: StashMaterial) {
-        let label = pinned ? L10n.pinRelease : L10n.pinPlace
-        guard self.pinned != pinned || self.accent != accent || self.material != material || appliedLabel != label else { return }
+        guard self.pinned != pinned || self.accent != accent || self.material != material else { return }
         self.pinned = pinned
         self.accent = accent
         self.material = material
-        appliedLabel = label
         glass.apply(role: .disc, tint: accent, material: material)
-        needsDisplay = true
-        setAccessibilityElement(true)
-        setAccessibilityRole(.checkBox)
-        setAccessibilityLabel(label)
+        glyph.image = NSImage(systemSymbolName: pinned ? "pin.fill" : "pin", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 14, weight: .semibold))
+        glyph.image?.isTemplate = true
+        updateInk()
         setAccessibilityValue(pinned)
+        toolTip = pinned ? L10n.pinRelease : L10n.pinPlace
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateInk()
+    }
+
+    private func updateInk() {
+        guard let accent else { return }
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            glyph.contentTintColor = StashMaterialPainter.ink(on: accent)
+        }
     }
 
     override func accessibilityPerformPress() -> Bool {
-        guard let onToggle else { return false }
+        guard acceptsActions, let onToggle else { return false }
         onToggle()
         return true
     }
@@ -175,69 +224,31 @@ private final class StashPinButton: NSView {
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         trackingAreas.forEach(removeTrackingArea)
-        addTrackingArea(
-            NSTrackingArea(
-                rect: bounds,
-                options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
-                owner: self,
-                userInfo: nil
-            )
-        )
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+                                      owner: self, userInfo: nil))
     }
 
     override func mouseEntered(with event: NSEvent) {
-        hovered = true
-        needsDisplay = true
+        guard acceptsActions else { return }
+        glass.highlight(at: convert(event.locationInWindow, from: nil))
+        glyph.alphaValue = pressed ? 0.7 : 1
     }
 
     override func mouseExited(with event: NSEvent) {
-        hovered = false
-        pressed = false
-        needsDisplay = true
+        glass.highlight(at: nil)
+        glyph.alphaValue = 1
     }
 
     override func mouseDown(with event: NSEvent) {
+        guard acceptsActions else { return }
         pressed = true
-        needsDisplay = true
+        glyph.alphaValue = 0.7
     }
 
     override func mouseUp(with event: NSEvent) {
-        let inside = bounds.contains(convert(event.locationInWindow, from: nil))
+        let activate = acceptsActions && pressed && bounds.contains(convert(event.locationInWindow, from: nil))
         pressed = false
-        needsDisplay = true
-        if inside { onToggle?() }
-    }
-
-    override func draw(_ dirtyRect: NSRect) {
-        super.draw(dirtyRect)
-        let symbol = pinned ? "pin.fill" : "pin"
-        let config = NSImage.SymbolConfiguration(pointSize: 14, weight: .semibold)
-        guard let image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
-            .withSymbolConfiguration(config) else { return }
-        let ink: NSColor
-        if material == .enamel || material == .prism {
-            let rgb = accent.usingColorSpace(.sRGB) ?? accent
-            let light = 0.2126 * rgb.redComponent + 0.7152 * rgb.greenComponent + 0.0722 * rgb.blueComponent
-            ink = light > 0.6 ? .black : .white
-        } else {
-            ink = pinned ? .white : accent
-        }
-        let tinted = image.tinted(with: ink)
-        let size = CGSize(width: 14, height: 14)
-        let origin = CGPoint(x: bounds.midX - size.width / 2, y: bounds.midY - size.height / 2)
-        tinted.draw(in: CGRect(origin: origin, size: size), from: .zero, operation: .sourceOver, fraction: pressed ? 0.7 : 1)
-    }
-}
-
-private extension NSImage {
-    func tinted(with color: NSColor) -> NSImage {
-        let copy = copy() as? NSImage ?? self
-        copy.lockFocus()
-        color.set()
-        let bounds = NSRect(origin: .zero, size: copy.size)
-        bounds.fill(using: .sourceAtop)
-        copy.unlockFocus()
-        copy.isTemplate = false
-        return copy
+        glyph.alphaValue = 1
+        if activate { onToggle?() }
     }
 }

@@ -1,5 +1,7 @@
 import Foundation
+#if canImport(CoreGraphics)
 import CoreGraphics
+#endif
 import EdgeStashLogic
 
 func runScreenSetOrderTests(_ expect: (Bool, String) -> Void) {
@@ -191,6 +193,93 @@ func runScreenSetOrderTests(_ expect: (Bool, String) -> Void) {
             }
         }
     }
+    runFourDisplayRoundTrips(expect)
+}
+
+private func runFourDisplayRoundTrips(_ expect: (Bool, String) -> Void) {
+    // Mixed resolutions, negative origins, and vertical as well as horizontal
+    // edges. Retain each possible single display while all the others leave.
+    let frames = [
+        CGRect(x: 0, y: 0, width: 1440, height: 900),
+        CGRect(x: -1920, y: -160, width: 1920, height: 1080),
+        CGRect(x: 1440, y: 0, width: 2560, height: 1440),
+        CGRect(x: 0, y: 900, width: 1920, height: 1080)
+    ]
+    let displays = frames.enumerated().map { DisplayGeometry(id: "mixed-\($0.offset)", frame: $0.element) }
+    let indices = Set(displays.indices)
+    let full = ScreenSetObservation(displays: displays)
+    let windows = displays.enumerated().map { index, display in
+        ScreenSetPlacement(
+            windowNumber: UInt32(index + 1), bundleID: "four-display.test",
+            displayID: display.id, edge: (index % 2) + 1,
+            preferredWidth: CGFloat(1000 + index * 120),
+            preferredHeight: CGFloat(620 + index * 80),
+            relativeY: CGFloat(index + 1) / 5
+        )
+    }
+    let expected = Dictionary(uniqueKeysWithValues: windows.map { ($0.key, $0) })
+
+    func permutations(_ indices: [Int]) -> [[Int]] {
+        guard !indices.isEmpty else { return [[]] }
+        return indices.indices.flatMap { index in
+            var rest = indices
+            let first = rest.remove(at: index)
+            return permutations(rest).map { [first] + $0 }
+        }
+    }
+
+    func observation(_ connected: Set<Int>, afterWake: Bool) -> ScreenSetObservation {
+        let ordered = connected.sorted()
+        return ScreenSetObservation(displays: (afterWake ? Array(ordered.reversed()) : ordered).map { index in
+            let display = displays[index]
+            let frame = display.frame
+            // Simulate a short-lived smaller mode on every partial set.
+            return DisplayGeometry(id: display.id,
+                                   frame: CGRect(x: frame.minX, y: frame.minY,
+                                                 width: frame.width * 0.75, height: frame.height * 0.75))
+        })
+    }
+
+    let fullConfiguration = ScreenSetConfiguration(fingerprint: full.fingerprint, slots: windows)
+    var caseCount = 0
+    var firstFailure: String?
+    for survivor in displays.indices {
+        let others = indices.subtracting([survivor]).sorted()
+        let orders = permutations(others)
+        var relocated = windows[(survivor + 1) % windows.count]
+        relocated.displayID = displays[survivor].id
+        relocated.preferredWidth = 500
+        relocated.relativeY = 0.9
+        let single = ScreenSetConfiguration(fingerprint: observation([survivor], afterWake: false).fingerprint,
+                                            slots: [windows[survivor], relocated])
+        for configurations in [[fullConfiguration], [fullConfiguration, single]] {
+            for remove in orders {
+                for add in orders {
+                    for afterWake in [false, true] {
+                        caseCount += 1
+                        var fixture = ScreenOrderFixture(baseline: full, configurations: configurations, live: windows)
+                        var connected = indices
+                        for index in remove {
+                            connected.remove(index)
+                            _ = fixture.move(to: observation(connected, afterWake: afterWake), afterWake: afterWake)
+                        }
+                        for index in add {
+                            connected.insert(index)
+                            let next = connected == indices ? full : observation(connected, afterWake: afterWake)
+                            _ = fixture.move(to: next, afterWake: afterWake)
+                        }
+                        if fixture.live != expected || fixture.configurations != configurations
+                            || fixture.memory.memoryFingerprint != full.fingerprint {
+                            firstFailure = firstFailure ?? "survivor=\(survivor), configured=\(configurations.count == 2), remove=\(remove), add=\(add), wake=\(afterWake)"
+                        }
+                    }
+                }
+            }
+        }
+    }
+    expect(caseCount == 576, "every four-display unplug and return order is covered")
+    expect(firstFailure == nil, "four-display round trips preserve home edge, preferred size and vertical ratio; first violation: \(firstFailure ?? "none")")
+    print("Screen-set order: \(caseCount) mixed-resolution four-display timelines, \(firstFailure == nil ? "passed" : "FAILED")")
 }
 
 private struct ScreenOrderFixture {

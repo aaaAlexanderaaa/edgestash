@@ -1,13 +1,43 @@
-import ApplicationServices
+import ServiceManagement
 import SwiftUI
 
 struct SystemSettingsView: View {
+    @ObservedObject var recorder = PerformanceRecordingController.shared
     @ObservedObject var preferences: Preferences
-    @State private var axEnabled = AXIsProcessTrusted()
-    private let timer = Timer.publish(every: 2, on: .main, in: .common).autoconnect()
+    @ObservedObject var access: AccessibilityGrant
+    let chooseApps: () -> Void
 
     var body: some View {
         SettingsPageScaffold(tab: .system) {
+            SettingsCard(L10n.systemCardAccess) {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text(L10n.systemAx)
+                        Spacer()
+                        if access.state != .permissionRequired {
+                            Text(L10n.systemGranted)
+                                .foregroundStyle(.green)
+                        } else {
+                            Button(L10n.systemGrant) {
+                                if !access.refresh(prompt: true) { AccessibilityGrant.openSystemSettings() }
+                            }
+                            .buttonStyle(.borderedProminent)
+                        }
+                    }
+                    if access.state == .permissionRequired {
+                        Text(L10n.systemAccessNote)
+                            .font(SettingsTheme.TypeRole.job)
+                            .foregroundStyle(.secondary)
+                    } else if !preferences.appProfiles.values.contains(where: \.stashOn) {
+                        Button(L10n.text("system.chooseApps")) {
+                            if access.refresh() { chooseApps() }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                    }
+                }
+            }
+
             SettingsCard(L10n.systemCardGeneral) {
                 VStack(alignment: .leading, spacing: 14) {
                     if preferences.persistenceFailed {
@@ -16,8 +46,7 @@ struct SystemSettingsView: View {
                             .foregroundStyle(.red)
                             .accessibilityAddTraits(.isStaticText)
                     }
-                    Toggle(L10n.systemLaunchAtLogin, isOn: $preferences.openAtLogin)
-                        .toggleStyle(.switch)
+                    loginItemControl
 
                     VStack(alignment: .leading, spacing: 4) {
                         Toggle(L10n.systemMenuBarIcon, isOn: $preferences.menuBarItemVisible)
@@ -31,33 +60,58 @@ struct SystemSettingsView: View {
                 }
             }
 
-            SettingsCard(L10n.systemCardAccess) {
+            SettingsCard(L10n.text("performance.title")) {
                 VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Text(L10n.systemAx)
-                        Spacer()
-                        if axEnabled {
-                            Text(L10n.systemGranted)
-                                .foregroundStyle(.green)
-                        } else {
-                            Button(L10n.systemGrant) {
-                                _ = AccessibilityGrant.isTrusted(prompt: true)
-                                AccessibilityGrant.openSystemSettings()
-                            }
-                            .buttonStyle(.borderedProminent)
-                        }
-                    }
-                    Text(L10n.systemAccessNote)
+                    Text(L10n.text("performance.detail"))
                         .font(SettingsTheme.TypeRole.job)
                         .foregroundStyle(.secondary)
+                    HStack {
+                        if recorder.phase == .recording {
+                            Button(recorder.primaryTitle, action: recorder.stopAndSave)
+                        } else {
+                            Button(recorder.primaryTitle, action: recorder.start).disabled(!recorder.primaryEnabled)
+                        }
+                        if recorder.phase == .idle, recorder.latest != nil {
+                            Button(L10n.text("performance.saveLast"), action: recorder.saveLast)
+                        }
+                    }
+                    .controlSize(.small)
                 }
             }
         }
-        .onChange(of: preferences.openAtLogin) { newValue in
-            preferences.updateLaunchAtLogin(newValue)
+        .onAppear { recorder.refresh() }
+    }
+
+    private var loginItemControl: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Toggle(L10n.systemLaunchAtLogin, isOn: Binding(
+                get: { preferences.loginItem.isRegistered },
+                set: preferences.updateLaunchAtLogin
+            ))
+            .toggleStyle(.switch)
+            .disabled(preferences.loginItemChange == .updating)
+
+            switch preferences.loginItemChange {
+            case .updating:
+                loginItemNote("system.loginItemUpdating")
+            case .failed:
+                loginItemNote("system.loginItemFailed", showSettings: true)
+            case .idle:
+                if preferences.loginItem == .requiresApproval {
+                    loginItemNote("system.loginItemApproval", showSettings: true)
+                }
+            }
         }
-        .onReceive(timer) { _ in
-            axEnabled = AXIsProcessTrusted()
+    }
+
+    @ViewBuilder
+    private func loginItemNote(_ key: String, showSettings: Bool = false) -> some View {
+        Text(L10n.text(key))
+            .font(SettingsTheme.TypeRole.job)
+            .foregroundStyle(.secondary)
+        if #available(macOS 13.0, *), showSettings {
+            Button(L10n.text("system.openLoginItems")) { SMAppService.openSystemSettingsLoginItems() }
+                .buttonStyle(.link)
         }
     }
 }

@@ -9,15 +9,8 @@ last_reconciled: 2026-11-12
 
 # Behavior grammar and the expectation check
 
-This contract exists so EdgeStash states its own runtime behavior explicitly,
-and so an agent (or a person) can verify code against that statement before
-committing — instead of only running unit tests and declaring victory when the
-build is green.
-
-Running tests proves "the code does what the tests say." It does not prove "the
-app does only what it is supposed to, the number of times it is supposed to."
-The multi-window advice banner re-appearing every few seconds was green on every
-unit test and still a bad experience. The grammar closes that gap.
+The multi-window tip used to reappear every few seconds. This contract lists
+each effect, what triggers it, and how often it may appear.
 
 ## The grammar
 
@@ -39,11 +32,7 @@ Effect ::= Trigger × Guards → Action @ Cardinality   [Suppression]
 - **Suppression** — the dedup/mute/quiet state that enforces the cardinality,
   and *where it lives*.
 
-The set of declared productions **is** the product's expected behavior. Anything
-else is a deviation. Verification is deliberately staged: every row is checked
-for a live presentation anchor, while only rows marked `executable=...` have
-their cardinality exercised by the headless suite. `structural-only` is an
-explicit coverage gap, not a claim that the row's cardinality has been proved.
+Each effect must have a matching entry in the manifest below.
 
 ## The four deviations (all are failures)
 
@@ -60,12 +49,10 @@ declared expectation (update this file):
 4. **Does too little** — a declared effect is gated so it can never fire when it
    should.
 
-Classes 1–2 are checked structurally by the expectation checker against the
-manifest below. Classes 3–4 are checked for productions whose verification field
-names executable behavioral evidence in the AppKit-free layer. The first such
-production is `multi_window_tip`: `MultiWindowTipCoordinator` tests drive
-scripted event timelines and assert its declared cardinality. The remaining rows
-are currently `structural-only` and must not be described as cardinality-proved.
+The checker looks for missing and undeclared presentations in every row (1–2).
+For `executable` rows, an additional test drives the event sequence and checks
+how often the effect fires (3–4). For example, the multi-window tip test
+repeats the event that originally made the banner reappear.
 
 ## The expectation check
 
@@ -73,19 +60,17 @@ are currently `structural-only` and must not be described as cardinality-proved.
 
 1. Scans `Sources/EdgeStash/**` for every user-facing presentation primitive
    (`orderFront`, `orderFrontRegardless`, `makeKeyAndOrderFront`, `EdgeAlert.run`,
-   `runModal`) and requires each call site's enclosing `file:symbol` to be a
-   declared anchor in the manifest — catching deviation classes 1 and 2.
+   `runModal`, and `begin` or `beginSheetModal` on a locally constructed
+   `NSSavePanel`) and requires each call site's enclosing `file:symbol` to be
+   a declared anchor in the manifest — catching deviation classes 1 and 2.
 2. Validates each row's verification status and confirms that every
    `executable=FILE#MARKER` evidence anchor exists.
 3. Runs `swift run EdgeStashLogicTests`, which executes the marked cardinality
    evidence — catching deviation classes 3 and 4 for covered behavior whose
    decision logic lives in `EdgeStashLogic`.
 
-It runs on Linux with no macOS dependency. Perceptual sign-off (how a surface
-actually looks and animates on screen) is still an owner review on a Mac; the
-grammar covers *whether and how often* an effect fires, not its pixels.
-
-Run it whenever code is considered ready to commit:
+Review on-screen appearance and motion on a Mac. Before committing, run
+the following check on macOS or Linux:
 
 ```bash
 ./scripts/check-expectations.sh
@@ -99,6 +84,16 @@ coordinator/policy, add timeline evidence, and replace `structural-only` with an
 `executable=FILE#MARKER` anchor. Changing the multi-window advice from
 once-per-launch to re-entry notification is a behavior change: update this
 contract, the coordinator transitions, and their evidence together.
+
+The multi-window advice is bound to the app it names. A different app with
+fewer than two collapsed windows cannot dismiss it. If the named app drops
+below two or disappears, hide the panel without rearming it. Each sync uses
+one complete snapshot, including an empty one.
+
+Performance recording opens a save panel only when the user asks to export a
+readable report. One export panel may be open at a time. The recorder alerts
+on launch failure, an unavailable report after a save request or failed run,
+or an export write failure.
 
 ## Screen-set system mutations
 
@@ -239,6 +234,9 @@ Collapsed seam beacons do not need that list; their visibility is independent
 of the minimized window's Space. Transparent slide windows still count as
 on-screen metadata for Space visibility, but never as pointer targets.
 
+Packing windows into the same rail never brings EdgeStash forward or interrupts
+the current app with a dialog.
+
 An unchanged visible marker or merged strip does not repaint, restart a fade,
 or order its panel forward on reconciliation. A hidden panel is presented
 again when requested, including reversal of an unfinished marker dismissal.
@@ -279,9 +277,10 @@ file and marker before it runs the headless suite.
 ```text
 multi_window_tip | popup | Sources/EdgeStash/Overlay/StashMultiWindowTip.swift | present | once-per-launch | MultiWindowTipCoordinator.quietUntilRelaunch + Preferences.mutedMultiWindowAdvice | syncSessions 5s tick and post-capture | executable=Tests/EdgeStashLogicTests.swift#multi_window_tip cardinality invariants
 seam_limitation_explanation | popup | Sources/EdgeStash/Overlay/StashMarkerWindow.swift | showDisabledExplanation | once-per-machine | Preferences.advisedSeamRevealLimitation | click a disabled seam beacon | structural-only
-merge_overload_alert | alert | Sources/EdgeStash/Overlay/StashMergeCoordinator.swift | presentOverloadWarning | once-per-process | warnedOverload + Preferences.advisedStripOverload | reconcile when merge groups overload | structural-only
 rescue_needs_accessibility_alert | alert | Sources/EdgeStash/AppDelegate.swift | notifyPendingRescueNeedsAccessibility | once-per-launch | pending-dossier presence | launch with pending rescue and no Accessibility trust | structural-only
 modal_alert_engine | alert | Sources/EdgeStash/AppDelegate.swift | run | on-demand | caller-gated | EdgeAlert.run callers | structural-only
+performance_recording_error | alert | Sources/EdgeStash/PerformanceRecordingController.swift | showError | per-failed-request-or-run | caller-gated | recorder launch failure, unavailable report after save request or failed run, or export write failure | structural-only
+performance_report_save | window | Sources/EdgeStash/PerformanceRecordingController.swift | export | on-demand | choosingFile and readable report | user requests export of the finished or last report | structural-only
 settings_window | window | Sources/EdgeStash/AppDelegate.swift | showSettings | on-demand | user-invoked | menu, dock reopen, or launch without trust | structural-only
 settings_halo_preview | overlay | Sources/EdgeStash/Overlay/EdgeHaloWindow.swift | show | per-space-preview | HaloPreviewPolicy and settings visibility | Behavior tab edge selection | structural-only
 slide_sheen | overlay | Sources/EdgeStash/Overlay/StashEffectOverlay.swift | present | per-animation | StashMotionPolicy.shouldEmitVisualEffects | exposed-edge collapse or expand | structural-only

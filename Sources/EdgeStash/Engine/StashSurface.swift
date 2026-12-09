@@ -65,6 +65,12 @@ enum StashSurface {
         return windows
     }
 
+    static func recoverySurface(windowID: UInt32, pid: pid_t) -> StashRecoverySurface? {
+        guard let list = CGWindowListCopyWindowInfo(.optionIncludingWindow, windowID) as? [[String: Any]]
+        else { return nil }
+        return recoveryWindows(from: list)?.first { $0.windowID == windowID && $0.pid == pid }
+    }
+
     static func belongsToProcess(windowID: UInt32, pid: pid_t) -> Bool {
         let list = CGWindowListCopyWindowInfo(.optionIncludingWindow, windowID) as? [[String: Any]] ?? []
         return list.contains {
@@ -74,15 +80,15 @@ enum StashSurface {
     }
 
     static func frontmostWindow(atQuartz point: CGPoint) -> (windowID: UInt32, pid: pid_t)? {
-        guard let hit = WindowSurfacePolicy.frontmostWindow(at: point, in: onScreenWindows()) else { return nil }
+        guard let hit = WindowSurfacePolicy.frontmostWindow(at: point, in: onScreenWindows() ?? []) else { return nil }
         return (hit.windowID, hit.pid)
     }
 
     /// Fresh, ordered metadata for a caller-owned synchronous observation pass.
     /// Never retain this across events or use it for rescue identity checks.
-    static func onScreenWindows() -> [WindowSurfaceHit] {
-        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
-            as? [[String: Any]] ?? []
+    static func onScreenWindows() -> [WindowSurfaceHit]? {
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+                as? [[String: Any]] else { return nil }
         return list.compactMap { info in
             guard let layer = info[kCGWindowLayer as String] as? Int,
                   let pid = info[kCGWindowOwnerPID as String] as? pid_t,
@@ -113,13 +119,6 @@ enum StashSurface {
         return status == .success
     }
 
-    /// Whether the window is on the currently active Space of its display.
-    /// Parked slide-stash windows keep a lip on screen, so they list on their
-    /// own Space and vanish from the list on any other.
-    static func isOnScreen(windowID: UInt32, pid: pid_t) -> Bool {
-        onScreenBounds(windowID: windowID, pid: pid) != nil
-    }
-
     /// Only the topmost visible document window under the pointer counts.
     /// A sibling covered by another app cannot extend the leave grace.
     static func isPointerInSiblingWindow(
@@ -128,11 +127,11 @@ enum StashSurface {
         atQuartz point: CGPoint
     ) -> Bool {
         WindowSurfacePolicy.isPointerInSiblingWindow(
-            pid: pid, excluding: windowID, at: point, in: onScreenWindows()
+            pid: pid, excluding: windowID, at: point, in: onScreenWindows() ?? []
         )
     }
 
     static func onScreenBounds(windowID: UInt32, pid: pid_t) -> CGRect? {
-        WindowSurfacePolicy.onScreenBounds(windowID: windowID, pid: pid, in: onScreenWindows())
+        WindowSurfacePolicy.onScreenBounds(windowID: windowID, pid: pid, in: onScreenWindows() ?? [])
     }
 }

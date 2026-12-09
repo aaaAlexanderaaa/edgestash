@@ -9,9 +9,8 @@ last_reconciled: 2026-11-11
 
 # Recovery safety and input identity
 
-The owner accepted the 2026-11-09 review and requested its fixes. This contract
-narrows the implementation of the existing recovery and named-input promises;
-it adds no network, capture, permission, or alternate hide strategy.
+Recovery uses the same window controls as ordinary stashing. The
+[local-first limits](local-first.md) on network access, capture and permissions apply.
 
 ## Recovery storage
 
@@ -29,6 +28,38 @@ it adds no network, capture, permission, or alternate hide strategy.
 - An unreadable existing rescue journal with no valid recovery copy blocks new
   hides. It is never overwritten with an assumed empty list. Actual persistence
   failures are reported in the existing System settings page and local logs.
+- Without Accessibility, launch can try to restore opacity, not position or
+  minimized windows. Once trusted, engine startup makes one recovery pass before
+  discovering live sessions. Unsettled records stay in the journal.
+- Observing an enabled app does not give EdgeStash ownership of its ordinary
+  windows. Quit, disable, and permission loss leave those windows alone and do
+  not clear an unresolved rescue from an earlier session. For a stash the
+  session does own, those exits confirm its desktop placement, opacity, and
+  minimized state before dropping the record. A deliberate ordinary minimize
+  or full-screen detach remains the user's choice.
+- Quitting or disabling before display reconfiguration settles must not write
+  positions onto a removed monitor. Keep a usable placement (including a
+  just-resized expanded window); otherwise use the remaining desktop and the
+  same per-window fallback slots as crash recovery.
+- A retry checks both the recorded window and the window it actually matches.
+  If a live stash owns the match, keep both records and leave the app hidden
+  if the user hid it. An unheld sibling can still be restored.
+- The original process takes precedence. If it is gone, a shape match must be
+  unique across the possible relaunched copies and cannot claim a window named
+  by another pending record. Do not unhide an unrelated copy to search for a
+  candidate. A hidden original that omits its AX windows can be shown when
+  WindowServer still confirms the recorded window number and process.
+- Crash recovery chooses the current display with the largest overlap with
+  the recorded display. A neighboring screen's border does not count. Placement
+  and its visibility check use that same screen's current usable area; a
+  removed screen's windows get separate fallback positions when room permits.
+- If a recovery pass finds no displays, it can restore opacity and unminimize a
+  matched window. Keep the record until that same window is visibly restored
+  on a usable display.
+- A relaunched app retries only its own records. If its relaunch coincides with
+  a known display reconfiguration, wait for the displays to settle before
+  looking up or changing its windows for recovery. EdgeStash startup and
+  restored Accessibility still retry all pending apps.
 - Acknowledgement protects recovery across process failure. It is not a claim
   that arbitrary storage hardware failure or sudden power loss cannot lose data.
 
@@ -38,10 +69,12 @@ it adds no network, capture, permission, or alternate hide strategy.
   boundary: an identified standard window, not a native full-screen or
   yellow-minimized window, with readable geometry. A temporary shortcut does
   not make dialogs or palettes eligible.
+- Drag capture belongs to the window under the press and the point where the
+  pointer was released. A click is not a drag; late window geometry cannot
+  borrow a later pointer movement or a distant display's bezel.
 - An application shortcut operates its configured managed-window scope whenever
   that application has a stash. Only when it has no stash may it capture an
-  eligible ordinary window. This resolves the previously undocumented idle-first
-  precedence in favor of the accepted window-life contract.
+  eligible ordinary window.
 - An acknowledged minimize write can complete asynchronously. Capture keeps
   membership, its acknowledged rescue dossier, visible restore geometry, and
   the newest queued presentation request while readback settles. The existing
@@ -80,11 +113,37 @@ it adds no network, capture, permission, or alternate hide strategy.
 
 ## Input identity
 
+- Recording a shortcut belongs to the visible field and its Settings window.
+  Leaving the field's page or losing that window's focus cancels recording
+  without changing the shortcut. Keys sent elsewhere are not consumed. Recording
+  and clearing are separate buttons. Escape cancels; Tab can leave the field.
+  A shortcut already assigned in EdgeStash keeps the previous binding and names
+  its owner. Apps that are off keep their reservations, listed separately in
+  Behavior so the shortcut can be cleared even after its app is removed.
+  Clearing a reservation does not enable the app or erase other choices.
+  A common system shortcut can be saved with a warning. Both fields
+  show feedback inline until the next edit, including with Reduce Motion on.
+- Shortcut fields distinguish separate keys: 1 and Keypad 1, Return and Keypad
+  Enter. A shortcut handled by the key-down monitor toggles once per press.
+  Holding it does not toggle again; releasing and pressing it again does.
+- An outer-edge reveal completes its visible position without taking focus
+  back if another app became frontmost during its slide. An unconfirmed focus
+  snapshot does not cancel a named reveal's final focus attempt.
 - Application activation alone does not prove Cmd-Tab or a stash-opening intent.
   Unknown activation sources leave stashes closed. Cmd-Tab requires a recent
   observed matching key gesture and Command-release commit; Escape, a different
-  key, pointer activity, and expiry cancel it. Owned activations and application
-  unhide keep their existing suppression.
+  key, pointer activity, and expiry cancel it. A Dock or Cmd-Tab switch targets
+  the activated process, even when another copy of the same app is running.
+  Its all-stashed setting applies only after a complete standard-window read;
+  owned reveals and unhide suppress only their own process's activation.
+- First-use temporary capture uses the standard focused window from one
+  discovery pass. A new AX wrapper cannot bypass an unresolved window's
+  ownership. An app enabled only for that temporary window does not get
+  observers for its siblings.
+- A delayed focus observation must still belong to the current registered
+  observer and application lifetime. Stopping control retires observers before
+  restoring window visibility. A disabled app has no standing focus observer
+  unless an actual temporary stash owns one.
 - A Dock title is not a window identity. A title fallback must be unique; system
   deminiaturization and verified focused-window observations address their exact
   managed window. Ambiguous title matches never open an additional stash.

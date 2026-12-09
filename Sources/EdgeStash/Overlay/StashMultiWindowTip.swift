@@ -21,22 +21,21 @@ final class StashMultiWindowTip {
     private var ticker: Timer?
     private var model = TipModel()
 
-    func consider(appName: String, collapsedCount: Int) {
-        apply(
-            coordinator.onSync(
-                collapsedCount: collapsedCount,
-                suppressedPermanently: Preferences.shared.mutedMultiWindowAdvice
-            ),
-            appName: appName
+    func consider(preferredBundleID: String?, collapsedCounts: () -> [String: Int]) {
+        let action = coordinator.onSync(
+            collapsedCounts: collapsedCounts(),
+            preferredBundleID: preferredBundleID,
+            suppressedPermanently: Preferences.shared.mutedMultiWindowAdvice
         )
+        apply(action)
     }
 
     func hideForEngineSuspension() {
-        apply(coordinator.onEngineSuspended(), appName: nil)
+        apply(coordinator.onEngineSuspended())
     }
 
     func hideForSpaceChange() {
-        apply(coordinator.onSpaceChange(), appName: nil)
+        apply(coordinator.onSpaceChange())
     }
 
     private func present(appName: String) {
@@ -111,17 +110,18 @@ final class StashMultiWindowTip {
         case .remindLater: dismissal = .remindLater
         case .timedOut: dismissal = .timedOut
         }
-        apply(coordinator.onDismiss(dismissal), appName: nil)
+        apply(coordinator.onDismiss(dismissal))
     }
 
     /// Translate a coordinator decision into live presentation. All present/hide
     /// paths route through here so the tip's cardinality matches the grammar.
-    private func apply(_ action: MultiWindowTipCoordinator.Action, appName: String?) {
+    private func apply(_ action: MultiWindowTipCoordinator.Action) {
         switch action {
         case .none:
             break
-        case .present:
-            guard let appName else { return }
+        case let .present(bundleID):
+            let appName = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+                .first?.localizedName ?? bundleID
             hide()
             model.seconds = Self.readSeconds
             expiry = Date().addingTimeInterval(TimeInterval(Self.readSeconds))

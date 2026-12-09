@@ -30,20 +30,27 @@ private struct TuningRow: View {
                     )
                     .foregroundStyle(SettingsTheme.ColorToken.rail)
             }
+            .accessibilityHidden(true)
 
             Text(description)
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
                 .lineLimit(2)
+                .accessibilityHidden(true)
 
             HStack(spacing: 10) {
                 Slider(value: $rawValue, in: range, step: step)
+                    .accessibilityLabel(Text(verbatim: title))
+                    .accessibilityValue(Text(verbatim: valueText))
+                    .accessibilityHint(Text(verbatim: description))
 
                 Button(L10n.hoverReset) {
                     rawValue = defaultValue
                 }
                 .buttonStyle(.borderless)
+                .disabled(rawValue == defaultValue)
+                .accessibilityLabel(Text(verbatim: L10n.hoverResetLabel(title)))
             }
             .padding(.top, 2)
         }
@@ -67,7 +74,7 @@ struct DelayTuningRow: View {
                 set: { value = Int($0) }
             ),
             range: 0...2000,
-            step: 100,
+            step: 50,
             defaultValue: Double(Preferences.defaultRevealDelayMS)
         )
     }
@@ -85,7 +92,7 @@ struct GateTuningRow: View {
         TuningRow(
             title: title,
             description: description,
-            valueText: "\(Int(value)) px",
+            valueText: "\(Int(value)) pt",
             rawValue: Binding(
                 get: { Double(value) },
                 set: { value = CGFloat($0) }
@@ -174,7 +181,7 @@ struct BufferPreview: View {
             Spacer()
             Text(L10n.hoverSampleWindow)
                 .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(.white.opacity(0.92))
+                .foregroundStyle(.primary)
             Spacer()
         }
         .frame(width: width, height: height)

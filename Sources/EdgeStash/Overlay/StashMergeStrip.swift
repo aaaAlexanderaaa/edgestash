@@ -73,6 +73,9 @@ final class StashMergeStrip: NSPanel {
     override var canBecomeMain: Bool { false }
 
     override func orderOut(_ sender: Any?) {
+        model = nil
+        content.model = nil
+        labels.model = nil
         labelPanel.orderOut(sender)
         super.orderOut(sender)
     }
@@ -117,30 +120,57 @@ final class StashMergeStrip: NSPanel {
 
 private final class StashMergeStripView: NSView {
     var model: StashMergeStripModel? {
-        didSet { needsDisplay = true; updateAccessibilitySegments() }
+        didSet {
+            needsDisplay = true
+            if oldValue?.segments != model?.segments || oldValue?.windowFrame != model?.windowFrame {
+                updateAccessibilitySegments()
+            }
+        }
     }
     var onHover: ((ObjectIdentifier?) -> Void)?
     var onClick: ((ObjectIdentifier) -> Void)?
     private var accessibleSegments: [ObjectIdentifier: StashMergeAccessibilityElement] = [:]
 
     private func updateAccessibilitySegments() {
-        guard let model else { setAccessibilityChildren([]); accessibleSegments.removeAll(); return }
+        guard let model else {
+            accessibleSegments.removeAll()
+            setAccessibilityChildren([])
+            setAccessibilityChildrenInNavigationOrder([])
+            return
+        }
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
         let old = accessibleSegments
         accessibleSegments.removeAll()
-        let children = model.segments.enumerated().map { index, segment in
+        let totals = model.segments.reduce(into: [String: Int]()) { $0[$1.title, default: 0] += 1 }
+        var seen: [String: Int] = [:]
+        // AppKit slots run from bottom to top. Read them from the top of the display.
+        let children = model.segments.reversed().map { segment in
             let element = old[segment.id] ?? StashMergeAccessibilityElement()
             element.setAccessibilityRole(.button)
-            element.setAccessibilityLabel("\(segment.title) \(index + 1)")
+            if let total = totals[segment.title], total > 1 {
+                let ordinal = (seen[segment.title] ?? 0) + 1
+                seen[segment.title] = ordinal
+                element.setAccessibilityLabel(String(format: L10n.text("merge.windowOrdinal"),
+                                                     segment.title, ordinal, total))
+            } else {
+                element.setAccessibilityLabel(segment.title)
+            }
             element.setAccessibilityParent(self)
             let local = convert(segment.slotRect, to: nil)
             element.setAccessibilityFrame(window?.convertToScreen(local) ?? .zero)
-            element.onPress = { [weak self] in self?.onClick?(segment.id) }
+            let id = segment.id
+            element.onPress = { [weak self, weak element] in
+                guard let self, let element, self.accessibleSegments[id] === element,
+                      self.window?.isVisible == true, let onClick = self.onClick else { return false }
+                onClick(id)
+                return true
+            }
             accessibleSegments[segment.id] = element
             return element
         }
         setAccessibilityChildren(children)
+        setAccessibilityChildrenInNavigationOrder(children)
     }
 
     override init(frame frameRect: NSRect) {
@@ -212,23 +242,20 @@ private final class StashMergeStripView: NSView {
     }
 
     func hit(at point: CGPoint) -> ObjectIdentifier? {
-        guard let model, model.hitRect.contains(point) else { return nil }
-        if let exact = model.segments.first(where: { $0.slotRect.insetBy(dx: -6, dy: 0).contains(point) }) {
-            return exact.id
-        }
-        return model.segments.min {
-            abs($0.slotRect.midY - point.y) < abs($1.slotRect.midY - point.y)
-        }?.id
+        guard let model else { return nil }
+        return MergeGroupPolicy.hitSegment(at: point, in: model.hitRect, track: model.trackRect,
+                                           segments: model.segments, slot: \.slotRect)?.id
     }
 }
 
-private final class StashMergeAccessibilityElement: NSAccessibilityElement {
-    var onPress: (() -> Void)?
-    override func accessibilityPerformPress() -> Bool {
-        guard let onPress else { return false }
-        onPress()
-        return true
-    }
+private final class StashMergeAccessibilityElement: NSAccessibilityElement, NSAccessibilityButton {
+    private let elementID = "EdgeStash.merge.\(UUID().uuidString)"
+    override func accessibilityIdentifier() -> String { elementID }
+    var onPress: (() -> Bool)?
+    override func accessibilityFrame() -> NSRect { super.accessibilityFrame() }
+    override func accessibilityParent() -> Any? { super.accessibilityParent() }
+    override func accessibilityLabel() -> String? { super.accessibilityLabel() }
+    override func accessibilityPerformPress() -> Bool { onPress?() ?? false }
 }
 
 /// Labels never share the interactive window's footprint. WindowServer sees
@@ -236,6 +263,11 @@ private final class StashMergeAccessibilityElement: NSAccessibilityElement {
 private final class StashMergeLabelsView: NSView {
     var model: StashMergeStripModel? {
         didSet { needsDisplay = true }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -253,41 +285,37 @@ private final class StashMergeLabelsView: NSView {
         let iconSize: CGFloat = 18
         let padding: CGFloat = 8
         let text = segment.title as NSString
+        // Text sits on a known fill even when the desktop behind it is patterned.
+        let tint = segment.color.usingColorSpace(.sRGB) ?? segment.color
+        let fill = (NSColor.windowBackgroundColor.usingColorSpace(.sRGB).flatMap {
+            tint.blended(withFraction: emphasized ? 0.08 : 0.28, of: $0)
+        } ?? tint).withAlphaComponent(1)
         let attributes: [NSAttributedString.Key: Any] = [
             .font: NSFont.systemFont(ofSize: 12, weight: .semibold),
-            .foregroundColor: contrastingLabel(on: segment.color)
+            .foregroundColor: StashMaterialPainter.ink(on: fill)
         ]
         let textSize = text.size(withAttributes: attributes)
-        let width = min(max(textSize.width + padding * 2 + iconSize + 6, 72), 140)
+        let iconSpan = segment.icon == nil ? 0 : iconSize + 6
+        let width = min(max(ceil(textSize.width) + padding * 2 + iconSpan, 72), 140)
         let height: CGFloat = 28
         let x = edge == .left ? segment.slotRect.maxX + 10 : segment.slotRect.minX - 10 - width
         let y = segment.slotRect.midY - height / 2
         let capsule = CGRect(x: x, y: y, width: width, height: height)
-        segment.color.withAlphaComponent(emphasized ? 0.92 : 0.72).setFill()
+        fill.setFill()
         NSBezierPath(roundedRect: capsule, xRadius: 14, yRadius: 14).fill()
         if let icon = segment.icon {
             icon.draw(
-                in: CGRect(x: capsule.minX + 6, y: capsule.midY - iconSize / 2, width: iconSize, height: iconSize),
+                in: CGRect(x: capsule.minX + padding, y: capsule.midY - iconSize / 2, width: iconSize, height: iconSize),
                 from: .zero,
                 operation: .sourceOver,
                 fraction: 1
             )
         }
-        text.draw(
-            in: CGRect(
-                x: capsule.minX + (segment.icon == nil ? padding : padding + iconSize),
-                y: capsule.midY - textSize.height / 2,
-                width: textSize.width,
-                height: textSize.height
-            ),
-            withAttributes: attributes
-        )
-    }
-
-    private func contrastingLabel(on color: NSColor) -> NSColor {
-        let rgb = color.usingColorSpace(.deviceRGB) ?? color
-        let luminance = 0.2126 * rgb.redComponent + 0.7152 * rgb.greenComponent + 0.0722 * rgb.blueComponent
-        return luminance > 0.6 ? NSColor.black.withAlphaComponent(0.85) : NSColor.white
+        let textHeight = ceil(textSize.height)
+        let textFrame = CGRect(x: capsule.minX + padding + iconSpan, y: capsule.midY - textHeight / 2,
+                               width: width - padding * 2 - iconSpan, height: textHeight)
+        text.draw(with: textFrame, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
+                  attributes: attributes, context: nil)
     }
 
 }

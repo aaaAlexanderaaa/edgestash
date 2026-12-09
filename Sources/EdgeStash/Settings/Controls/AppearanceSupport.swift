@@ -18,25 +18,19 @@ func snapSideLabel(_ key: String) -> String {
     }
 }
 
-/// The sides a choice admits, used for Dock-conflict arithmetic.
-func sidesAdmitted(by key: String) -> Set<String> {
-    switch key {
-    case "left": return ["left"]
-    case "right": return ["right"]
-    default: return ["left", "right"]
+/// This is an app-wide preference; each display's own edge switches still apply.
+func canUseSnapChoice(_ side: String, dockSide: String?) -> Bool {
+    DisplayEdge.allCases.contains {
+        StashSessionPolicy.canCapture(edge: $0, snapSide: side, blockedDockSide: dockSide, edgeEnabled: true)
     }
 }
 
-func edgeIsFree(_ key: String, dockSide: String?) -> Bool {
-    guard let dockSide else { return true }
-    return !sidesAdmitted(by: key).contains(dockSide)
-}
-
-func dockConflictNote(for key: String, dockSide: String?) -> String? {
-    guard let dockSide, sidesAdmitted(by: key).contains(dockSide) else {
-        return nil
+func dockConflictNote(for side: String, dockSide: String?) -> String? {
+    switch dockSide {
+    case "left" where StashSessionPolicy.snapSideAllows(edge: .left, snapSide: side): return L10n.dockBlockedLeft
+    case "right" where StashSessionPolicy.snapSideAllows(edge: .right, snapSide: side): return L10n.dockBlockedRight
+    default: return nil
     }
-    return dockSide == "left" ? L10n.dockBlockedLeft : L10n.dockBlockedRight
 }
 
 func dockSideLabel(_ side: String?) -> String {

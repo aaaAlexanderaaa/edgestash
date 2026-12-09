@@ -16,18 +16,6 @@ final class Preferences: ObservableObject {
     static let maxGateSpanY: CGFloat = 500
     static let defaultRevealDelayMS: Int = 150
 
-    /// Chromatic tokens share one saturation and brightness so a new hue is
-    /// just a token. Saturation is high enough that the color still reads as
-    /// itself after the glass plate and wash.
-    private static let stripColorWheel: [String: CGFloat] = [
-        "azure": 207,
-        "moss": 140,
-        "crimson": 356,
-        "amber": 32,
-        "violet": 268,
-        "rose": 334,
-        "gold": 48
-    ]
     private static let stripSaturation: CGFloat = 0.78
     private static let stripBrightness: CGFloat = 0.96
 
@@ -61,17 +49,18 @@ final class Preferences: ObservableObject {
         didSet { persistUserChange(notify: PreferenceSignal.didChange) }
     }
 
-    @Published var transientChordModifiers: UInt? {
+    // One edit is one save and notification. The JSON keys remain separate.
+    @Published private var transientChord: AppChord? {
         didSet { persistUserChange(notify: PreferenceSignal.didChange) }
     }
+    var transientChordModifiers: UInt? { transientChord?.mods }
+    var transientChordKeyCode: UInt16? { transientChord?.key }
 
-    @Published var transientChordKeyCode: UInt16? {
-        didSet { persistUserChange(notify: PreferenceSignal.didChange) }
+    enum LoginItemChange: Equatable {
+        case idle, updating, failed(requested: Bool)
     }
-
-    @Published var openAtLogin: Bool = false {
-        didSet { persistUserChange() }
-    }
+    @Published private(set) var loginItem: LaunchAtLoginSync.Registration = .off
+    @Published private(set) var loginItemChange: LoginItemChange = .idle
 
     @Published var menuBarItemVisible: Bool = true {
         didSet { persistUserChange(notify: PreferenceSignal.menuBarVisibilityDidChange) }
@@ -83,10 +72,6 @@ final class Preferences: ObservableObject {
 
     @Published var mergesStrips: Bool = true {
         didSet { persistUserChange(notify: PreferenceSignal.didChange) }
-    }
-
-    @Published var advisedStripOverload: Bool = false {
-        didSet { persistUserChange() }
     }
 
     @Published var advisedSeamRevealLimitation: Bool = false {
@@ -124,6 +109,7 @@ final class Preferences: ObservableObject {
     private var isHydrating = false
     // Preserve the retired field through ordinary saves without using it for copy.
     private var legacyLanguageID: Int?
+    private var legacyStripOverloadFlag: Bool?
 
     private init() {
         isHydrating = true
@@ -134,7 +120,6 @@ final class Preferences: ObservableObject {
 
         let loadedProfiles = stored.apps.mapValues { profile in
             var normalized = profile
-            normalized.tint = Self.migratedTintToken(profile.tint)
             normalized.sides = Self.normalizeSnapSide(profile.sides)
             normalized.chord = profile.chord.map { chord in
                 var updated = chord
@@ -144,22 +129,19 @@ final class Preferences: ObservableObject {
             return normalized
         }
         self.appProfiles = loadedProfiles
-        persistenceFailed = PreferenceStore.lastSaveFailed || PreferenceStore.rescueSaveFailed
+        updatePersistenceStatus()
 
-        if let savedWidth = stored.approachWidth, savedWidth > 0 {
+        if let savedWidth = stored.approachWidth, savedWidth >= 0 {
             self.gateSpanX = Self.bounded(savedWidth, ceiling: Self.maxGateSpanX)
         }
-        if let savedHeight = stored.approachHeight, savedHeight > 0 {
+        if let savedHeight = stored.approachHeight, savedHeight >= 0 {
             self.gateSpanY = Self.bounded(savedHeight, ceiling: Self.maxGateSpanY)
         }
         if let savedWait = stored.revealWaitMS {
             self.revealDelayMS = savedWait
         }
-        if let savedMods = stored.transientMods {
-            self.transientChordModifiers = savedMods
-        }
-        if let savedKey = stored.transientKey {
-            self.transientChordKeyCode = savedKey
+        if let mods = stored.transientMods, let key = stored.transientKey {
+            self.transientChord = AppChord(mods: mods, key: key)
         }
         if let showsToggle = stored.showsMenuBarToggle {
             self.menuBarItemVisible = showsToggle
@@ -170,9 +152,7 @@ final class Preferences: ObservableObject {
         if let merges = stored.mergesStrips {
             self.mergesStrips = merges
         }
-        if let advised = stored.advisedStripOverload {
-            self.advisedStripOverload = advised
-        }
+        legacyStripOverloadFlag = stored.advisedStripOverload
         if let advisedSeam = stored.advisedSeamRevealLimitation {
             self.advisedSeamRevealLimitation = advisedSeam
         }
@@ -213,11 +193,11 @@ final class Preferences: ObservableObject {
         stored.revealWaitMS = revealDelayMS
         stored.transientMods = transientChordModifiers
         stored.transientKey = transientChordKeyCode
-        stored.launchAtLogin = openAtLogin
+        stored.launchAtLogin = loginItem.isRegistered
         stored.showsMenuBarToggle = menuBarItemVisible
         stored.decoratesSlides = decoratesSlides
         stored.mergesStrips = mergesStrips
-        stored.advisedStripOverload = advisedStripOverload
+        stored.advisedStripOverload = legacyStripOverloadFlag
         stored.advisedSeamRevealLimitation = advisedSeamRevealLimitation
         stored.mutedMultiWindowAdvice = mutedMultiWindowAdvice
         stored.languageID = legacyLanguageID
@@ -231,7 +211,12 @@ final class Preferences: ObservableObject {
 
     private func save() {
         PreferenceStore.save(snapshot())
-        persistenceFailed = PreferenceStore.lastSaveFailed || PreferenceStore.rescueSaveFailed
+        updatePersistenceStatus()
+    }
+
+    private func updatePersistenceStatus() {
+        let failed = PreferenceStore.lastSaveFailed || PreferenceStore.rescueSaveFailed
+        if persistenceFailed != failed { persistenceFailed = failed }
     }
 
     private func persistUserChange(notify name: Notification.Name? = nil) {
@@ -257,7 +242,7 @@ final class Preferences: ObservableObject {
                 Self.appearanceIsDark(appearance) ? .white : .black
             }
         }
-        if let hue = Self.stripColorWheel[token] {
+        if let hue = StashTintPreset(rawValue: token)?.hueDegrees {
             return NSColor(
                 hue: hue / 360,
                 saturation: Self.stripSaturation,
@@ -302,19 +287,22 @@ final class Preferences: ObservableObject {
         } else {
             next.append(dossier)
         }
-        guard PreferenceStore.saveRescues(next, replacing: rescueDossiers) else { persistenceFailed = true; return false }
-        rescueDossiers = next
-        return true
+        return saveRescueDossiers(next)
     }
 
     func removeRescueDossier(processID: pid_t, windowNumber: UInt32) {
         let next = rescueDossiers.filter {
             !($0.subject.processID == processID && $0.subject.windowNumber == windowNumber)
         }
-        guard next != rescueDossiers else { return }
-        guard PreferenceStore.saveRescues(next, replacing: rescueDossiers) else { persistenceFailed = true; return }
-        rescueDossiers = next
+        guard next != rescueDossiers, saveRescueDossiers(next) else { return }
         removeGhostedWindowID(pid: processID, windowID: windowNumber)
+    }
+
+    private func saveRescueDossiers(_ next: [RescueDossier]) -> Bool {
+        let saved = PreferenceStore.saveRescues(next, replacing: rescueDossiers)
+        updatePersistenceStatus()
+        if saved { rescueDossiers = next }
+        return saved
     }
 
     func hasPendingRescueDossiers() -> Bool {
@@ -327,10 +315,6 @@ final class Preferences: ObservableObject {
 
     func tintKey(for bundleID: String) -> String {
         appProfiles[bundleID]?.tint ?? "adaptive"
-    }
-
-    func tintAlpha(for bundleID: String) -> Double {
-        appProfiles[bundleID]?.alpha ?? 1.0
     }
 
     func snapPreference(for bundleID: String) -> String {
@@ -350,18 +334,15 @@ final class Preferences: ObservableObject {
     }
 
     func applyAppearance(bundleID: String, material: StashMaterial? = nil, motion: StashWindowMotion? = nil) {
+        let current = appearance(for: bundleID)
+        var next = current
+        // A displayed fallback is not permission to replace an unknown stored token.
+        if let material, material != current.resolvedMaterial { next.material = material.rawValue }
+        if let motion, motion != current.resolvedMotion { next.motion = motion.rawValue }
+        guard next != current else { return }
         var profile = appProfiles[bundleID] ?? AppStashProfile(stashOn: false, tint: "adaptive")
-        var appearance = profile.appearance ?? StashAppearance()
-        if let material { appearance.material = material.rawValue }
-        if let motion { appearance.motion = motion.rawValue }
-        profile.appearance = appearance
+        profile.appearance = next
         appProfiles[bundleID] = profile
-    }
-
-    func applyOpacity(bundleID: String, opacity: Double) {
-        guard var setting = appProfiles[bundleID] else { return }
-        setting.alpha = opacity
-        appProfiles[bundleID] = setting
     }
 
     func applySnapSide(bundleID: String, snapSide: String) {
@@ -370,23 +351,16 @@ final class Preferences: ObservableObject {
         appProfiles[bundleID] = setting
     }
 
-    func applyGlobalOpacity(_ opacity: Double) {
-        var updated = appProfiles
-        for (key, var setting) in updated where setting.stashOn {
-            setting.alpha = opacity
-            updated[key] = setting
-        }
-        appProfiles = updated
-    }
-
-    func applyGlobalSnapSide(_ snapSide: String) {
-        var updated = appProfiles
+    func setSnapSideForEnabledApps(_ snapSide: String) {
         let normalized = Self.normalizeSnapSide(snapSide)
-        for (key, var setting) in updated where setting.stashOn {
-            setting.sides = normalized
-            updated[key] = setting
+        var updated = appProfiles
+        var changed = false
+        for (id, var profile) in appProfiles where profile.stashOn && Self.normalizeSnapSide(profile.sides) != normalized {
+            profile.sides = normalized
+            updated[id] = profile
+            changed = true
         }
-        appProfiles = updated
+        if changed { appProfiles = updated }
     }
 
     var dockClearance: DockClearanceMode {
@@ -463,8 +437,9 @@ final class Preferences: ObservableObject {
         appProfiles[bundleID] = setting
     }
 
-    func clearChord(bundleID: String) {
-        guard var setting = appProfiles[bundleID] else { return }
+    func clearChord(bundleID: String, matching chord: AppChord, expectedEnabled: Bool) {
+        guard var setting = appProfiles[bundleID], setting.chord == chord,
+              setting.stashOn == expectedEnabled else { return }
         setting.chord = nil
         appProfiles[bundleID] = setting
     }
@@ -499,36 +474,30 @@ final class Preferences: ObservableObject {
     }
 
     func setTransientChord(modifiers: UInt, keyCode: UInt16) {
-        transientChordModifiers = AppShortcutPolicy.normalizedModifiers(modifiers)
-        transientChordKeyCode = keyCode
+        transientChord = AppChord(mods: AppShortcutPolicy.normalizedModifiers(modifiers), key: keyCode)
     }
 
     func clearTransientChord() {
-        transientChordModifiers = nil
-        transientChordKeyCode = nil
+        transientChord = nil
     }
 
     func updateLaunchAtLogin(_ enable: Bool) {
+        guard loginItemChange != .updating else { return }
         if #available(macOS 13.0, *) {
             let service = SMAppService.mainApp
-            do {
-                if enable {
-                    if service.status != .enabled {
-                        try service.register()
-                    }
-                } else if service.status == .enabled || service.status == .requiresApproval {
-                    try service.unregister()
+            let before = Self.registration(for: service.status)
+            if before.isRegistered != enable {
+                loginItemChange = .updating
+                do {
+                    if enable { try service.register() } else { try service.unregister() }
+                } catch {
+                    NSLog("[EdgeStash] Login item update failed: \(error)")
                 }
-            } catch {
-                NSLog("[EdgeStash] SMAppService \(enable ? "register" : "unregister") failed: \(error)")
             }
-            applyLaunchAtLogin(
-                LaunchAtLoginSync.publishedState(
-                    enabled: service.status == .enabled,
-                    requiresApproval: service.status == .requiresApproval
-                )
-            )
+            finishLoginItemChange(enable, observed: Self.registration(for: service.status))
         } else {
+            guard loginItem.isRegistered != enable else { return }
+            loginItemChange = .updating
             let escapedPath = Self.appleScriptEscaped(Bundle.main.bundlePath)
             let script = enable
                 ? "tell application \"System Events\" to make login item at end with properties {path:\"\(escapedPath)\", hidden:false, name:\"EdgeStash\"}"
@@ -537,18 +506,18 @@ final class Preferences: ObservableObject {
                 let process = Process()
                 process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
                 process.arguments = ["-e", script]
-                var succeeded = false
+                let succeeded: Bool
                 do {
                     try process.run()
                     process.waitUntilExit()
                     succeeded = process.terminationStatus == 0
                 } catch {
+                    succeeded = false
                     NSLog("[EdgeStash] osascript login item update failed: \(error)")
                 }
                 DispatchQueue.main.async {
-                    self.applyLaunchAtLogin(
-                        LaunchAtLoginSync.publishedState(actualStatus: succeeded ? enable : !enable)
-                    )
+                    let observed: LaunchAtLoginSync.Registration = succeeded ? (enable ? .enabled : .off) : self.loginItem
+                    self.finishLoginItemChange(enable, observed: observed)
                 }
             }
         }
@@ -569,31 +538,42 @@ final class Preferences: ObservableObject {
         NotificationCenter.default.post(name: PreferenceSignal.didChange, object: nil)
     }
 
-    private func loadLaunchAtLogin(storedLaunchFlag: Bool?) {
-        if #available(macOS 13.0, *) {
-            let status = SMAppService.mainApp.status
-            let enabled = LaunchAtLoginSync.publishedState(
-                enabled: status == .enabled,
-                requiresApproval: status == .requiresApproval
-            )
-            self.openAtLogin = enabled
-        } else {
-            let enabled = LaunchAtLoginSync.publishedState(
-                actualStatus: LaunchAtLoginSync.resolvedInitialStatus(
-                    queriedExists: Self.legacyLoginItemExists(),
-                    cachedStatus: storedLaunchFlag
-                )
-            )
-            self.openAtLogin = enabled
+    @available(macOS 13.0, *)
+    private static func registration(for status: SMAppService.Status) -> LaunchAtLoginSync.Registration {
+        switch status {
+        case .enabled: return .enabled
+        case .requiresApproval: return .requiresApproval
+        default: return .off
         }
     }
 
-    private func applyLaunchAtLogin(_ enabled: Bool) {
-        if openAtLogin != enabled {
-            openAtLogin = enabled
+    private func loadLaunchAtLogin(storedLaunchFlag: Bool?) {
+        if #available(macOS 13.0, *) {
+            refreshLaunchAtLogin()
         } else {
-            save()
+            let enabled = LaunchAtLoginSync.resolvedInitialStatus(
+                queriedExists: Self.legacyLoginItemExists(), cachedStatus: storedLaunchFlag
+            )
+            loginItem = enabled ? .enabled : .off
         }
+    }
+
+    // Returning from Login Items only reads macOS's decision; it never registers again.
+    func refreshLaunchAtLogin() {
+        guard #available(macOS 13.0, *), loginItemChange != .updating else { return }
+        let observed = Self.registration(for: SMAppService.mainApp.status)
+        if loginItem != observed { loginItem = observed }
+        if case let .failed(requested) = loginItemChange, observed.isRegistered == requested {
+            loginItemChange = .idle
+        }
+    }
+
+    private func finishLoginItemChange(_ requested: Bool, observed: LaunchAtLoginSync.Registration) {
+        let changed = loginItem.isRegistered != observed.isRegistered
+        if loginItem != observed { loginItem = observed }
+        let accepted = observed.isRegistered == requested
+        loginItemChange = accepted ? .idle : .failed(requested: requested)
+        if accepted && changed { persistUserChange() }
     }
 
     /// Gates a stored span to the non-negative range below `ceiling`.
@@ -612,29 +592,6 @@ final class Preferences: ObservableObject {
         default:
             return "both"
         }
-    }
-
-    /// Pre-release documents named tints with plain color words and a
-    /// "custom_" hex prefix; the current token set renames both. Unknown
-    /// tokens fall back to adaptive rather than guessing a color.
-    static func migratedTintToken(_ rawValue: String?) -> String {
-        guard let rawValue else { return "adaptive" }
-        if rawValue.hasPrefix("custom_") {
-            return "#" + rawValue.dropFirst("custom_".count)
-        }
-        let renamed: [String: String] = [
-            "auto": "adaptive",
-            "white": "ivory",
-            "black": "graphite",
-            "blue": "azure",
-            "green": "moss",
-            "red": "crimson",
-            "yellow": "amber",
-            "orange": "amber",
-            "purple": "violet",
-            "pink": "rose"
-        ]
-        return renamed[rawValue] ?? (rawValue.hasPrefix("#") ? rawValue : "adaptive")
     }
 
     private static func legacyLoginItemExists(itemName: String = "EdgeStash") -> Bool? {

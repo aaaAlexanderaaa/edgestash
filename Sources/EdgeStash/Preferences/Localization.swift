@@ -8,14 +8,21 @@ import Foundation
 /// or the system locale selected another language.
 enum L10n {
     private static let en: [String: String] = [
-        "apps.edgesMixed": "Set individually",
+        "apps.edgesMixed": "Varies by app",
+        "apps.noEnabledApps": "No enabled apps",
         "apps.behaviorDetails": "Stash edges & app switching",
-        "apps.selectApp": "Select an app to adjust its behavior and appearance.",
         "apps.enable": "Enable edge stash",
+        "apps.enableFor": "Enable edge stash for %@",
+        "apps.tryStash": "Drag the title bar until the window reaches an enabled left or right edge. Release to stash it. Click the marker to bring it back.",
+        "apps.dockBlocksStash": "This app’s stash edge is reserved for the Dock. Choose Both sides under Stash edges & app switching.",
+        "apps.awaitingControl": "Waiting for window control…",
+        "apps.setUpAccess": "Set Up Accessibility",
+        "apps.openToStash": "Open %@ to stash one of its windows.",
         "apps.stashEdges": "Stash edges",
         "appearance.title": "Appearance & motion",
         "appearance.material": "Signal style",
         "appearance.tint": "Accent color",
+        "appearance.tintForApp": "Accent color: %@",
         "appearance.motion": "Window motion",
         "appearance.seamNote": "Window motion applies to exposed edges. Shared edges use system minimization.",
         "appearance.preview": "Preview",
@@ -24,20 +31,19 @@ enum L10n {
         "appearance.outer": "Exposed edge",
         "appearance.seam": "Shared edge",
         "appearance.reduced": "System Reduce Motion is on.",
-        "appearance.previewNote": "A local preview of this app’s style.",
         "appearance.replay": "Replay",
         "material.glass": "Glass",
-        "material.glass.detail": "A translucent plate with a fine reflection, letting the desktop show through.",
+        "material.glass.detail": "The desktop shows through the strip.",
         "material.enamel": "Enamel",
-        "material.enamel.detail": "A rich, quiet color with a fine bright rim.",
+        "material.enamel.detail": "A tinted strip with a thin, bright rim.",
         "material.glow": "Glow",
-        "material.glow.detail": "A soft luminous center that falls off gently at its edges.",
+        "material.glow.detail": "A bright center that fades toward the edges.",
         "material.prism": "Prism",
-        "material.prism.detail": "Your accent color with a restrained two-tone reflection.",
+        "material.prism.detail": "Two colored highlights over the accent color.",
         "motion.slide": "Slide",
         "motion.slide.detail": "Travel the full path into or out of the edge.",
         "motion.nudge": "Nudge",
-        "motion.nudge.detail": "A short movement with a fade for a lighter transition.",
+        "motion.nudge.detail": "Moves a short distance and fades.",
         "motion.fade": "Fade",
         "motion.fade.detail": "Fade in or out while staying in place.",
 
@@ -53,14 +59,14 @@ enum L10n {
 
         // Apps page
         "apps.autoColorNote": "\"Follow system\" is black in Light, white in Dark.",
-        "apps.emptyHint": "Open the app you want to stash. It shows up here once it is running.",
+        "apps.emptyHint": "Open the app whose windows you want to stash.",
         "apps.search": "Search apps",
-        "apps.searchEmpty": "No open app matches that name.",
-        "apps.listNote": "Only apps that are open right now. Closed apps do not appear. An app you already enabled stays in the list after you quit it.",
-        "apps.defaultsCard": "Defaults",
-        "apps.uniformEdges": "Default stash side",
-        "apps.uniformEdges.note": "Left and right can be chosen separately. A side taken by the Dock turns itself off.",
-        "apps.uniformEdges.apply": "Enabled apps below all use this side.",
+        "apps.searchEmpty": "No apps match your search.",
+        "apps.clearSearch": "Clear search",
+        "apps.listNote": "Open apps appear here. Enabled apps stay on the list after you quit them.",
+        "apps.sharedSettings": "Shared settings",
+        "apps.bulkSides": "Stash sides",
+        "apps.bulkSidesScope": "Changes all currently enabled apps.",
         "apps.avoidDock": "Keep off the Dock",
         "apps.avoidDock.note": "Whichever side the Dock is on will not stash.",
         "apps.allStashedDock": "When every window is stashed, a Dock click",
@@ -75,8 +81,8 @@ enum L10n {
         "side.both": "Both sides",
 
         // Dock
-        "dock.blockedLeft": "Dock is on the left, so the left side is off for now",
-        "dock.blockedRight": "Dock is on the right, so the right side is off for now",
+        "dock.blockedLeft": "EdgeStash skips the left edge while the Dock is there.",
+        "dock.blockedRight": "EdgeStash skips the right edge while the Dock is there.",
         "dock.sideLeft": "Left",
         "dock.sideRight": "Right",
         "dock.sideBottom": "Bottom",
@@ -96,11 +102,12 @@ enum L10n {
         "behavior.bufferY": "Vertical buffer",
         "behavior.bufferY.note": "The pointer has to move this far up or down off the window before it stashes.",
         "behavior.cardShortcuts": "Keyboard shortcuts",
-        "behavior.shortcutsEmpty": "Enable an app on the Apps page first.",
+        "behavior.shortcutsEmpty": "To add a shortcut for a specific app, enable it in Apps.",
         "hover.reset": "Reset",
+        "hover.resetFor": "Reset %@ to default",
         "hover.instant": "Instant",
         "hover.previewTitle": "Buffer preview",
-        "hover.previewCaption": "The dashed line is the range after the buffer is added",
+        "hover.previewCaption": "The dashed outline shows the extra area that keeps the window open",
         "hover.sampleWindow": "Window",
 
         // Display boundaries
@@ -113,11 +120,13 @@ enum L10n {
         "display.openDockPane": "Open Desktop & Dock",
         "display.primary": "Main",
         "display.safeDefaults": "Reset",
+        "display.resetNamed": "Reset edges for %@",
+        "display.namedEdge": "%@ edge, %@",
         "display.leftEdge": "Left",
         "display.rightEdge": "Right",
         "display.outerEdge": "Outer",
-        "display.partialShared": "Partly shared · depends on where the window sits",
-        "display.fullyShared": "Fully shared · window minimize only",
+        "display.partialShared": "Slides off the exposed part; minimizes at the seam",
+        "display.fullyShared": "Minimizes at the shared edge",
         "display.partialSharedUnavailable": "Partly shared · only the outer part can stash now",
         "display.fullySharedUnavailable": "Fully shared · cannot stash now",
 
@@ -126,59 +135,81 @@ enum L10n {
         "map.intro": "Drawn at the sizes macOS uses. Click a left or right edge to preview that side on the real screen.",
         "map.stateOff": "Off",
         "map.stateOuter": "Slides off",
-        "map.stateSeam": "Minimizes",
+        "map.previewLeft": "Preview left edge",
+        "map.previewRight": "Preview right edge",
 
         // Shortcuts
-        "shortcut.stashFront": "Stash the current window",
-        "shortcut.stashFront.note": "The ordinary window with keyboard focus. Dialogs, full-screen and minimized windows are excluded.",
+        "shortcut.stashFront": "Stash or show one window",
+        "shortcut.stashFront.note": "Starts with the focused window. Press again to show or hide that same window, even from another app. Dialogs, full-screen windows, and minimized windows are skipped.",
         "shortcut.scopeAll": "Toggle all stashed windows",
         "shortcut.scopeAll.note": "When off, toggle the most recent stash. With no stash, the shortcut captures an ordinary window.",
         "menu.expandAll": "Expand All Stashed Windows",
         "system.persistenceFailure": "Local settings or recovery information could not be fully read or saved. Windows stay visible when recovery information cannot be saved. Check available disk space and permissions for the EdgeStash settings directory.",
+        "shortcut.record": "Record Shortcut",
+        "shortcut.pressKeys": "Press keys…",
+        "shortcut.recordHint": "Press a modifier and a key together. Esc cancels.",
+        "shortcut.recordFor": "Record shortcut for %@",
+        "shortcut.cancelFor": "Cancel recording for %@",
+        "shortcut.clearFor": "Clear shortcut for %@",
+        "shortcut.notSet": "Not set",
         "shortcut.taken": "That shortcut is already used by “%@”.",
-        "shortcut.systemClash": "The system also uses %@ on this shortcut. They may clash.",
+        "shortcut.appsOff": "Saved for apps that are off",
+        "shortcut.heldByOffApp": "Clear the saved shortcut for %@ below to use it here.",
+        "shortcut.systemClash": "Also used for %@.",
 
         // System page
         "system.cardGeneral": "General",
         "system.launchAtLogin": "Launch at login",
+        "system.loginItemUpdating": "Updating login item…",
+        "system.loginItemFailed": "Couldn’t change the login item.",
+        "system.loginItemApproval": "Allow EdgeStash in Login Items to open it automatically.",
+        "system.openLoginItems": "Open Login Items…",
         "system.menuBarIcon": "Keep the menu bar icon",
         "system.menuBarIcon.note": "If the icon is hidden, reopen EdgeStash in Finder to get this window back.",
         "system.cardAccess": "Access",
         "system.ax": "Accessibility",
         "system.granted": "Granted",
-        "system.grant": "Grant",
-        "system.access.note": "Stashing other apps' windows needs Accessibility. Without it, Settings still works; other windows are left alone. Launch never asks. No screen capture. No network.",
+        "system.grant": "Open System Settings…",
+        "system.access.note": "Turn on EdgeStash in the Accessibility list so it can move and restore windows. It does not record your screen.",
+        "system.chooseApps": "Choose Apps",
 
         // Motion / merge (shown on Behavior)
-        "system.effects": "Expand and stash animation",
-        "system.effects.note": "A short sheen along the edge when a window moves.",
-        "system.merged": "Merge glass side bars",
-        "system.merged.note": "Bars stacked on the same edge become one bar you can click by segment.",
-        "merged.note.flourish": "Merged bars skip the sheen so switching stays quick.",
-        "merged.note.speed": "Different apps stash at slightly different speeds.",
-        "merged.note.tint": "Different colors make each segment easy to tell apart.",
-        "merged.overload.title": "Too many windows on this edge. Switching may hitch.",
-        "merged.overload.body": "Fewer windows stays smoother.",
-        "merged.overload.ok": "OK",
+        "system.effects": "Animate edge markers",
+        "system.effects.note": "Adds a brief sheen to individual markers without changing window motion.",
+        "system.merged": "Group overlapping markers",
+        "system.merged.note": "Each window keeps its own clickable segment.",
+        "merge.windowOrdinal": "%@, window %ld of %ld",
 
         // Alerts & menu
-        "alert.rescue.title": "Accessibility is required",
-        "alert.rescue.body": "Some windows were left off-screen last time. EdgeStash has shown them again; putting them back needs Accessibility.",
-        "alert.rescue.openSettings": "Open System Settings",
+        "alert.rescue.title": "Window recovery needs Accessibility",
+        "alert.rescue.body": "Some stashed windows may still be hidden. Allow EdgeStash in System Settings to try restoring them.",
+        "alert.rescue.openSettings": "Open System Settings…",
         "alert.rescue.later": "Later",
+        "performance.title": "Performance recording",
+        "performance.start": "Start Performance Recording",
+        "performance.stop": "Stop and Save Report…",
+        "performance.saveLast": "Save Last Performance Report…",
+        "performance.starting": "Starting Recording…",
+        "performance.stopping": "Finishing Report…",
+        "performance.inUse": "Another Recording Is in Progress",
+        "performance.detail": "Record WindowServer and EdgeStash CPU for up to an hour. Nothing is sent automatically.",
+        "performance.startFailed": "Couldn’t start recording. Check that EdgeStash is installed in full and there’s space on this Mac.",
+        "performance.noReport": "This recording didn’t produce a readable report.",
+        "performance.saveFailed": "Couldn’t save to that location. Choose Save Last Performance Report to try another folder.",
+        "performance.ok": "OK",
         "menu.settings": "EdgeStash Settings…",
         "menu.quit": "Quit EdgeStash",
 
         // Multi-window tip
         "multiwindow.title": "This app has more than one window stashed",
-        "multiwindow.body": "“%@” has more than one window stashed. The Dock icon only brings back the newest. Whether the app shortcut moves all of them or just the newest is in Settings.",
+        "multiwindow.body": "Click an edge marker to open that window. In Settings → Apps, choose what a Dock click does when all windows for “%@” are stashed.",
         "multiwindow.later": "Later",
         "multiwindow.mute": "Don't remind me",
 
         // Seam availability — first-time only; everyday words, no invented nouns.
         "seam.limitation.title": "This window will not open here",
-        "seam.fullscreenDisabled": "The window is still on this edge. This screen is in full screen, and opening it now would pull you out. Leave full screen, then move the pointer to this edge.",
-        "seam.revealFailed": "The window is still on this edge. This screen cannot bring it back right now — usually because it is in full screen. Leave full screen, or swipe back to the page you normally use, then move the pointer to this edge.",
+        "seam.fullscreenDisabled": "Leave full screen, then click this marker to bring the window back.",
+        "seam.revealFailed": "Your window is still stashed. Return to a desktop on this display and try the marker again.",
 
         // Pin
         "pin.release": "Unpin",
@@ -188,8 +219,8 @@ enum L10n {
         "about.tagline": "Stash windows at the screen edge.",
         "about.offlineLine": "No network. No screen capture.",
         "about.cardPrivacy": "Privacy",
-        "about.privacy.body": "Everything stays on this Mac. No window contents are uploaded, and nothing is logged about how you use it.",
-        "about.privacy.ax": "Moving other apps' windows needs Accessibility. You grant it on the System page. Launch never asks.",
+        "about.privacy.body": "Your settings and saved window positions stay on this Mac.",
+        "about.privacy.ax": "EdgeStash uses Accessibility to move and restore windows in other apps.",
 
         // Palette labels (accessibility only)
         "tint.adaptive": "Follow system",
@@ -247,10 +278,9 @@ extension L10n {
     static var appsSearch: String { text("apps.search") }
     static var appsSearchEmpty: String { text("apps.searchEmpty") }
     static var appsListNote: String { text("apps.listNote") }
-    static var appsDefaultsCard: String { text("apps.defaultsCard") }
-    static var appsUniformEdges: String { text("apps.uniformEdges") }
-    static var appsUniformEdgesNote: String { text("apps.uniformEdges.note") }
-    static var appsUniformEdgesApply: String { text("apps.uniformEdges.apply") }
+    static var appsSharedSettings: String { text("apps.sharedSettings") }
+    static var appsBulkSides: String { text("apps.bulkSides") }
+    static var appsBulkSidesScope: String { text("apps.bulkSidesScope") }
     static var appsAvoidDock: String { text("apps.avoidDock") }
     static var appsAvoidDockNote: String { text("apps.avoidDock.note") }
     static var appsAllStashedDock: String { text("apps.allStashedDock") }
@@ -287,6 +317,9 @@ extension L10n {
     static var behaviorCardShortcuts: String { text("behavior.cardShortcuts") }
     static var behaviorShortcutsEmpty: String { text("behavior.shortcutsEmpty") }
     static var hoverReset: String { text("hover.reset") }
+    static func hoverResetLabel(_ title: String) -> String {
+        String(format: text("hover.resetFor"), title)
+    }
     static var hoverInstant: String { text("hover.instant") }
     static var hoverPreviewTitle: String { text("hover.previewTitle") }
     static var hoverPreviewCaption: String { text("hover.previewCaption") }
@@ -313,7 +346,6 @@ extension L10n {
     static var mapIntro: String { text("map.intro") }
     static var mapStateOff: String { text("map.stateOff") }
     static var mapStateOuter: String { text("map.stateOuter") }
-    static var mapStateSeam: String { text("map.stateSeam") }
 
     static var shortcutStashFront: String { text("shortcut.stashFront") }
     static var shortcutStashFrontNote: String { text("shortcut.stashFront.note") }
@@ -340,12 +372,6 @@ extension L10n {
     static var systemEffectsNote: String { text("system.effects.note") }
     static var systemMergedStrip: String { text("system.merged") }
     static var systemMergedStripNote: String { text("system.merged.note") }
-    static var stripNoteFlourish: String { text("merged.note.flourish") }
-    static var stripNoteSpeed: String { text("merged.note.speed") }
-    static var stripNoteTint: String { text("merged.note.tint") }
-    static var stripOverloadTitle: String { text("merged.overload.title") }
-    static var stripOverloadBody: String { text("merged.overload.body") }
-    static var stripOverloadOK: String { text("merged.overload.ok") }
 
     static var alertRescueTitle: String { text("alert.rescue.title") }
     static var alertRescueBody: String { text("alert.rescue.body") }
@@ -374,16 +400,6 @@ extension L10n {
     static var aboutPrivacyBody: String { text("about.privacy.body") }
     static var aboutPrivacyAx: String { text("about.privacy.ax") }
 
-    static var tintAdaptive: String { text("tint.adaptive") }
-    static var tintIvory: String { text("tint.ivory") }
-    static var tintGraphite: String { text("tint.graphite") }
-    static var tintAmber: String { text("tint.amber") }
-    static var tintGold: String { text("tint.gold") }
-    static var tintAzure: String { text("tint.azure") }
-    static var tintMoss: String { text("tint.moss") }
-    static var tintCrimson: String { text("tint.crimson") }
-    static var tintViolet: String { text("tint.violet") }
-    static var tintRose: String { text("tint.rose") }
     static var tintCustom: String { text("tint.custom") }
 
     static var chordUndo: String { text("chord.undo") }

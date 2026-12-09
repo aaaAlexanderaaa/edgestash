@@ -4,7 +4,7 @@ import CoreGraphics
 import EdgeStashLogic
 
 enum StashDock {
-    private static var lastDown: (at: Date, inDock: Bool, bundleID: String?, windowTitle: String?, focusedBefore: UInt32?)?
+    private static var lastDown: (at: Date, inDock: Bool, bundleID: String?, windowTitle: String?, focusedBefore: UInt32?, thumbnailPID: pid_t?)?
     private static let intentWindow: TimeInterval = 0.8
 
     static func noteMouseDown(at point: CGPoint) {
@@ -15,9 +15,9 @@ enum StashDock {
                let focused = StashAX.focusedWindow(of: AXUIElementCreateApplication(front.processIdentifier)) {
                 focusedBefore = StashAX.windowID(of: focused)
             } else { focusedBefore = nil }
-            lastDown = (Date(), true, hit.bundleID, hit.windowTitle, focusedBefore)
+            lastDown = (Date(), true, hit.bundleID, hit.windowTitle, focusedBefore, nil)
         } else {
-            lastDown = (Date(), inDock, nil, nil, nil)
+            lastDown = (Date(), inDock, nil, nil, nil, nil)
         }
     }
 
@@ -36,10 +36,12 @@ enum StashDock {
 
     static func focusedWindowBeforeClick() -> UInt32? { lastDown?.focusedBefore }
 
-    static func bindThumbnail(to bundleID: String) -> Bool {
+    static func bindThumbnail(to bundleID: String, pid: pid_t) -> Bool {
         guard var click = lastDown, click.windowTitle != nil else { return false }
-        guard click.bundleID == nil || click.bundleID == bundleID else { return false }
+        guard click.bundleID == nil || click.bundleID == bundleID,
+              click.thumbnailPID == nil || click.thumbnailPID == pid else { return false }
         click.bundleID = bundleID
+        click.thumbnailPID = pid
         lastDown = click
         return true
     }
@@ -99,26 +101,11 @@ enum StashDock {
             return false
         }
         guard let side = Preferences.shared.resolvedDockSide() else { return false }
-        let measurement = measure(screen: screen, side: side)
-        return DockHitPolicy.hitRect(
-            screenFrame: screen.frame,
-            side: side,
-            measurement: measurement
-        )?.contains(point) == true
-    }
-
-    /// Assembles the Dock measurement for one display. Depth is exact
-    /// whenever the Dock is visible: it is the space macOS already reserves.
-    /// Extent comes from the Dock's own window in the server's window list.
-    static func measure(screen: NSScreen, side: String) -> DockMeasurement {
-        var measurement = DockMeasurement()
-        measurement.depth = reservedDepth(screen: screen, side: side)
-        measurement.revealsOnApproach = measurement.depth == nil
-        if let run = dockRun(screen: screen, side: side) {
-            measurement.extent = run.extent
-            measurement.extentMidpoint = run.midpoint
+        let depth = reservedDepth(screen: screen, side: side)
+        let measurement = DockMeasurement(depth: depth, revealsOnApproach: depth == nil)
+        return DockHitPolicy.contains(point, screenFrame: screen.frame, side: side, measurement: measurement) {
+            dockRun(screen: screen, side: side)
         }
-        return measurement
     }
 
     /// Exact depth the visible Dock reserves on this side, read from the gap

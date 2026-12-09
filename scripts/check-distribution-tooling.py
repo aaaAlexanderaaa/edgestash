@@ -49,11 +49,13 @@ if name == "security":
     print('  1) ' + 'A' * 40 + ' "' + os.environ["EDGESTASH_SIGNING_IDENTITY"] + '"')
 elif name == "codesign":
     app = Path(args[-1])
-    signature = app / "Contents/signature.fixture"
+    helper = app.name == "EdgeStashPerformanceRecorder"
+    signature = app if helper else app / "Contents/signature.fixture"
     if "--sign" in args:
-        fail_if("sign")
+        fail_if("helper-sign" if helper else "sign")
         signature.write_text(args[args.index("--sign") + 1])
     elif "--verify" in args:
+        if helper: fail_if("helper-verify")
         if not signature.exists() or ("-R" in args and signature.read_text() == "-"):
             sys.exit(1)
         if "-R" in args:
@@ -80,15 +82,25 @@ elif name == "xcodebuild":
     product = output_path("-derivedDataPath") / "Build/Products" / configuration / "EdgeStash.app"
     (product / "Contents/MacOS").mkdir(parents=True)
     (product / "Contents/MacOS/EdgeStash").write_text("fixture executable")
+    helpers = product / "Contents/Helpers"
+    helpers.mkdir()
+    recorder = helpers / "EdgeStashPerformanceRecorder"
+    recorder.write_text("fixture embedded tool")
+    recorder.chmod(0o755)
     source = Path(os.environ["EDGESTASH_TEST_ROOT"]) / "Sources/Info.plist"
     (product / "Contents/Info.plist").write_bytes(source.read_bytes())
 elif name == "xcrun":
     if args[0] == "--find":
         print("/fixture/" + args[1])
     elif args[0] in ("swiftc", "clang"):
-        output_path("-o").write_text("fixture executable")
+        dest = output_path("-o")
+        dest.write_text("fixture executable")
+        if dest.name == "EdgeStashPerformanceRecorder":
+            if {Path(a).name for a in args if a.endswith(".swift")} != {"PerformanceRecorderMain.swift", "WindowServerIncident.swift"}:
+                sys.exit("unexpected embedded helper sources")
+            dest.chmod(0o755)
     elif args[0] == "lipo":
-        print("arm64")
+        print("x86_64" if failure == "helper-arch" and Path(args[-1]).name == "EdgeStashPerformanceRecorder" else "arm64")
     elif args[:2] == ["notarytool", "submit"]:
         with zipfile.ZipFile(args[2]) as archive:
             if "EdgeStash.app/Contents/notarization-ticket.fixture" in archive.namelist():
@@ -222,7 +234,7 @@ class DistributionToolingTests(unittest.TestCase):
                 self.assertFalse(self.log.exists())
 
     def test_failed_release_does_not_replace_previous_outputs(self):
-        for failure in ("sign", "runtime", "timestamp", "notary", "notary-command", "staple", "gatekeeper"):
+        for failure in ("sign", "helper-sign", "helper-verify", "helper-arch", "runtime", "timestamp", "notary", "notary-command", "staple", "gatekeeper"):
             with self.subTest(failure=failure):
                 environment = dict(self.environment, EDGESTASH_TEST_FAILURE=failure)
                 before = self.snapshot()
@@ -238,11 +250,22 @@ class DistributionToolingTests(unittest.TestCase):
         )
         with zipfile.ZipFile(self.root / "dist/EdgeStash.zip") as archive:
             self.assertIn("EdgeStash.app/Contents/notarization-ticket.fixture", archive.namelist())
+            member = "EdgeStash.app/Contents/Helpers/EdgeStashPerformanceRecorder"
+            self.assertEqual(archive.read(member), (self.root / "dist" / member).read_bytes())
+            self.assertTrue((archive.getinfo(member).external_attr >> 16) & 0o111)
         self.assertIn("mode: distribution", (self.root / "dist/CURRENT.txt").read_text())
         calls = [json.loads(line) for line in self.log.read_text().splitlines()]
         submit = next(i for i, call in enumerate(calls) if call[1:3] == ["notarytool", "submit"])
         staple = next(i for i, call in enumerate(calls) if call[1:3] == ["stapler", "staple"])
         gatekeeper = next(i for i, call in enumerate(calls) if call[0] == "spctl")
+        signed = [i for i, c in enumerate(calls) if c[0] == "codesign" and "--sign" in c]
+        self.assertEqual([Path(calls[i][-1]).name for i in signed], ["EdgeStashPerformanceRecorder", "EdgeStash.app"])
+        for i in signed:
+            self.assertIn(IDENTITY, calls[i])
+            self.assertIn("--timestamp", calls[i])
+            self.assertIn("runtime", calls[i])
+        self.assertNotIn("--entitlements", calls[signed[0]])
+        self.assertLess(signed[-1], submit)
         self.assertLess(submit, staple)
         self.assertLess(staple, gatekeeper)
 

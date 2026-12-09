@@ -4,6 +4,16 @@ import EdgeStashLogic
 /// All painted material recipes, shared by desktop chrome and Settings.
 /// Paint stays inside the existing footprint; appearance owns no windows.
 enum StashMaterialPainter {
+    static func ink(on fill: NSColor) -> NSColor {
+        guard let rgb = fill.usingColorSpace(.sRGB) else { return .labelColor }
+        func linear(_ c: CGFloat) -> CGFloat {
+            c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
+        }
+        let luminance = 0.2126 * linear(rgb.redComponent) + 0.7152 * linear(rgb.greenComponent)
+            + 0.0722 * linear(rgb.blueComponent)
+        return luminance > 0.179 ? .black : .white
+    }
+
     static func paint(_ rect: CGRect, material: StashMaterial, tint: NSColor,
                       strength: CGFloat, circular: Bool = false) {
         if material == .glass {

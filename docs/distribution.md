@@ -10,16 +10,19 @@ successive versions a stable identity. Apple notarization handles Gatekeeper's
 distribution checks. Accessibility remains a permission the person grants.
 The app itself still makes no network requests.
 
+## On-demand performance recording
+
+The ordinary app includes its recorder. Start it from EdgeStash’s menu; installing or launching the app does not start a recording. Both Xcode and Command Line Tools builds embed the same watch-only executable. Staging signs it before the app and checks its bytes in the final ZIP. No separate diagnostic download is needed.
+
 ## Diagnostic test releases
 
-The owner-requested diagnostic prereleases, including v0.1.13, use the existing ad-hoc
-package path, with `./scripts/stage-app.sh Release --diagnostics`. These are
-Release optimized builds with bounded local runtime logging enabled. Each
-release records its own exact local and CI verification scope in English:
-v0.1.8 had CLT evidence only; v0.1.9 also passed a full Xcode-project Debug build.
-Local CLT builds do not satisfy that separate Xcode gate. Physical macOS 27
-multi-display acceptance remains open. These packages do not use the Developer
-ID and notarization workflow below and do not generate an installable Cask.
+Use `./scripts/stage-app.sh Release --diagnostics` for an ad-hoc prerelease
+with local diagnostic logs, such as [v0.1.13](releases/v0.1.13.md). This mode
+does not produce a Homebrew Cask.
+
+v0.1.8 was checked with Command Line Tools; v0.1.9 also passed the Xcode
+Debug build. Multi-display behavior on a physical macOS 27 system still
+awaits review.
 
 ## One-time signing setup
 
@@ -69,11 +72,9 @@ Debug validation gate. Before changing the app target, validate that gate on
 a Mac with full Xcode.
 
 After changing release tools, run `python3 scripts/check-distribution-tooling.py`
-on macOS. Its ten tests use fake signing/notarization tools, real ZIP/plist
-handling, and Apple's requirement parser to check failure isolation and archive
-consistency. If Homebrew is installed they also evaluate the generated Cask's
-DSL without installing anything. They do not replace a real signed release or
-upgrade test.
+on macOS. It checks archive contents and failure handling with simulated signing
+and notarization. If Homebrew is installed, it also evaluates the generated Cask
+without installing it.
 
 ## Prepare each release
 
@@ -99,9 +100,8 @@ upgrade test.
    timestamp, verifies the expected Developer ID team, submits to Apple,
    requires `Accepted`, staples the ticket, and checks both the signature and
    Gatekeeper assessment. It then creates the final ZIP. Credentials are
-   read from Keychain. Build and notarization failures leave the previous
-   `dist` outputs in place; their old `CURRENT.txt` is not evidence that the
-   failed build succeeded.
+   read from Keychain. If staging fails, `dist` still contains the previous
+   build.
 
    The final files are always:
 
@@ -199,6 +199,4 @@ Before promising update continuity to users, test two actual signed versions:
 4. Compare `codesign -d -r- /Applications/EdgeStash.app` across versions; the
    designated requirement should remain stable.
 
-That real upgrade remains an owner-machine acceptance check. Passing build,
-logic, signature, or notarization checks alone cannot prove that macOS retained
-the person's permission grant.
+Record whether the upgraded app moved a window without asking for Accessibility again.

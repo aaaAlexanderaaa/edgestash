@@ -1,93 +1,94 @@
 import AppKit
+import ApplicationServices
 import EdgeStashLogic
 
-/// Remembers the last non-stash front app and restores it after Dock/shortcut
-/// collapse. Never hides EdgeStash while Settings is key.
-enum StashFocusReturn {
+/// Each stash owns its return target. The workspace observation is shared so a
+/// Dock activation that arrived before the reveal still has a previous app.
+final class StashFocusReturn {
+    private static var lastActive: NSRunningApplication?
+    private static var previousActive: NSRunningApplication?
+    private static weak var owner: StashFocusReturn?
+    private let source: NSRunningApplication
+    private let ownsWindow: (AXUIElement) -> Bool
+    private var tickets = FocusReturnCoordinator()
+    private var target: NSRunningApplication?
+
+    init(source: NSRunningApplication, ownsWindow: @escaping (AXUIElement) -> Bool) {
+        self.source = source
+        self.ownsWindow = ownsWindow
+    }
+
+    func beginOperation() {
+        if Self.owner !== self { Self.owner?.cancel(); Self.owner = self }
+        tickets.beginOperation()
+    }
+
+    func cancel() {
+        tickets.cancel()
+        target = nil
+        if Self.owner === self { Self.owner = nil }
+    }
+
+    func schedule(phase: StashSessionPhase) -> FocusReturnTicket? { tickets.schedule(phase: phase) }
+    func consume(_ ticket: FocusReturnTicket, phase: StashSessionPhase, busy: Bool) -> Bool {
+        tickets.consume(ticket, phase: phase, busy: busy)
+    }
+
+    static func noteFocusedWindow(_ window: AXUIElement, in app: NSRunningApplication) {
+        guard let owner, owner.source.isEqual(app), !owner.ownsWindow(window) else { return }
+        owner.cancel()
+    }
+
     static func noteActivation(_ app: NSRunningApplication) {
-        guard app.activationPolicy == .regular,
-              app.bundleIdentifier != Bundle.main.bundleIdentifier else {
-            return
-        }
-        lastObservedPID = app.processIdentifier
+        guard app.activationPolicy == .regular, !app.isTerminated,
+              app.bundleIdentifier != Bundle.main.bundleIdentifier,
+              lastActive?.isEqual(app) != true else { return }
+        previousActive = lastActive
+        lastActive = app
     }
 
-    static func remember(excluding sourcePID: pid_t) {
-        if let front = NSWorkspace.shared.frontmostApplication,
-           front.processIdentifier != sourcePID,
-           front.bundleIdentifier != Bundle.main.bundleIdentifier {
-            rememberedPID = front.processIdentifier
-            return
-        }
-        if let lastObservedPID, lastObservedPID != sourcePID {
-            rememberedPID = lastObservedPID
-            return
-        }
-        rememberedPID = nil
+    static func reset() { owner?.cancel(); lastActive = nil; previousActive = nil }
+
+    func rememberPreviousApp() {
+        target = [NSWorkspace.shared.frontmostApplication, Self.lastActive, Self.previousActive]
+            .compactMap { $0 }.first {
+                !$0.isEqual(source) && !$0.isTerminated && !$0.isHidden && $0.activationPolicy == .regular
+                    && $0.bundleIdentifier != Bundle.main.bundleIdentifier
+            }
     }
 
-    static func release(
-        sourcePID: pid_t,
-        settingsIsKey: Bool,
-        collapsedManagedPIDs: Set<pid_t>
-    ) {
-        guard FocusReturnPolicy.shouldSchedule(settingsIsKey: settingsIsKey) else { return }
-        let preferred = rememberedPID
-        rememberedPID = nil
-        guard FocusReturnPolicy.shouldReturnFocus(
-            sourcePID: sourcePID,
-            frontmostPID: NSWorkspace.shared.frontmostApplication?.processIdentifier
-        ) else { return }
-        if let preferred,
-           activate(pid: preferred, sourcePID: sourcePID, collapsedManagedPIDs: collapsedManagedPIDs) {
-            return
-        }
-        if activateFromWindowList(sourcePID: sourcePID, collapsedManagedPIDs: collapsedManagedPIDs) {
-            return
-        }
-        _ = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder")
-            .first?
-            .activate()
-    }
+    func release(settingsIsKey: Bool, collapsedManagedPIDs: Set<pid_t>) {
+        guard Self.owner === self else { return }
+        let preferred = target
+        cancel()
+        guard FocusReturnPolicy.shouldReturnFocus(settingsIsKey: settingsIsKey,
+            sourceIsFrontmost: !source.isTerminated && NSWorkspace.shared.frontmostApplication?.isEqual(source) == true)
+        else { return }
 
-    private static var lastObservedPID: pid_t?
-    private static var rememberedPID: pid_t?
-
-    private static func activate(
-        pid: pid_t,
-        sourcePID: pid_t,
-        collapsedManagedPIDs: Set<pid_t>
-    ) -> Bool {
-        guard let app = NSRunningApplication(processIdentifier: pid) else { return false }
-        guard FocusReturnPolicy.isEligibleTarget(
-            candidateBundleID: app.bundleIdentifier,
-            selfBundleID: Bundle.main.bundleIdentifier,
-            candidatePID: pid,
-            sourcePID: sourcePID,
-            candidateIsCollapsedManaged: collapsedManagedPIDs.contains(pid)
-        ) else {
-            return false
+        func activate(_ app: NSRunningApplication) -> Bool {
+            guard !app.isTerminated, !app.isHidden, app.activationPolicy == .regular,
+                  FocusReturnPolicy.isEligibleTarget(candidateBundleID: app.bundleIdentifier,
+                    selfBundleID: Bundle.main.bundleIdentifier, candidatePID: app.processIdentifier,
+                    sourcePID: source.processIdentifier,
+                    candidateIsCollapsedManaged: collapsedManagedPIDs.contains(app.processIdentifier)),
+                  NSWorkspace.shared.frontmostApplication?.isEqual(source) == true else { return false }
+            return app.activate()
         }
-        return app.activate()
-    }
 
-    private static func activateFromWindowList(
-        sourcePID: pid_t,
-        collapsedManagedPIDs: Set<pid_t>
-    ) -> Bool {
+        if let preferred, !preferred.isTerminated,
+           NSRunningApplication(processIdentifier: preferred.processIdentifier)?.isEqual(preferred) == true,
+           activate(preferred) { return }
         let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
             as? [[String: Any]] ?? []
-        let sourceIndex = list.firstIndex { info in
-            (info[kCGWindowOwnerPID as String] as? pid_t) == sourcePID
+        let sourceIndex = list.firstIndex { ($0[kCGWindowOwnerPID as String] as? pid_t) == source.processIdentifier }
+        var tried: Set<pid_t> = [source.processIdentifier]
+        for info in list.dropFirst((sourceIndex ?? -1) + 1) {
+            guard let pid = info[kCGWindowOwnerPID as String] as? pid_t, tried.insert(pid).inserted,
+                  let app = NSRunningApplication(processIdentifier: pid) else { continue }
+            if activate(app) { return }
         }
-        let start = (sourceIndex ?? -1) + 1
-        guard start < list.count else { return false }
-        for info in list[start...] {
-            guard let pid = info[kCGWindowOwnerPID as String] as? pid_t else { continue }
-            if activate(pid: pid, sourcePID: sourcePID, collapsedManagedPIDs: collapsedManagedPIDs) {
-                return true
-            }
+        if let finder = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first {
+            _ = activate(finder)
         }
-        return false
     }
 }

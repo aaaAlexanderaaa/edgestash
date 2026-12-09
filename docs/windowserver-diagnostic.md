@@ -1,73 +1,24 @@
-# Local WindowServer diagnostics
+# Record an EdgeStash performance problem
 
-Use this standalone tool while multiple windows remain stashed and WindowServer
-load stays high. It is diagnostic evidence, not a repaired EdgeStash build. Keep
-the current scene; EdgeStash need not quit.
+1. In the EdgeStash menu, choose **Start Performance Recording**. Keep using your Mac normally. Recording runs for up to one hour and can finish sooner if it detects sustained WindowServer CPU usage or a gap in observations.
+2. When you want the report, choose **Stop and Save Report…**. If recording has already finished, choose **Save Last Performance Report…** instead. Pick a location in the save dialog. The single Markdown file is all you need to share.
 
-Extract `WindowServerDiagnostic.zip` and double-click `Run Diagnostic.command`.
-It takes about fifty seconds. During measurement, avoid mouse/keyboard activity
-and keep displays, Spaces, other apps, and playback unchanged. The second phase
-pauses EdgeStash for about twelve seconds, temporarily disabling stash interaction,
-then resumes it. Exit cleanup and an independent resume watchdog protect this
-step. The tool does not change preferences, stash locations, or other apps' windows.
+If the menu bar icon is hidden, reopen EdgeStash from Finder and use the same controls in **Settings → System**. Recording starts only when you ask. It does not pause EdgeStash, request Screen Recording access, read window or keyboard content, or upload anything.
 
-Results appear on the desktop in `EdgeStash-WindowServer-DATE-TIME`. Nothing is
-automatically uploaded. No Screen Recording or Accessibility permission is
-requested; window titles and pixels are not read. Evidence includes logical/pixel
-display sizes, refresh rates, window numbers/geometry/alpha, stashed-app identity,
-interval CPU measurements, and an EdgeStash thread sample. Samples may include
-local paths. Provide the entire directory for comparison.
+## Read the report
 
-Run from the repository with Apple Command Line Tools:
+100% CPU means one CPU core, not the whole Mac. The report distinguishes sustained WindowServer CPU from time when the observer could not sample. A gap does not establish that the desktop froze, and the two processes' CPU readings do not tell you what caused the compositor to work. An incomplete or quiet recording does not rule out a stall.
 
-```bash
-./scripts/diagnose-windowserver.sh --pause-engine --occlusion-probe
+## Advanced: compare a repeatable high-load scene
+
+For sustained load, developers can compare the same scene before, during and after a short EdgeStash pause. Keep windows stashed, leave the mouse and keyboard alone, and keep displays, Spaces and playback unchanged. With Apple Command Line Tools, run:
+
+```sh
+./scripts/diagnose-windowserver.sh --pause-engine
 ```
 
-Package an Apple Silicon version that needs no development tools:
+The three phases last 12 seconds each by default. Stash controls are temporarily unavailable during the pause; the script resumes the original process. Start with `comparison.md`. If process identity or measurement coverage is insufficient, the report says so. The raw `EdgeStash.sample.txt` may include local paths and need not be shared.
 
-```bash
-./scripts/stage-windowserver-diagnostic.sh
-```
-
-## Reading the results
-
-`baseline.json`, `engine-paused.json`, and `resumed.json` divide differences in
-cumulative process CPU time by monotonic elapsed time; 100% is one CPU core.
-These are not the long-term decayed values from `ps %cpu`. Each interval is two
-seconds and includes process state; the paused interval should show `T`.
-Short intervals vary considerably. Repeat the same scene; a single lower number
-is insufficient causal evidence. Main processes matching rescue dossiers are
-also measured. Renderer helpers and GPU work are outside this CPU count, so low
-main-process usage does not exclude continued graphics submission.
-
-- A sustained reduction during pause that returns after resume prioritizes
-  EdgeStash's ongoing queries, writes, and animation work.
-- Persistently high load during pause means main-process execution alone is
-  insufficient. Static signals, graphics updates from other apps, and display
-  composition remain possible. Pausing does not remove panels, and previously
-  submitted Core Animation work may continue.
-- `before.json` / `after.json` distinguish displays, EdgeStash panels, and candidate
-  windows matching rescue dossiers. Dossiers are not proof of active sessions;
-  missing metadata is not proof of minimization.
-- The header of `EdgeStash.sample.txt` helps verify the loaded version. The disk
-  version may differ; replacing the app does not establish process restart.
-- `occlusion-probe.json` controls only the tool's own temporary window. It compares
-  a zero-alpha 2pt outer lip, fully offscreen placement, orderOut, and minimization,
-  recording whether actual geometry matches. `occlusionVisible` and
-  `onScreenListFlag` are distinct observations. This does not prove that stashed
-  apps respond to occlusion or identify the cause of WindowServer CPU usage.
-
-The tool does not obtain the system WindowServer thread stack; that usually
-requires administrator permission. If comparison remains inconclusive, sample
-WindowServer in Activity Monitor while the problem persists and keep the report.
-Do not end or force-quit WindowServer.
-
-## Separating hide strategy from signal panels
-
-First establish a repeatable baseline. Under the same display configuration,
-stash only one outer-edge window, then only one seam window, then increase the
-count. Use the same app with static content and unchanged Space, refresh rate,
-and other apps. This distinguishes outer hiding, system minimization, panel count,
-and display configuration. Quitting EdgeStash restores windows and clears sessions;
-its before/after difference cannot be attributed solely to signal-panel cost.
+- Run `./scripts/diagnose-windowserver.sh --help` for the standalone watch and timing controls. Its `report.md` and detailed `samples.jsonl` stay in the local output directory. For an occasional stall, the ordinary app's **Start Performance Recording** is enough.
+- To package the optional standalone tools, run `./scripts/stage-windowserver-diagnostic.sh`. In the extracted developer kit, **Run Diagnostic.command** performs the pause comparison and an occlusion probe; **Watch for Incident.command** only watches. The optional `--occlusion-probe` manipulates its own temporary window, not the user's windows.
+- Vary one condition per comparison: outer versus shared edge, stash count, or display configuration. Quitting EdgeStash restores window geometry, so it is not equivalent to pausing. If more evidence is needed, use Activity Monitor’s **Sample Process** on WindowServer while the problem is visible. Keep the raw sample private; do not quit or force-quit WindowServer.

@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import EdgeStashLogic
 
 @main struct NativeAdapters {
@@ -15,8 +16,12 @@ import EdgeStashLogic
                              display: StoredGeometry(CGRect(x: 0, y: 0, width: 1920, height: 1080))),
             landing: StoredGeometry(CGPoint(x: 100, y: 100)), recordedAt: Date(timeIntervalSince1970: 1000))
         var document = StoredDocument()
+        document.approachWidth = 0
+        document.approachHeight = 0
+        document.transientMods = 1 << 20
+        document.transientKey = 0
         document.languageID = 1 // Legacy selection remains readable and is ignored by copy.
-        document.apps["test.synthetic"] = AppStashProfile(stashOn: true, tint: "adaptive")
+        document.apps["test.synthetic"] = AppStashProfile(stashOn: true, tint: "azure")
         document.rescues = [record]
         guard let home = ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"],
               let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first,
@@ -28,11 +33,35 @@ import EdgeStashLogic
         expect(PreferenceStore.save(document) && PreferenceStore.saveRescues([record]),
                "legacy preference fixture and rescue journal are isolated from user settings")
         let preferences = Preferences.shared
+        expect(preferences.gateSpanX == 0 && preferences.gateSpanY == 0,
+               "zero hover buffers survive a preferences save and fresh load")
         preferences.gateSpanX = 71
         let savedPreferences = PreferenceStore.load()
+        expect(preferences.tintKey(for: "test.synthetic") == "azure" && savedPreferences.apps["test.synthetic"]?.tint == "azure",
+               "hydrating and saving ordinary settings preserves the chosen preset")
         expect(savedPreferences.languageID == 1 && savedPreferences.rescues == [record]
             && savedPreferences.approachWidth == 71 && L10n.tabApps == "Apps",
                "ordinary Preferences saves preserve legacy language metadata and rescues with English copy")
+        var chordChanges: [StoredDocument] = []
+        let token = NotificationCenter.default.publisher(for: PreferenceSignal.didChange)
+            .sink { _ in chordChanges.append(PreferenceStore.load()) }
+        preferences.setTransientChord(modifiers: 1 << 19, keyCode: 11)
+        let backup = PreferenceStore.fileURL.deletingLastPathComponent().appendingPathComponent("store.previous.json")
+        let beforeEdit = try JSONDecoder().decode(StoredDocument.self, from: Data(contentsOf: backup))
+        preferences.clearTransientChord()
+        token.cancel()
+        expect(beforeEdit.transientMods == 1 << 20 && beforeEdit.transientKey == 0
+            && chordChanges.count == 2
+            && chordChanges[0].transientMods == 1 << 19 && chordChanges[0].transientKey == 11
+            && chordChanges[1].transientMods == nil && chordChanges[1].transientKey == nil,
+               "replacing and clearing a shortcut each publish one complete pair; backup keeps the prior chord")
+
+        expect(PreferenceStore.saveRescues([], replacing: [record]), "simulate a changed rescue journal")
+        expect(!preferences.upsertRescueDossier(record) && preferences.persistenceFailed
+            && preferences.rescueDossiers == [record], "a rejected rescue save keeps the record and shows the warning")
+        expect(PreferenceStore.saveRescues([record], replacing: []) && preferences.upsertRescueDossier(record)
+            && !preferences.persistenceFailed, "a successful retry clears the warning without a settings edit")
+
         let url = store("independent")
         expect(PreferenceStore.save(document, at: url), "initial settings save is acknowledged")
         expect(PreferenceStore.saveRescues([record], at: url), "rescue has an independent acknowledged journal")
@@ -97,6 +126,19 @@ import EdgeStashLogic
         expect(preserved == Data("bad".utf8),
                "failed rescue read is not overwritten with assumed empty state")
 
+        let legacyOnly = store("legacy-previous-only")
+        let legacyDir = legacyOnly.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: legacyDir, withIntermediateDirectories: true)
+        let previousSettings = legacyDir.appendingPathComponent("store.previous.json")
+        try Data("damaged former settings".utf8).write(to: previousSettings)
+        expect(!PreferenceStore.saveRescues([record], replacing: [], at: legacyOnly)
+            && !FileManager.default.fileExists(atPath: legacyDir.appendingPathComponent("rescues.json").path),
+               "an unreadable sole legacy copy cannot be treated as an empty rescue set")
+        try JSONEncoder().encode(document).write(to: previousSettings)
+        expect(!PreferenceStore.saveRescues([], replacing: [], at: legacyOnly)
+            && PreferenceStore.saveRescues([record, secondRecord], replacing: [record], at: legacyOnly),
+               "a readable legacy backup still migrates using its actual rescue set")
+
         let locked = store("read-only")
         expect(PreferenceStore.save(document, at: locked), "read-only fixture starts with a valid rescue")
         let directory = locked.deletingLastPathComponent()
@@ -115,34 +157,124 @@ import EdgeStashLogic
         expect(KeyGlyphs.label(for: 4) == "H" && KeyGlyphs.label(for: 5) == "G" && KeyGlyphs.label(for: 11) == "B",
                "physical G/H/B shortcuts display the correct ANSI labels")
 
+        // Exercise the same assignment path as both Settings buttons.
+        let chordOwner = "test.shortcut.owner"
+        preferences.applyAppStash(bundleID: chordOwner, stashOn: true, tint: "azure")
+        preferences.setChord(bundleID: chordOwner, modifiers: 1 << 19, keyCode: 5)
+        preferences.setTransientChord(modifiers: 1 << 19, keyCode: 4)
+        var savedChords: [AppChord] = []
+        func assign(_ target: String, _ mods: UInt, _ key: UInt16) -> ChordComplaint? {
+            assignShortcut(modifiers: mods, keyCode: key, targetID: target, preferences: preferences,
+                           appEntries: [], save: { savedChords.append(AppChord(mods: $0, key: $1)) })
+        }
+        expect(assign(transientChordTarget, 1 << 19, 5) == .taken(chordOwner)
+            && assign(chordOwner, 1 << 19, 4) == .taken(L10n.shortcutStashFront) && savedChords.isEmpty,
+               "both fields name the other shortcut without replacing the previous binding")
+        expect(assign(chordOwner, (1 << 20) | (1 << 16), 8) == .systemReserved(L10n.chordCopy)
+            && assign(chordOwner, 1 << 19, 5) == nil
+            && savedChords == [AppChord(mods: 1 << 20, key: 8), AppChord(mods: 1 << 19, key: 5)],
+               "a common shortcut saves with an advisory; keeping one's own shortcut does not conflict")
+        preferences.applyAppStash(bundleID: chordOwner, stashOn: false, tint: "azure")
+        let reserved = AppChord(mods: 1 << 19, key: 5)
+        let held = assign(transientChordTarget, reserved.mods, reserved.key)
+        expect(held == .dormant(id: chordOwner, name: chordOwner, chord: reserved),
+               "disabled apps reserve their saved chord even when absent from the running catalog")
+        preferences.clearChord(bundleID: chordOwner, matching: reserved, expectedEnabled: true)
+        expect(preferences.appProfiles[chordOwner]?.chord == reserved, "a stale clear cannot cross enablement")
+        preferences.clearChord(bundleID: chordOwner, matching: reserved, expectedEnabled: false)
+        expect(held?.current(in: preferences.appProfiles) == nil
+               && preferences.appProfiles[chordOwner]?.tint == "azure"
+               && preferences.appProfiles[chordOwner]?.stashOn == false
+               && assign(transientChordTarget, reserved.mods, reserved.key) == nil,
+               "clearing the reserved chord releases it without changing the disabled profile")
+
         // Own AppKit panels only: no foreign AX reads/writes, permission prompts,
         // system preferences, window titles, screen capture, or actual app engine.
         _ = NSApplication.shared
         let marker = StashMarkerWindow()
-        var presses = 0
-        marker.onClicked = { presses += 1 }
-        expect(marker.contentView?.accessibilityPerformPress() == true && presses == 1,
-               "a rail's native accessibility press reaches its stash action")
+        var markerPresses = 0
+        marker.onClicked = { markerPresses += 1 }
+        let rail = CGRect(x: 0, y: 20, width: 21, height: 90)
+        func presentMarker(enabled: Bool = true) {
+            marker.present(kind: .seamBeacon, edge: .left, color: .white, frame: rail,
+                           title: "Synthetic", enabled: enabled, disabledExplanation: "Leave full screen.",
+                           reduceMotion: true)
+        }
+        expect(marker.contentView?.accessibilityPerformPress() == false, "a never-shown rail has no action")
+        presentMarker()
+        expect(marker.contentView?.accessibilityPerformPress() == true && markerPresses == 1,
+               "a visible rail's accessibility press reaches its named stash")
+        marker.dismiss(reduceMotion: false)
+        expect(marker.ignoresMouseEvents && marker.contentView?.accessibilityPerformPress() == false,
+               "a departing rail immediately passes through clicks and rejects old presses")
+        presentMarker(enabled: false)
+        expect(!marker.ignoresMouseEvents && marker.contentView?.accessibilityPerformPress() == false
+            && marker.contentView?.accessibilityHelp() == "Leave full screen.",
+               "an unavailable rail keeps pointer explanation and accessible help, but cannot open a stash")
+        presentMarker()
+        expect(marker.contentView?.accessibilityHelp() == nil
+            && marker.contentView?.accessibilityPerformPress() == true && markerPresses == 2,
+               "a returning ready rail accepts input without a stale warning")
+
         let pin = StashPinWindow()
-        pin.onToggle = { presses += 1 }
-        expect(pin.contentView?.accessibilityPerformPress() == true && presses == 2,
-               "pin accessibility press reaches its toggle")
-        let member = NSObject()
-        let identifier = ObjectIdentifier(member)
+        var pins = 0
+        pin.onToggle = { pins += 1 }
+        let frames = PinControlPolicy.frames(edge: .left,
+            windowAppKit: CGRect(x: 20, y: 20, width: 300, height: 200),
+            screenAppKit: CGRect(x: 0, y: 0, width: 900, height: 700))
+        func showPin(_ visible: Bool) {
+            pin.update(frames: frames, visible: visible, pinned: false, accent: .white, reduceMotion: false)
+        }
+        expect(pin.contentView?.accessibilityPerformPress() == false, "a hidden pin cannot toggle")
+        showPin(true)
+        expect(!pin.ignoresMouseEvents && pin.contentView?.accessibilityPerformPress() == true,
+               "a newly revealed pin is immediately operable")
+        if let host = pin.contentView, let glyph = host.subviews.last as? NSImageView {
+            host.layoutSubtreeIfNeeded()
+            expect(host.subviews.first is StashAppearanceSurface && glyph.image != nil
+                && glyph.frame.size == CGSize(width: 14, height: 14)
+                && host.hitTest(CGPoint(x: host.bounds.midX, y: host.bounds.midY)) === host,
+                   "the pin symbol sits above the material without intercepting the toggle")
+            expect(glyph.contentTintColor == .black && host.accessibilityLabel() == L10n.pinPlace,
+                   "a white tint gets a distinct dark foreground and a stable toggle name")
+        } else {
+            expect(false, "the presented pin has a foreground symbol")
+        }
+        showPin(false)
+        expect(pin.ignoresMouseEvents && pin.contentView?.accessibilityPerformPress() == false,
+               "a retiring pin is click-through before its animation ends")
+        showPin(true)
+        expect(pin.contentView?.accessibilityPerformPress() == true && pins == 2,
+               "a re-presented pin accepts the next real action")
+        pin.conceal()
+        expect(pin.ignoresMouseEvents && pin.contentView?.accessibilityPerformPress() == false,
+               "hard teardown also retires the action")
+
+        let first = NSObject(), second = NSObject()
+        var opened: [ObjectIdentifier] = []
         let strip = StashMergeStrip()
-        strip.onClickSegment = { if $0 == identifier { presses += 1 } }
-        let segment = StashMergeSegmentModel(id: identifier, color: .white, material: .glass,
-            title: "Synthetic", icon: nil, slotRect: CGRect(x: 2, y: 0, width: 5, height: 90), kind: .outerStrip)
-        strip.present(StashMergeStripModel(windowFrame: CGRect(x: 0, y: 0, width: 21, height: 90), edge: .left,
-            trackRect: segment.slotRect, hitRect: CGRect(x: 0, y: 0, width: 21, height: 90), segments: [segment],
-            labelWindowFrame: CGRect(x: 0, y: 0, width: 240, height: 90), labelSegments: [segment],
-            activeID: nil, hoveredID: nil, showsLabels: false))
-        let child = strip.contentView?.accessibilityChildren()?.first as? NSAccessibilityElement
-        expect(child?.accessibilityPerformPress() == true && presses == 3,
-               "a merged segment has its own native accessibility action")
+        strip.onClickSegment = { opened.append($0) }
+        func presentSegment(_ member: NSObject) -> NSAccessibilityElement? {
+            let segment = StashMergeSegmentModel(id: ObjectIdentifier(member), color: .white, material: .glass,
+                title: "Synthetic", icon: nil, slotRect: CGRect(x: 2, y: 0, width: 5, height: 90), kind: .outerStrip)
+            strip.present(StashMergeStripModel(windowFrame: rail, edge: .left, trackRect: segment.slotRect,
+                hitRect: CGRect(origin: .zero, size: rail.size), segments: [segment], labelWindowFrame: rail,
+                labelSegments: [segment], activeID: nil, hoveredID: nil, showsLabels: false))
+            return strip.contentView?.accessibilityChildren()?.first as? NSAccessibilityElement
+        }
+        let old = presentSegment(first)
+        expect(old?.accessibilityPerformPress() == true, "a current merged segment is operable")
+        let replacement = presentSegment(second)
+        expect(old?.accessibilityPerformPress() == false && replacement?.accessibilityPerformPress() == true,
+               "a cached merged control never impersonates the new occupant of its slot")
+        strip.orderOut(nil)
+        expect(replacement?.accessibilityPerformPress() == false, "a dismissed group no longer owns input")
+        let returned = presentSegment(first)
+        expect(old !== returned && old?.accessibilityPerformPress() == false && returned?.accessibilityPerformPress() == true
+            && opened == [ObjectIdentifier(first), ObjectIdentifier(second), ObjectIdentifier(first)],
+               "a reappearing member gets a live control without reactivating its retired one")
         strip.orderOut(nil)
         marker.orderOut(nil)
-        pin.conceal()
         if failures > 0 { exit(1) }
         print("Native adapter checks passed (isolated storage and own AppKit controls).")
     }

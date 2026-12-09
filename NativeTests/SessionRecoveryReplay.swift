@@ -28,6 +28,10 @@ final class DispatchQueue {
 
 struct Read<Value> { var value: Value? }
 let kAXMinimizedAttribute = "AXMinimized"
+let kAXSubroleAttribute = "AXSubrole"
+let kAXStandardWindowSubrole = "AXStandardWindow"
+typealias AXUIElement = Int
+func replayApplicationElement(_ pid: Int32) -> AXUIElement { Int(pid) }
 typealias CGDirectDisplayID = UInt32
 enum StashAX {
     static var minimized: Bool? = false
@@ -36,6 +40,7 @@ enum StashAX {
     static var frameWrites = 0
     static var syncDeminimize = true
     static var blockFrameWrites = false
+    static var rejectFrameWrites = false
     static var clampMenuBarOffset: CGFloat = 0
     static func isMinimized(_ element: Int) -> Bool? { minimized }
     static func canSetMinimized(_ element: Int) -> Bool { true }
@@ -52,6 +57,7 @@ enum StashAX {
     }
     static func setFrame(_ element: Int, _ value: CGRect) -> Bool {
         frameWrites += 1
+        guard !rejectFrameWrites else { return false }
         if !blockFrameWrites {
             var next = value
             next.origin.y += clampMenuBarOffset
@@ -59,10 +65,18 @@ enum StashAX {
         }
         return true
     }
+    static func applyFrame(_ element: Int, _ value: CGRect) -> (sized: Bool, moved: Bool) {
+        let applied = setFrame(element, value)
+        return (sized: applied, moved: applied)
+    }
     static func frame(of element: Int) -> CGRect? { currentFrame }
     static func boolResult(_ element: Int, _ name: String) -> Read<Bool> { Read(value: minimized) }
     static func frameResult(of element: Int) -> Read<CGRect> { Read(value: currentFrame) }
     static func isFullScreen(_ element: Int) -> Bool? { false }
+    static func isStandardWindow(_ element: Int) -> Bool { true }
+    static func string(_ element: Int, _ name: String) -> String? { kAXStandardWindowSubrole }
+    static func windows(of application: Int) -> [Int] { [1] }
+    static func windowsResult(of application: Int) -> Read<[Int]> { Read(value: windows(of: application)) }
 }
 struct StashRecoverySurface { var windowID: UInt32; var pid: Int32; var alpha: Float? }
 enum StashSurface {
@@ -73,23 +87,57 @@ enum StashSurface {
     static func recoverySnapshot() -> [StashRecoverySurface]? { allWindows() }
     static func invalidateRecoverySnapshot() {}
     static func setAlpha(windowID: UInt32, alpha: Float) -> Bool { true }
+    static func belongsToProcess(windowID: UInt32, pid: Int32) -> Bool { recoverySurface(windowID: windowID, pid: pid) != nil }
+    static func recoverySurface(windowID: UInt32, pid: Int32) -> StashRecoverySurface? {
+        allWindows()?.first { $0.windowID == windowID && $0.pid == pid }
+    }
 }
+// INSERT_CURRENT_RESCUE_TYPES
+enum AccessibilityGrant { static func isTrusted(prompt: Bool) -> Bool { true } }
 enum StashRescue {
     static var saves = 0
     static var saveHook: (() -> Bool)?
     @discardableResult
     static func persist(session: StashSession) -> Bool { saves += 1; return saveHook?() ?? true }
+    // INSERT_CURRENT_RESCUE_METHODS
 }
-enum StashFocusReturn { static func remember(excluding pid: Int32) {} }
+extension FocusReturnCoordinator { func rememberPreviousApp() {} }
 enum NSScreen { static let screens = [1] }
 final class NSWorkspace {
     static let shared = NSWorkspace()
+    var frontmostApplication: NSObject?
+    var runningApplications: [NSRunningApplication] = []
     let accessibilityDisplayShouldReduceMotion = false
+}
+final class NSRunningApplication {
+    let processIdentifier: Int32
+    let bundleIdentifier: String?
+    let launchDate: Date?
+    var isTerminated = false
+    var isHidden = false
+
+    init(pid: Int32, bundleID: String?, launchDate: Date?) {
+        processIdentifier = pid
+        bundleIdentifier = bundleID
+        self.launchDate = launchDate
+    }
+
+    convenience init?(processIdentifier pid: Int32) {
+        guard let app = NSWorkspace.shared.runningApplications.first(where: { $0.processIdentifier == pid }) else { return nil }
+        self.init(pid: pid, bundleID: app.bundleIdentifier, launchDate: app.launchDate)
+    }
+
+    func isEqual(_ app: NSRunningApplication) -> Bool {
+        processIdentifier == app.processIdentifier && launchDate == app.launchDate
+    }
+
+    func unhide() -> Bool { isHidden = false; return true }
 }
 enum DisplayCatalog {
     static let primary = DisplayGeometry(id: "primary", frame: CGRect(x: 0, y: 0, width: 1440, height: 1080))
     static let external = DisplayGeometry(id: "external", frame: CGRect(x: 1440, y: 0, width: 1920, height: 1080))
-    static func adjacencyGeometries(screens: [Int] = NSScreen.screens) -> [DisplayGeometry] { [primary, external] }
+    static var displays = [primary, external]
+    static func adjacencyGeometries(screens: [Int] = NSScreen.screens) -> [DisplayGeometry] { displays }
     static func screen(withID id: String, screens: [Int] = NSScreen.screens) -> Int? { 1 }
     static func displayID(for screen: Int) -> UInt32? { 1 }
     static func primaryHeight(screens: [Int]) -> CGFloat { 1080 }
@@ -100,8 +148,11 @@ final class Preferences {
     static let shared = Preferences()
     var scope = AppShortcutWindowScope.allManagedWindows
     var mergesStrips = true
-    var advisedStripOverload = true
     var revealDelayMS = 150
+    var rescueDossiers: [RescueDossier] = []
+    func removeRescueDossier(processID: Int32, windowNumber: UInt32) {
+        rescueDossiers.removeAll { $0.subject.processID == processID && $0.subject.windowNumber == windowNumber }
+    }
     func chordScope(for bundleID: String) -> AppShortcutWindowScope { scope }
     func stripColor(for bundleID: String) -> NSColor { .blue }
     func appearance(for bundleID: String) -> Appearance { Appearance() }
@@ -137,9 +188,11 @@ final class PinWindow { func conceal() {} }
 final class Animator { func cancel() {} }
 
 final class StashSession {
+    let application = NSObject()
     let windowElement = 1
     var windowID: UInt32? = 42
     let pid: Int32 = 555
+    var preferredOrder: UInt64 = 0
     var bundleID = "com.apple.Stickies"
     var mergeID: String { String(describing: ObjectIdentifier(self)) }
     var isIdle: Bool { phase == .idle }
@@ -148,7 +201,7 @@ final class StashSession {
     var clickCollapseLockActive = false
     let applicationIcon: NSImage? = nil
     var mergeMember: MergeMember? {
-        guard isManaged else { return nil }
+        guard isManaged, !markerHiddenForSpace else { return nil }
         return MergeMember(id: mergeID, edge: edge!, screenFrame: DisplayCatalog.external.frame,
                            visibleMinY: 200, visibleMaxY: 600, windowHeight: 400, title: "Replay",
                            presentation: presentation ?? .slideOffscreen)
@@ -171,7 +224,6 @@ final class StashSession {
     var unconfirmedOwnedMinimize = false
     var lastOwnedMinimizeAt = Date.distantPast
     var busy = false
-    var markerHiddenForSpace = false
     var lifecycleGeneration = 0
     var spaceRevealGeneration = 0
     var recoverySpacePreparation = SeamRecoveryPreparation()
@@ -227,6 +279,7 @@ final class StashSession {
     func activateApp() {}
     func refreshPinControl() {}
     func showMarker(windowQuartz: CGRect) {}
+    func hideMarker() {}
     func startLeaveWatch() {}
     func scheduleFocusRelease() {}
     func cancelHoverReveal() { hoverDelayTimer?.invalidate(); hoverDelayTimer = nil }
@@ -249,6 +302,9 @@ final class StashSession {
     func retainRecoveryIntent(_ intent: ScreenSetRecoveryIntent) { pendingScreenSetRecovery = intent }
     func markWindowControlUnavailable() { awaitingWindowControl = true; busy = false }
     func shutdown(event: SessionLifecyclePolicy.Event) { fatalError("Unexpected shutdown in this replay") }
+    func undoVisibleFallback(on desktop: RescueDesktop) -> Bool {
+        undoPresentation(for: .visibleFallback, owned: true, exitDesktop: desktop, settledExpanded: false).position
+    }
     func failSharedRevealAfterDeminimize() { fatalError("Unexpected placement failure") }
     func failSharedReveal(availability: SeamSpaceAvailability) { fatalError("Unexpected Space refusal") }
     func holdMinimizedRecovery(_ intent: ScreenSetRecoveryIntent, availability: SeamSpaceAvailability, waiting: Bool) {
@@ -279,7 +335,6 @@ enum EdgeAlert {
     static func run(style: Style, title: String, detail: String, buttons: [String]) {}
 }
 enum L10n {
-    static let stripOverloadTitle = "", stripOverloadBody = "", stripOverloadOK = ""
 }
 // INSERT_CURRENT_MERGE_COORDINATOR
 extension StashMergeCoordinator {
@@ -300,7 +355,7 @@ final class EngineAdapter {
     var sessions: [StashSession]
     var presentationCommandSequence: UInt = 0
     let merged = StashMergeCoordinator()
-    var lastPreferredSession: [String: ObjectIdentifier] = [:]
+    var preferenceSequence: UInt64 = 0
     init(_ sessions: [StashSession]) {
         self.sessions = sessions
         for session in sessions {
@@ -316,7 +371,10 @@ final class EngineAdapter {
     }
     func discoverEnabledWindows(bundleID: String) {}
     func preferredIdle(in group: [StashSession], bundleID: String) -> StashSession? { nil }
-    func preferred(in group: [StashSession], bundleID: String) -> StashSession? { group.first }
+    func noteRecent(_ session: StashSession) { remember(session) }
+    func recent(in group: [StashSession]) -> StashSession? {
+        group.first.flatMap { preferred(in: group, bundleID: $0.bundleID) }
+    }
     func shortcut(_ bundleID: String) { handleAppShortcut(bundleID) }
     func showAll() { applyShowAll(bundleIDs: Array(Set(sessions.map(\.bundleID)))) }
     // INSERT_CURRENT_ENGINE_METHODS
@@ -335,6 +393,17 @@ final class EngineAdapter {
                 "scope": "Current session method bodies with injected AX/UI, clock, coordinator guard, main queue, animation and observer hooks; no native completion or physical display claim"]
             print(String(data: try! JSONSerialization.data(withJSONObject: result,
                                                           options: [.prettyPrinted, .sortedKeys]), encoding: .utf8)!)
+        }
+        do {
+            let first = StashSession(), second = StashSession(), sibling = StashSession()
+            let engine = EngineAdapter([first, second, sibling])
+            engine.noteRecent(second)
+            engine.noteRecent(sibling)
+            expect(engine.recent(in: [first, second]) === second
+                   && engine.recent(in: [first, second, sibling]) === sibling,
+                   "a process switch keeps its own last window, while a bundle command keeps the overall last")
+            expect(engine.recent(in: [first, StashSession()]) === first,
+                   "a newly discovered window inherits no departed window's rank")
         }
         func pendingRecovery(expanded: Bool = false, outer: Bool = false, blockFrame: Bool = false) -> StashSession {
             ReplayClock.now = 100
@@ -681,6 +750,97 @@ final class EngineAdapter {
         newCompletion()
         expect(replaced.isExpanded && !replaced.busy && !replaced.presentationRequests.hasOutstandingRequest,
                "the replacement operation alone may commit its final phase")
+
+        do {
+            let session = StashSession()
+            session.usingSharedMinimize = false
+            session.edge = .right
+            let full = DisplayCatalog.external.frame
+            let behindDock = CGRect(x: full.maxX - 500, y: 100, width: 500, height: 400)
+            let usable = CGRect(x: full.minX, y: 24, width: full.width - 80, height: full.height - 24)
+            let desktop = RescueDesktop([DisplayGeometry(id: "external", frame: full, visibleFrame: usable)])
+            session.restoreFrame = behindDock
+            StashAX.frameWrites = 0
+            StashAX.blockFrameWrites = false
+            expect(!session.undoVisibleFallback(on: RescueDesktop([])) && StashAX.frameWrites == 0
+                   && session.pendingVisibleFallbackOrigin == behindDock.origin,
+                   "a failed slide keeps its landing pending while display geometry is unavailable")
+            expect(!desktop.contains(behindDock) && session.undoVisibleFallback(on: desktop)
+                   && StashAX.frameWrites == 1 && desktop.contains(StashAX.currentFrame)
+                   && session.pendingVisibleFallbackOrigin == nil,
+                   "fallback places a window inside the usable desktop when its edge placement overlaps the Dock")
+            StashAX.rejectFrameWrites = true
+            expect(!session.undoVisibleFallback(on: desktop) && StashAX.frameWrites == 2
+                   && session.pendingVisibleFallbackOrigin == nil,
+                   "a rejected fallback write to a usable landing consumes the attempt")
+            StashAX.rejectFrameWrites = false
+        }
+
+        do {
+            let session = StashSession()
+            session.phase = .expanded
+            session.hideMarkerForSpaceChange()
+            expect(session.markerHiddenForSpace && session.mergeMember == nil,
+                   "an expanded seam waits for the settled Space snapshot")
+            session.adoptSeamRecollapse()
+            expect(session.isCollapsed && !session.markerHiddenForSpace && session.mergeMember != nil,
+                   "a seam that recollapses during a Space switch can show its beacon before the rebuild")
+        }
+
+        do {
+            let bundleID = "test.relaunched"
+            let app = NSRunningApplication(pid: 555, bundleID: bundleID, launchDate: Date(timeIntervalSince1970: 20))
+            NSWorkspace.shared.runningApplications = [app]
+            let previousDisplay = DisplayCatalog.external.frame
+            let saved = CGRect(x: previousDisplay.maxX - 500, y: 100, width: 500, height: 400)
+            let dossier = RescueDossier(
+                subject: .init(bundleID: bundleID, processID: 554, windowNumber: 41),
+                placement: .init(edge: DisplayEdge.right.rawValue, frame: StoredGeometry(saved), display: StoredGeometry(previousDisplay)),
+                landing: StoredGeometry(saved.origin), recordedAt: Date(timeIntervalSince1970: 10)
+            )
+            Preferences.shared.rescueDossiers = [dossier]
+            DisplayCatalog.displays = []
+            StashAX.currentFrame = saved.offsetBy(dx: saved.width, dy: 0)
+            StashAX.minimized = true
+            StashAX.frameWrites = 0
+            StashAX.writes = []
+            StashSurface.observedAlpha = 1
+            let pending = StashRescue.recoverPending(reason: "display unavailable")
+            expect(pending.first?.match?.windowID == 42 && StashAX.writes == [false]
+                   && StashAX.frameWrites == 0 && Preferences.shared.rescueDossiers == [dossier],
+                   "no-display shape rescue records the verified replacement window after undoing minimize")
+
+            let destination = CGRect(x: previousDisplay.maxX, y: 0, width: 1440, height: 1080)
+            DisplayCatalog.displays = [DisplayGeometry(id: "returning", frame: destination)]
+            StashRescue.recoverPending(reason: "fresh rescue")
+            expect(Preferences.shared.rescueDossiers == [dossier] && StashAX.frameWrites == 0,
+                   "a fresh rescue does not adopt a healthy shape match on the returning desktop")
+
+            let hold = SessionLifecyclePolicy.LiveRescueHold(processID: 555, windowNumber: 42)
+            StashRescue.recoverPending(reason: "desktop ready", liveHolds: [hold], resuming: pending)
+            expect(Preferences.shared.rescueDossiers == [dossier] && StashAX.frameWrites == 0,
+                   "a deferred match cannot restore or clear a window now owned by a live stash")
+            NSWorkspace.shared.runningApplications = [NSRunningApplication(
+                pid: 555, bundleID: bundleID, launchDate: Date(timeIntervalSince1970: 30))]
+            StashRescue.recoverPending(reason: "desktop ready", resuming: pending)
+            expect(Preferences.shared.rescueDossiers == [dossier] && StashAX.frameWrites == 0,
+                   "a deferred match rejects a replacement process with the same PID")
+
+            NSWorkspace.shared.runningApplications = [app]
+            var newer = dossier
+            newer.subject.processID = 555
+            newer.subject.windowNumber = 42
+            newer.recordedAt = Date(timeIntervalSince1970: 25)
+            Preferences.shared.rescueDossiers.append(newer)
+            StashRescue.recoverPending(reason: "desktop ready", resuming: pending)
+            expect(Preferences.shared.rescueDossiers == [dossier, newer] && StashAX.frameWrites == 0,
+                   "a newer dossier naming the verified window takes precedence over the deferred shape match")
+
+            Preferences.shared.rescueDossiers = [dossier]
+            StashRescue.recoverPending(reason: "desktop ready", resuming: pending)
+            expect(Preferences.shared.rescueDossiers.isEmpty && StashAX.writes == [false] && StashAX.frameWrites == 0,
+                   "the verified match clears the dossier on readback when its window is already visible")
+        }
 
         report()
         if !failures.isEmpty { exit(1) }

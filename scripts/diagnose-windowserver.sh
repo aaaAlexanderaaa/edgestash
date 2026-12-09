@@ -3,35 +3,77 @@ set -euo pipefail
 export LC_ALL=C
 
 script_dir="$(cd -- "$(dirname -- "$0")" && pwd)"
+usage() {
+  cat <<'HELP'
+Occasional stall: diagnose-windowserver.sh --watch [--output DIR] [--seconds N]
+                       [--interval N] [--threshold N] [--after N]
+Sustained load:   diagnose-windowserver.sh [--pause-engine] [--occlusion-probe]
+                       [--seconds N] [--output DIR]
+Watch defaults: 900 seconds, 2-second samples, 80% of one core, 10 seconds after a trigger.
+Comparison defaults: three 12-second phases; no pause or probe unless selected.
+HELP
+}
+fail() { printf '%s\n' "$1" >&2; exit 2; }
 seconds=12
 pause_engine=false
 probe=false
+watch=false
+watch_options=false
+watch_args=(watch)
 output="${HOME}/Desktop/EdgeStash-WindowServer-$(date +%Y%m%d-%H%M%S)"
 while [ "$#" -gt 0 ]; do
   case "$1" in
+    --help|-h) usage; exit 0 ;;
+    --watch) watch=true; shift ;;
     --pause-engine) pause_engine=true; shift ;;
     --occlusion-probe) probe=true; shift ;;
-    --seconds) seconds="$2"; shift 2 ;;
-    --output) output="$2"; shift 2 ;;
-    *) printf 'Unknown option: %s\n' "$1" >&2; exit 1 ;;
+    --seconds|--output|--threshold|--interval|--after)
+      case "${2-}" in ''|--*) fail "$1 needs a value" ;; esac
+      case "$1" in
+        --output) output="$2" ;;
+        --seconds) seconds="$2"; watch_args+=("$1" "$2") ;;
+        *) watch_options=true; watch_args+=("$1" "$2") ;;
+      esac
+      shift 2 ;;
+    *) fail "Unknown option: $1" ;;
   esac
 done
-case "$seconds" in *[!0-9]*|'') exit 1 ;; esac
-if [ "$seconds" -lt 2 ] || [ "$seconds" -gt 60 ]; then
-  printf '%s\n' '--seconds must be between 2 and 60' >&2
-  exit 1
-fi
-mkdir -p "$output"
-helper="$script_dir/WindowServerDiagnostic"
-if [ ! -x "$helper" ]; then
-  helper="$script_dir/../.build/windowserver-diagnostic/WindowServerDiagnostic"
-  mkdir -p "$(dirname "$helper")"
-  if [ ! -x "$helper" ] || [ "$script_dir/WindowServerDiagnostic.swift" -nt "$helper" ]; then
-    xcrun swiftc -O -parse-as-library -module-cache-path "$(dirname "$helper")/module-cache" \
-      "$script_dir/WindowServerDiagnostic.swift" -o "$helper"
+if "$watch"; then
+  if "$pause_engine" || "$probe"; then
+    fail '--watch cannot pause EdgeStash or run an occlusion probe'
   fi
+else
+  if "$watch_options"; then fail '--threshold, --interval and --after require --watch'; fi
+  if "$pause_engine" && { [ -e "$output/comparison.md" ] || [ -L "$output/comparison.md" ]; }; then
+    fail 'This folder already has a comparison report. Choose a fresh --output directory.'
+  fi
+  case "$seconds" in *[!0-9]*|'') fail '--seconds must be between 2 and 60' ;; esac
+  if [ "$seconds" -lt 2 ] || [ "$seconds" -gt 60 ]; then fail '--seconds must be between 2 and 60'; fi
 fi
 
+helper="$script_dir/WindowServerDiagnostic"
+if [ -f "$script_dir/WindowServerDiagnostic.swift" ]; then
+  helper="$script_dir/../.build/windowserver-diagnostic/WindowServerDiagnostic"
+  mkdir -p "$(dirname "$helper")"
+  sources=("$script_dir/WindowServerDiagnostic.swift" "$script_dir/WindowServerIncident.swift" "$script_dir/WindowServerComparison.swift")
+  rebuild=false
+  for source in "${sources[@]}"; do
+    [ -f "$source" ] || fail "Missing $(basename "$source"); use a complete checkout or standalone kit"
+    if [ ! -x "$helper" ] || [ "$source" -nt "$helper" ]; then rebuild=true; fi
+  done
+  if "$rebuild"; then
+    xcrun swiftc -O -parse-as-library -module-cache-path "$(dirname "$helper")/module-cache" \
+      "${sources[@]}" -o "$helper"
+  fi
+elif [ ! -x "$helper" ]; then
+  fail 'The packaged diagnostic helper is missing. Extract the complete WindowServerDiagnostic.zip.'
+fi
+
+if "$watch"; then
+  printf 'Incident watch. Keep using your Mac normally. Results stay here: %s\n' "$output"
+  exec "$helper" "${watch_args[@]}" --output "$output"
+fi
+mkdir -p "$output"
 ws_pid="$(pgrep -x WindowServer)"
 app_pids=()
 while IFS= read -r candidate; do
@@ -80,6 +122,20 @@ if [ "${#app_pids[@]}" -eq 1 ]; then
   /usr/bin/sample "${app_pids[0]}" 3 10 -file "$output/EdgeStash.sample.txt" \
     > "$output/sample-status.txt" 2>&1 || true
 fi
+# A reused PID must not make unrelated runs look like a reversible change.
+pair_lifetimes() {
+  ps -p "$1,$2" -o pid=,lstart= 2>/dev/null | awk -v ws="$1" -v app="$2" '
+    NF != 6 || ($1 != ws && $1 != app) || seen[$1]++ { bad=1; next }
+    { stamp[$1]=$2 " " $3 " " $4 " " $5 " " $6 }
+    END {
+      if (bad || ws==app || !(ws in stamp) || !(app in stamp)) exit 1
+      print stamp[ws]; print stamp[app]
+    }'
+}
+pair_before=''
+if "$pause_engine" && [ "${#app_pids[@]}" -eq 1 ]; then
+  pair_before="$(pair_lifetimes "$ws_pid" "${app_pids[0]}")" || pair_before=''
+fi
 printf '%s\n' 'Measurement 1/3: normal operation.'
 "$helper" measure "$seconds" "${pids[@]}" > "$output/baseline.json"
 if "$pause_engine"; then
@@ -116,9 +172,27 @@ else
 fi
 printf '%s\n' 'Measurement 3/3: normal operation after resume.'
 "$helper" measure "$seconds" "${pids[@]}" > "$output/resumed.json"
+if "$pause_engine"; then
+  pair_after="$(pair_lifetimes "$ws_pid" "$app_pid")" || pair_after=''
+  comparison() {
+    if [ -z "$pair_before" ] || [ "$pair_before" != "$pair_after" ]; then
+      printf '%s\n' '# WindowServer comparison' '' 'Incomplete: the same WindowServer and EdgeStash process lifetimes could not be verified across all three phases. No CPU trend was interpreted.'
+    else
+      "$helper" comparison-summary "$output" "$ws_pid" "$app_pid"
+    fi
+  }
+  if report="$(mktemp "$output/.comparison.XXXXXXXX")" &&
+     comparison > "$report" &&
+     [ -s "$report" ] && mv -f -- "$report" "$output/comparison.md"; then
+    printf '%s\n' 'Comparison saved to comparison.md.'
+  else
+    if [ -n "$report" ]; then rm -f -- "$report"; fi
+    printf '%s\n' 'No comparison report was written. The phase JSON files are still available.' >&2
+  fi
+fi
 "$helper" snapshot > "$output/after.json"
 if "$probe"; then
   printf '%s\n' 'Run the own-window occlusion probe (about 9 seconds); other apps are not controlled.'
   "$helper" occlusion-probe > "$output/occlusion-probe.json"
 fi
-printf '%s\n' 'Done. No data was uploaded; keep the entire results directory.'
+printf '%s\n' 'Done. No data was uploaded.'

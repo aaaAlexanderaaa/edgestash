@@ -19,9 +19,20 @@ authoritative. The study is a design reference, not native verification.
 
 Apps has a compact searchable application list and a stable detail editor.
 Selecting an app does not enable it. Switching its enable toggle does not
-reorder the list under the pointer. Empty/search states remain reachable.
+reorder the list under the pointer. Turning an app on or off selects its detail;
+filtering alone does not replace the person's selection. An empty result has
+one explanation. After granting Accessibility, a person with no enabled apps
+can go straight to Apps. An enabled running app shows how to stash and
+recall one window. If its only side is reserved for the Dock, the hint
+points to its edge settings instead. A closed app asks the person to open it first.
+Named accents retain their exact selection after relaunch. Custom color starts
+from the selected tint. A choice updates that app only;
+leaving its editor or choosing a preset dismisses the color panel.
 The detail editor groups stash behavior, appearance, and a local preview.
-Disabled apps can be configured before enabling. Other settings pages retain
+Disabled apps can be configured before enabling. Shared stash sides edit only
+currently enabled apps; they aren't a default for future ones. Both sides
+stays available with a side Dock: the Dock's edge is skipped while it is there.
+Other settings pages retain
 their existing actions. The interface uses English as required by
 [`project-language.md`](../contracts/project-language.md).
 
@@ -34,9 +45,10 @@ Missing/unknown stored material or motion keeps the legacy Glass/Slide behavior.
 A newly created profile starts with Enamel/Nudge. Editing another field must
 preserve these preferences and every existing shortcut/Dock setting.
 
-The preview paints the same material recipe and samples the same motion plan
-as desktop chrome. It acts only on its own miniature; it cannot stash or move
-another app. It runs once per explicit replay, never continuously. System
+The preview uses the desktop marker painter, parked and expanded positions,
+and motion plan. It acts only on its own miniature; it cannot stash or move
+another app. Only Replay starts it. Unrelated settings changes leave a replay
+alone; reopening the editor does not replay an old click. System
 Reduce Motion gives an immediate window transition and suppresses decoration.
 
 ## Desktop appearance
@@ -44,8 +56,11 @@ Reduce Motion gives an immediate window transition and suppresses decoration.
 All materials retain the accepted 5pt visible rail, panel/hit geometry, seam
 inset, quieter seam density, clear inner gap, disabled-seam semantics, pin
 actions, and narrow merge hit window. Each merged segment uses its app's
-material. Pin and the bounded reveal/collapse sheen follow that material.
-The Behavior map's context-free halo remains neutral Glass.
+material. Pin and the bounded reveal/collapse sheen follow that material. The pin glyph
+sits above its material, not underneath it; its fill distinguishes the pinned state.
+The Behavior map's halo remains neutral Glass. Its selected edge follows
+display and edge-setting changes while Settings is visible. Minimizing, hiding,
+or leaving Behavior ends the preview; restoring Settings does not restart it.
 
 Idle chrome is static. Pointer presence may brighten the local rail without
 changing hover intent, timers, or dwell. A reveal/collapse can produce one

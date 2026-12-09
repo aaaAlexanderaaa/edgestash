@@ -1,23 +1,35 @@
 import Foundation
+#if canImport(CoreGraphics)
 import CoreGraphics
+#endif
 import EdgeStashLogic
 
 func runStateMachineBoundaryTests(_ expect: (Bool, String) -> Void) {
     // MARK: state_machine failure and duplicate-event invariants.
-    for event in [SessionLifecyclePolicy.Event.appQuitting, .appDisabled, .accessibilityLost, .miniaturized] {
+    for event in [SessionLifecyclePolicy.Event.appQuitting, .appDisabled, .accessibilityLost, .miniaturized, .visibleFallback, .detachedFromEdge] {
+        expect(!SessionLifecyclePolicy.shouldClearRescueRecords(for: event,
+            restorePositionSucceeded: true, ownsPresentation: false),
+            "a new idle observer cannot discard another session's unfinished rescue")
+    }
+    for event in [SessionLifecyclePolicy.Event.windowDestroyed, .appTerminated] {
+        expect(SessionLifecyclePolicy.shouldClearRescueRecords(for: event,
+            restorePositionSucceeded: false, ownsPresentation: false),
+            "confirmed disappearance can retire an old journal entry without touching the ordinary window")
+    }
+    for event in [SessionLifecyclePolicy.Event.appQuitting, .appDisabled, .accessibilityLost, .miniaturized, .visibleFallback] {
         expect(!SessionLifecyclePolicy.shouldClearRescueRecords(
             for: event, restorePositionSucceeded: false,
             restoreAlphaSucceeded: false, restoreUnminimizeSucceeded: false,
-            isFloating: true
+            ownsPresentation: true
         ), "idle after a failed release is not proof that the window became visible")
     }
     expect(!SessionLifecyclePolicy.shouldClearRescueRecords(
         for: .detachedFromEdge, restorePositionSucceeded: true,
-        restoreAlphaSucceeded: false, isFloating: false
+        restoreAlphaSucceeded: false, ownsPresentation: true
     ), "a user drag cannot clear rescue while the real window remains transparent")
     expect(!SessionLifecyclePolicy.shouldClearRescueRecords(
         for: .detachedFromEdge, restorePositionSucceeded: true,
-        restoreUnminimizeSucceeded: false, isFloating: false
+        restoreUnminimizeSucceeded: false, ownsPresentation: true
     ), "a detached seam still minimized needs its rescue record")
     expect(!SessionLifecyclePolicy.shouldRestoreAlpha(for: .appTerminated),
            "a dead process's recycled window number must not receive an alpha write")
@@ -75,18 +87,33 @@ func runStateMachineBoundaryTests(_ expect: (Bool, String) -> Void) {
            "an unchanged display observation must not rewrite either window")
 
     var activations = OwnedActivationLedger()
-    let activationTime = Date(timeIntervalSince1970: 100)
-    activations.note(bundleID: "first.app", now: activationTime)
-    activations.note(bundleID: "second.app", now: activationTime)
-    expect(activations.consume(bundleID: "first.app", now: activationTime.addingTimeInterval(0.2))
-           && activations.consume(bundleID: "second.app", now: activationTime.addingTimeInterval(0.3)),
-           "show-all activations for different apps each remain classified as owned reveals")
-    expect(!activations.consume(bundleID: "first.app", now: activationTime.addingTimeInterval(0.4)),
+    activations.note(pid: 10, now: 100)
+    activations.note(pid: 20, now: 100)
+    expect(!activations.consume(pid: 30, now: 100.1)
+           && activations.consume(pid: 10, now: 100.2)
+           && activations.consume(pid: 20, now: 100.3),
+           "a sibling process cannot borrow a reveal, and simultaneous reveals stay independent")
+    expect(!activations.consume(pid: 10, now: 100.4),
            "an owned activation is consumed at most once")
-    expect(FocusReturnPolicy.shouldReturnFocus(sourcePID: 10, frontmostPID: 10),
+    activations.note(pid: 10, now: 101)
+    expect(!activations.consume(pid: 10, now: 103),
+           "an old reveal cannot swallow a later explicit switch")
+    var inventoryReads = 0, preferenceReads = 0
+    func allStashed(_ value: Bool) -> Bool { inventoryReads += 1; return value }
+    func dockAction() -> AllStashedDockAction { preferenceReads += 1; return .openAll }
+    for source in [AppActivationKind.unknown, .ownedReveal, .hideApp, .fileDropOrNotification] {
+        _ = StashActivationPolicy.decision(kind: source,
+            allStandardWindowsStashed: allStashed(true), allStashedDock: dockAction())
+    }
+    expect(inventoryReads == 0 && preferenceReads == 0,
+           "ordinary activation and a reveal's own notification never inspect the landing policy")
+    expect(StashActivationPolicy.decision(kind: .commandTab,
+        allStandardWindowsStashed: allStashed(false), allStashedDock: dockAction()) == .doNotOpenStash
+        && inventoryReads == 1 && preferenceReads == 0,
+           "partial or mixed window inventory leaves application switching to macOS")
+    expect(FocusReturnPolicy.shouldReturnFocus(settingsIsKey: false, sourceIsFrontmost: true),
            "collapse may return focus while its subject app is still frontmost")
-    expect(!FocusReturnPolicy.shouldReturnFocus(sourcePID: 10, frontmostPID: 20)
-           && !FocusReturnPolicy.shouldReturnFocus(sourcePID: 10, frontmostPID: nil),
+    expect(!FocusReturnPolicy.shouldReturnFocus(settingsIsKey: false, sourceIsFrontmost: false),
            "a delayed focus-return callback cannot override a newer app switch")
 
     let old = [ScreenSetConfiguration(fingerprint: two.fingerprint, slots: [slot])]

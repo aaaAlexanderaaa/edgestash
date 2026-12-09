@@ -22,6 +22,7 @@ grammar="docs/contracts/behavior-grammar.md"
 src="Sources/EdgeStash"
 # The user-facing presentation primitives that make something appear on screen.
 primitives='orderFront\(|orderFrontRegardless\(|makeKeyAndOrderFront\(|EdgeAlert\.run\(|\.runModal\('
+save_panel_init='NSSavePanel[[:blank:]]*\('
 
 fail=0
 note() { printf '%s\n' "$*"; }
@@ -78,7 +79,7 @@ duplicate_anchors=$(printf '%s\n' "$manifest" | awk -F '\t' 'NF == 8 { print $3 
 [ -n "$declared" ] || { echo "no declared anchors parsed from $grammar" >&2; exit 2; }
 
 # --- Observed anchors: enclosing file:symbol of each primitive call site -----
-matching_files=$(grep -rlE "$primitives" "$src" 2>/dev/null || true)
+matching_files=$(grep -rlE "$primitives|$save_panel_init" "$src" 2>/dev/null || true)
 observed=$(
   # shellcheck disable=SC2016
   while IFS= read -r f; do
@@ -88,12 +89,26 @@ observed=$(
     # on both BSD awk (macOS) and GNU awk (Linux).
     PRIM="$primitives" awk -v FILE="$f" '
       BEGIN { primitive=ENVIRON["PRIM"] }
-      { if (match($0, /func +[A-Za-z_][A-Za-z0-9_]*/)) fn=substr($0, RSTART+5, RLENGTH-5) }
       {
         line=$0
         sub(/\/\/.*$/, "", line)                     # drop trailing comments
-        if (line ~ /func /) next                      # skip declarations
-        if (line ~ primitive) print FILE "\t" (fn=="" ? "<file-scope>" : fn)
+        if (match(line, /func +[A-Za-z_][A-Za-z0-9_]*/)) {
+          fn=substr(line, RSTART+5, RLENGTH-5)
+          for (panel in save_panels) delete save_panels[panel]
+          next
+        }
+        if (match(line, /(let|var)[[:blank:]]+[A-Za-z_][A-Za-z0-9_]*[[:blank:]]*=[[:blank:]]*NSSavePanel[[:blank:]]*\(/)) {
+          panel=substr(line, RSTART, RLENGTH)
+          sub(/^(let|var)[[:blank:]]+/, "", panel)
+          sub(/[[:blank:]]*=.*/, "", panel)
+          save_panels[panel]=1
+        }
+        presentation=(line ~ primitive)
+        # The generic begin methods also belong to unrelated types such as animators.
+        for (panel in save_panels) {
+          if (line ~ ("(^|[^[:alnum:]_])" panel "\\.(begin|beginSheetModal)[[:blank:]]*[({]")) presentation=1
+        }
+        if (presentation) print FILE "\t" (fn=="" ? "<file-scope>" : fn)
       }
     ' "$f"
   done <<< "$matching_files" | sort -u
