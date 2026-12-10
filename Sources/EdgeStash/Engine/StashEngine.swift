@@ -5,18 +5,17 @@ import EdgeStashLogic
 final class StashEngine {
     private let services: PlatformServices
     private let environmentGate: EnvironmentGate
-    private let settings: SettingsRepository
+    let settings: SettingsRepository
     private let displays: DisplayEnvironment
     private let screenSets: ScreenSetCoordinator
     private let hotkeys = StashHotkeys()
-    private let merged: StashMergeCoordinator
     let inventory: WindowInventoryService
     private let input = InputMonitorService()
     private let capture: CaptureGestureController
     private let activation: AppActivationRouter
-    private let seam: SeamApproachController
+    let seam: SeamApproachController
     private var sessions: [StashSession] { inventory.sessions }
-    private weak var temporarySession: StashSession?
+    weak var temporarySession: StashSession?
     private var deferredRescues: [StashRescue.Deferred] = []
     private var spaceRebuildGeneration = 0
     private var deferredSpaceRebuildGeneration: Int?
@@ -26,20 +25,34 @@ final class StashEngine {
     private var minimizeTimer: Timer?
     private var minimizeTimerInterval: TimeInterval = 0
     private(set) var isRunning = false
+    var pinRevisions: [String: UInt] = [:]
+    @MainActor lazy var featureHost = FeatureHost(
+        specs: FeatureCatalog.specs, factories: FeatureCatalog.factories(inventory: inventory, seam: seam, clock: services.clock),
+        input: input, presentation: PresentationHost(),
+        snapshots: { [weak self] in self?.inventory.snapshots(includeMetadata: $0) ?? [] },
+        perform: { [weak self] in self?.send($0) }, settings: settings, displays: displays,
+        finishingMenuItems: FeatureCatalog.finishingMenuItems, finishingSettingsView: FeatureCatalog.finishingSettingsView)
+    private func featureEvent(_ event: EngineEvent) {
+        guard isRunning else { return }
+        MainActor.assumeIsolated { featureHost.handle(event) }
+    }
+    func send(_ command: EngineCommand) {
+        guard isRunning, !environmentGate.state.blocksUserGeometry else { return }
+        command.execute(in: self)
+    }
 
     init(services: PlatformServices = .live, environmentGate: EnvironmentGate = EnvironmentGate(),
-         mergeCoordinator: StashMergeCoordinator? = nil, settings: SettingsRepository = .shared,
+         settings: SettingsRepository = .shared,
          displays: DisplayEnvironment = .shared) {
         self.services = services
         self.environmentGate = environmentGate
         self.settings = settings
         self.displays = displays
         screenSets = ScreenSetCoordinator(environmentGate: environmentGate)
-        merged = mergeCoordinator ?? StashMergeCoordinator(clock: services.clock)
         inventory = WindowInventoryService(services: services, environmentGate: environmentGate)
         capture = CaptureGestureController(inventory: inventory, input: input, settings: settings, services: services)
         activation = AppActivationRouter(inventory: inventory, input: input, control: services.control)
-        seam = SeamApproachController(inventory: inventory, input: input, merged: merged,
+        seam = SeamApproachController(inventory: inventory, input: input,
                                      displays: displays, environmentGate: environmentGate)
     }
 
@@ -66,6 +79,7 @@ final class StashEngine {
         if !deferredRescues.isEmpty, !displays.geometries.isEmpty {
             screenSets.noteTopologyChanged { [weak self] in self?.sessions ?? [] }
         }
+        MainActor.assumeIsolated { featureHost.reconcile(desired: settings.document.enabledLabs) }
         inventory.start()
         activation.start()
         capture.start()
@@ -77,17 +91,16 @@ final class StashEngine {
     }
 
     private func wireServices() {
+        seam.featureSegments = { [weak self] in MainActor.assumeIsolated { self?.featureHost.seamApproachSegments() ?? [] } }
         activation.onOpenGroup = { [weak self] in self?.applyPresentationCommand($0, expanded: true, source: .dock) }
         activation.onLaunch = { [weak self] in self?.recoverAfterLaunch($0) }
         capture.onMouseUp = { [weak self] in
             guard let self else { return }
             self.seam.reevaluate(rearm: true)
             self.sessions.forEach { $0.rearmMarkerHoverAfterMouseUp() }
-            self.merged.rearmHoverAfterMouseUp()
         }
         hotkeys.onAppShortcut = { [weak self] bundleID in self?.handleAppShortcut(bundleID) }
         hotkeys.onTemporaryShortcut = { [weak self] in self?.handleTemporaryShortcut() }
-        merged.onPointerActivity = { [weak self] in self?.seam.reevaluate() }
         inventory.onTrustLost = { [weak self] in self?.suspendTrustLost() }
         inventory.onRunningPIDs = { [weak self] in self?.activation.prune($0) }
         inventory.onSync = { [weak self] in self?.reconcile() }
@@ -97,30 +110,42 @@ final class StashEngine {
         inventory.onPendingWriteChanged = { [weak self] in self?.updatePollingCadence() }
         inventory.onSessionEnded = { [weak self] session, _ in
             guard let self else { return }
+            self.pinRevisions[session.mergeID] = nil
             self.seam.remove(session.mergeID)
             if self.temporarySession === session { self.temporarySession = nil }
-            self.reconcile()
+            self.reconcile(.sessionEnded(session.mergeID))
         }
         inventory.onSessionChanged = { [weak self] session in
             guard let self else { return }
-            self.reconcile()
+            self.reconcile(.sessionChanged(session.mergeID))
             if session.isManaged { self.screenSets.recordPlacement(of: session, sessions: self.sessions) }
         }
         inventory.onSessionCollapsed = { [weak self] session in
             guard let self else { return }
+            self.featureEvent(.sessionCollapsed(session.mergeID))
             self.seam.suppress(session.mergeID)
             self.screenSets.recordPlacement(of: session, sessions: self.sessions)
             self.seam.reevaluate()
             self.updatePollingCadence()
         }
-        inventory.onSessionExpanded = { [weak self] _ in self?.seam.updateDemand(); self?.updatePollingCadence() }
-        inventory.onPresentationRequested = { [weak self] in self?.merged.notePresentationRequest($0, request: $1) }
+        inventory.onSessionExpanded = { [weak self] session in
+            guard let self else { return }
+            if self.pinRevisions.removeValue(forKey: session.mergeID) != nil, !session.isPinned { session.togglePin() }
+            self.featureEvent(.sessionExpanded(session.mergeID))
+            self.seam.updateDemand(); self.updatePollingCadence()
+        }
+        inventory.onPresentationRequested = { [weak self] session, request in
+            if self?.pinRevisions[session.mergeID] != session.presentationRequests.revision { self?.pinRevisions[session.mergeID] = nil }
+            self?.featureEvent(.presentationRequested(session.mergeID, request))
+        }
         inventory.onSeamMarkerActivity = { [weak self] _ in self?.seam.reevaluate() }
     }
 
-    private func reconcile() {
+    private func reconcile(_ event: EngineEvent = .reconcile) {
         guard isRunning else { return }
-        merged.reconcile(sessions: sessions)
+        featureEvent(event)
+        let suppressed = MainActor.assumeIsolated { featureHost.suppressedMarkerSessionIDs() }
+        for session in sessions { session.setMarkerSuppressed(suppressed.contains(session.mergeID)) }
         seam.reevaluate()
         updatePollingCadence()
     }
@@ -128,6 +153,7 @@ final class StashEngine {
     private func screenSetSettled(validateBindings: Bool) {
         guard isRunning else { return }
         displays.refreshCache()
+        MainActor.assumeIsolated { featureHost.reconcile(desired: settings.document.enabledLabs) }
         let current = sessions
         current.forEach { $0.resumeAfterScreenSetChange() }
         if validateBindings {
@@ -144,7 +170,7 @@ final class StashEngine {
         }
         seam.resetTarget()
         current.filter(\.isCollapsed).forEach { seam.suppress($0.mergeID) }
-        reconcile()
+        reconcile(.screenSetSettled)
     }
 
     func suspendTrustLost() {
@@ -160,6 +186,11 @@ final class StashEngine {
 
     private func stop(_ event: SessionLifecyclePolicy.Event) {
         isRunning = false
+        MainActor.assumeIsolated {
+            featureHost.shutdown()
+            featureHost.presentation.dismissAll(reason: event == .accessibilityLost ? .trustLoss : .termination)
+        }
+        pinRevisions.removeAll()
         spaceRebuildGeneration &+= 1
         deferredSpaceRebuildGeneration = nil
         capture.stop()
@@ -169,7 +200,6 @@ final class StashEngine {
         inventory.stopObservingAppFocus()
         inventory.endAllSessions(event)
         temporarySession = nil
-        merged.tearDown()
         syncTimer?.invalidate()
         minimizeTimer?.invalidate()
         syncTimer = nil
@@ -183,13 +213,17 @@ final class StashEngine {
         screenSets.invalidate()
     }
 
-    func noteMacWillSleep() { inventory.invalidatePendingDiscovery(); screenSets.noteWillSleep() }
+    private func suspendFeatures() {
+        guard isRunning else { return }
+        MainActor.assumeIsolated { featureHost.shutdown(); featureHost.presentation.dismissAll(reason: .engineSuspended) }
+    }
+    func noteMacWillSleep() { suspendFeatures(); inventory.invalidatePendingDiscovery(); screenSets.noteWillSleep() }
 
     func noteMacDidWake() { screenSets.noteDidWake { [weak self] in self?.sessions ?? [] } }
 
     func noteMacScreensDidWake() { screenSets.noteScreensDidWake { [weak self] in self?.sessions ?? [] } }
 
-    func noteMacScreensDidSleep() { inventory.invalidatePendingDiscovery(); screenSets.noteScreensDidSleep() }
+    func noteMacScreensDidSleep() { suspendFeatures(); inventory.invalidatePendingDiscovery(); screenSets.noteScreensDidSleep() }
 
     @objc private func screenParametersWillChange() { inventory.invalidatePendingDiscovery(); screenSets.beginQuiet() }
 
@@ -200,25 +234,30 @@ final class StashEngine {
 
     @objc private func preferencesChanged(_ notification: Notification) {
         guard isRunning, let domains = notification.userInfo?["domains"] as? Set<PreferenceChangeDomain> else { return }
+        let labsChanged = domains.contains { if case .labs = $0 { return true }; return false }
+        if labsChanged { MainActor.assumeIsolated {
+            featureHost.reconcile(desired: settings.document.enabledLabs, allowActivation: !environmentGate.state.blocksUserGeometry)
+        } }
+        let event = EngineEvent.preferencesChanged(domains)
+        if labsChanged || domains.contains(.general) || domains.contains(.displays) { reconcile(event) }
+        else { featureEvent(event) }
         if domains.contains(.shortcuts) || domains.contains(.apps) { hotkeys.reload() }
         if domains.contains(.apps) {
             inventory.syncSessions()
-        } else if domains.contains(.general) || domains.contains(.displays) {
-            merged.reconcile(sessions: sessions)
-            seam.reevaluate()
         }
     }
 
     @objc private func spaceDidChange() {
         guard isRunning else { return }
         inventory.invalidatePendingDiscovery()
+        MainActor.assumeIsolated { featureHost.presentation.dismissAll(reason: .spaceChanged) }
         // Releasing merge suppression can show an individual marker immediately.
         for session in sessions where SpaceChangePolicy.shouldHideMarkerDuringSpaceTransition(
             presentation: session.presentation, isCollapsed: session.isCollapsed
         ) {
             session.hideMarkerForSpaceChange()
         }
-        merged.resetForSpaceChange(sessions: sessions)
+        featureEvent(.spaceWillChange)
         sessions.forEach { $0.cancelHoverReveal() }
         sessions.forEach { $0.cancelPendingSpaceReveal() }
         seam.resetTarget()
@@ -239,7 +278,6 @@ final class StashEngine {
             }
             self.sessions.forEach { $0.leaveStashIfFullScreened() }
             self.rebuildSpaceMarkers()
-            self.merged.reconcile(sessions: self.sessions)
             self.seam.reevaluate()
         }
     }
@@ -253,6 +291,7 @@ final class StashEngine {
                 return WindowSurfacePolicy.onScreenBounds(windowID: windowID, pid: pid, in: windows) != nil
             }
         }
+        featureEvent(.spaceDidSettle)
     }
 
     func expandAllStashes() {
@@ -352,7 +391,7 @@ final class StashEngine {
             let succeeded = idle.captureNearestAllowed()
             idle.diagnose("shortcut.capture-idle", ["succeeded": succeeded])
             if succeeded { inventory.remember(idle) }
-            merged.reconcile(sessions: sessions)
+            reconcile()
             return
         }
         switch Preferences.shared.chordScope(for: bundleID) {
@@ -368,51 +407,14 @@ final class StashEngine {
         }
     }
 
-    private func applyPresentationCommand(_ group: [StashSession], expanded: Bool? = nil, source: StashRequestSource) {
-        let members = group.filter(\.isManaged)
-        let plan = StashCommandPlan(members: members.map {
-            StashCommandMember(id: $0.mergeID, available: $0.acceptsPresentationRequests,
-                               desiredExpanded: $0.desiredPresentationIsExpanded)
-        }, expanded: expanded)
+    func applyPresentationCommand(_ group: [StashSession], expanded: Bool? = nil, source: StashRequestSource) {
         presentationCommandSequence &+= 1
-        let commandID = presentationCommandSequence
-        StashDiagnostics.record("presentation.command", ["command": commandID, "source": source.rawValue,
-            "targetExpanded": plan.expanded.map { $0 as Any } ?? "none", "targets": plan.targets, "skipped": plan.skipped])
-        for session in members where plan.skipped.contains(session.mergeID) {
-            session.diagnose("session.command-skipped", ["command": commandID, "source": source.rawValue,
-                                                       "reason": "control-or-environment-unavailable"])
-        }
-        guard let target = plan.expanded else { return }
-        for session in members where plan.targets.contains(session.mergeID) {
-            session.setPresentation(expanded: target, source: source, commandID: commandID)
-        }
+        EngineCommand.present(group, expanded: expanded, source: source, commandID: presentationCommandSequence)
     }
 
     private func handleTemporaryShortcut() {
         if let temporarySession, temporarySession.isManaged { temporarySession.toggleFromShortcut(); return }
-        guard let front = NSWorkspace.shared.frontmostApplication,
-              TemporaryShortcutPolicy.canBegin(
-                frontBundleID: front.bundleIdentifier,
-                selfBundleID: Bundle.main.bundleIdentifier,
-                isRegular: front.activationPolicy == .regular
-              ),
-              let bundleID = front.bundleIdentifier else {
-            return
-        }
-        guard let session = inventory.discover(app: front, bundleID: bundleID,
-                                     forTemporaryShortcut: true).focusedSession else { return }
-        if session.isIdle {
-            guard session.captureNearestAllowed() else { return }
-            inventory.remember(session)
-        } else {
-            session.toggleFromShortcut()
-        }
-        if !Preferences.shared.stashActive(bundleID: bundleID) {
-            session.markTemporary()
-            inventory.watchFocusedWindow(app: session.application, appElement: session.appElement)
-        }
-        temporarySession = session
-        merged.reconcile(sessions: sessions)
+        send(.stashFocusedWindow(edge: nil, oneOff: true))
     }
 
 }

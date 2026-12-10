@@ -432,33 +432,38 @@ private final class ReplayMergeStrip: StashMergeStripPort {
     func rearmHoverAfterMouseUp() {}
 }
 
+@MainActor
 private final class MergeReplay {
     let sessions: [StashSession]
     let engine: StashEngine
-    let merged: StashMergeCoordinator
-    private let strip: ReplayMergeStrip
+    let host: FeatureHost
+    private let coordinator: StashMergeCoordinator
+    fileprivate let strip = ReplayMergeStrip()
 
-    init(_ sessions: [StashSession]) {
+    init(_ sessions: [StashSession], clock: FakeClock = ReplayWorld.shared.clock) {
         self.sessions = sessions
-        // Every scenario here has at most one group. Capture the strip model,
-        // and send pointer input through the same callbacks as the real rail.
-        let strip = ReplayMergeStrip()
-        self.strip = strip
         let world = ReplayWorld.shared
-        let merged = StashMergeCoordinator(clock: world.clock, makeStrip: { strip },
+        let strip = self.strip
+        let coordinator = StashMergeCoordinator(clock: clock, makeStrip: { strip },
             buttonPressed: { world.pressedMouseButtons != 0 }, primaryHeight: { 1080 })
-        self.merged = merged
-        engine = StashEngine(services: world.services, environmentGate: world.gate, mergeCoordinator: merged)
-        for session in sessions {
-            session.onPresentationRequested = { [weak merged] session, request in
-                merged?.notePresentationRequest(session, request: request)
-            }
-            session.onChanged = { [weak self] _ in
-                guard let self else { return }
-                self.merged.reconcile(sessions: self.sessions)
-            }
-        }
-        merged.reconcile(sessions: sessions)
+        self.coordinator = coordinator
+        let engine = StashEngine(services: world.services, environmentGate: world.gate)
+        self.engine = engine
+        let inventory = engine.inventory, seam = engine.seam
+        inventory.sessions = sessions
+        let spec = FeatureCatalog.coreMerge
+        let host = FeatureHost(specs: [spec], factories: [spec.id: {
+            CoreMergeFeature(spec: spec, coordinator: coordinator, sessions: { inventory.sessions }, seam: seam)
+        }], input: engine.input, presentation: PresentationHost(),
+            snapshots: { inventory.snapshots(includeMetadata: $0) }, perform: { _ in })
+        self.host = host
+        inventory.onPresentationRequested = { [weak host] in host?.handle(.presentationRequested($0.mergeID, $1)) }
+        inventory.onSessionChanged = { [weak host] in host?.handle(.sessionChanged($0.mergeID)) }
+        inventory.onSessionExpanded = { [weak host] in host?.handle(.sessionExpanded($0.mergeID)) }
+        inventory.onSessionCollapsed = { [weak host] in host?.handle(.sessionCollapsed($0.mergeID)) }
+        inventory.onSessionEnded = { [weak host] session, _ in host?.handle(.sessionEnded(session.mergeID)) }
+        for session in sessions { inventory.attach(session) }
+        host.reconcile(desired: [:])
     }
 
     func shortcut(_ bundleID: String) { engine.applyAppShortcut(bundleID, sessions: sessions) }
@@ -466,14 +471,15 @@ private final class MergeReplay {
         let id = ObjectIdentifier(session)
         guard strip.model?.segments.contains(where: { $0.id == id }) == true else { return nil }
         strip.onHoverSegment?(id)
-        guard let key = merged.groupSessions.first(where: { $0.value[session.mergeID] != nil })?.key,
-              let ticket = merged.interactions[key]?.pending, ticket.targetID == session.mergeID else { return nil }
+        if session.presentation == .systemMinimize { engine.seam.onFeatureTarget?(session.mergeID) }
+        guard let key = coordinator.groupSessions.first(where: { $0.value[session.mergeID] != nil })?.key,
+              let ticket = coordinator.interactions[key]?.pending, ticket.targetID == session.mergeID else { return nil }
         let revision = session.presentationRequests.revision
         // Deliver even after cancellation to exercise the receiver's stale-ticket guard.
-        return { self.merged.fireHover(ticket, key: key, session: session, revision: revision) }
+        return { self.coordinator.fireHover(ticket, key: key, session: session, revision: revision) }
     }
 
-    func leave() { strip.onHoverSegment?(nil) }
+    func leave() { strip.onHoverSegment?(nil); engine.seam.onFeatureTarget?(nil) }
     var highlightedID: ObjectIdentifier? { strip.model?.activeID }
 }
 
@@ -612,9 +618,7 @@ private func runEngineServiceReplay(_ expect: (Bool, String) -> Void) {
     input.start()
     let w = ReplayWorld.shared
     let inventory = WindowInventoryService(services: w.services, environmentGate: w.gate)
-    let merged = StashMergeCoordinator(clock: w.clock, makeStrip: { ReplayMergeStrip() },
-                                       buttonPressed: { false }, primaryHeight: { 1080 })
-    let seam = SeamApproachController(inventory: inventory, input: input, merged: merged,
+    let seam = SeamApproachController(inventory: inventory, input: input,
                                       displays: .shared, environmentGate: w.gate)
     seam.start()
     expect(pointerStarts == 0, "no pointer monitor is allocated without a seam or feature subscriber")
@@ -1050,6 +1054,22 @@ private func runEngineServiceReplay(_ expect: (Bool, String) -> Void) {
         expect(explicit.phase == .collapsed && !explicit.presentationRequests.hasOutstandingRequest,
                "newer no-op close invalidates the older deferred reveal")
 
+        for followUp in [nil, PresentationSource.shortcut, .hover] {
+            let session = outer()
+            session.animator.delays = true
+            let engine = StashEngine(services: world.services, environmentGate: world.gate)
+            engine.inventory.sessions = [session]
+            engine.wireServices()
+            engine.inventory.attach(session)
+            EngineCommand.pin(id: session.mergeID, source: .explicit).execute(in: engine)
+            if let followUp { EngineCommand.peek(id: session.mergeID, source: followUp).execute(in: engine) }
+            let complete = session.animator.pending
+            session.animator.pending = nil
+            complete?()
+            expect(session.isExpanded && session.isPinned == (followUp != .shortcut),
+                   followUp == .shortcut ? "a newer named peek supersedes a pending pin" :
+                       "a pin survives its asynchronous reveal, including after a rejected passive peek")
+        }
         // MARK: command_scope live engine and entire merge projection preserve named targets.
         for reversed in [false, true] {
             let first = outer(), second = outer()
@@ -1062,14 +1082,60 @@ private func runEngineServiceReplay(_ expect: (Bool, String) -> Void) {
                 let completion = session.animator.pending
                 session.animator.pending = nil
                 completion?()
-                engine.merged.reconcile(sessions: engine.sessions)
+                engine.host.handle(.sessionChanged(session.mergeID))
             }
             expect(first.isExpanded && second.isExpanded && !first.busy && !second.busy,
                    "both merged members stay expanded under either completion order")
             first.animator.delays = false; second.animator.delays = false
             engine.shortcut("test.app")
             expect(first.isCollapsed && second.isCollapsed, "the next application command collapses both members")
-            engine.merged.tearDown()
+            engine.host.shutdown()
+        }
+        do {
+            let first = outer("test.merge.one"), second = outer("test.merge.two")
+            let mergeClock = FakeClock()
+            let replay = MergeReplay([first, second], clock: mergeClock)
+            let firstID = ObjectIdentifier(first)
+            let baseline = first.presentationRequests.revision
+            guard let oldClick = replay.strip.onClickSegment, let oldHover = replay.strip.onHoverSegment else {
+                expect(false, "a merged strip installs its two input handlers"); report(); exit(1)
+            }
+            func replayRetired(_ click: (ObjectIdentifier) -> Void, _ hover: (ObjectIdentifier?) -> Void) -> Bool {
+                hover(firstID)
+                mergeClock.advance(by: 10)
+                click(firstID)
+                return first.isCollapsed && first.presentationRequests.revision == baseline
+                    && replay.strip.model?.hoveredID == nil
+            }
+            let suppressed: Set<String> = [first.mergeID, second.mergeID]
+            expect(replay.host.suppressedMarkerSessionIDs() == suppressed && first.markerSuppressed && second.markerSuppressed,
+                   "the hosted merge feature suppresses both individual markers")
+            replay.host.handle(.spaceWillChange)
+            expect(replayRetired(oldClick, oldHover), "retired rail callbacks cannot mutate a window during a Space reset")
+            replay.host.handle(.sessionChanged(first.mergeID))
+            expect(replay.host.suppressedMarkerSessionIDs().isEmpty && !first.markerSuppressed && !second.markerSuppressed,
+                   "a Space reset releases both markers until settling, even after a stale change")
+            replay.host.handle(.spaceDidSettle)
+            expect(replay.host.suppressedMarkerSessionIDs() == suppressed, "settling rebuilds the hosted merge strip")
+            expect(replayRetired(oldClick, oldHover),
+                   "stale callbacks cannot act on the same group key and strip instance after a Space rebuild")
+            guard let beforeDisableClick = replay.strip.onClickSegment, let beforeDisableHover = replay.strip.onHoverSegment else {
+                expect(false, "the rebuilt strip publishes fresh input callbacks"); report(); exit(1)
+            }
+            Preferences.shared.mergesStrips = false
+            replay.host.handle(.preferencesChanged([.general]))
+            expect(replay.host.suppressedMarkerSessionIDs().isEmpty && !first.markerSuppressed && !second.markerSuppressed,
+                   "disabling merged strips immediately restores individual markers")
+            expect(replayRetired(beforeDisableClick, beforeDisableHover),
+                   "a disabled merge setting rejects previously retained click and hover callbacks")
+            Preferences.shared.mergesStrips = true
+            replay.host.handle(.preferencesChanged([.general]))
+            expect(replayRetired(beforeDisableClick, beforeDisableHover),
+                   "re-enabling merge does not revive callbacks captured before it was disabled")
+            replay.strip.onClickSegment?(firstID)
+            expect(first.desiredPresentationIsExpanded, "the recreated group still accepts its current click")
+            replay.host.shutdown()
+            expect(!first.markerSuppressed && !second.markerSuppressed, "deactivating merge releases both individual markers")
         }
         let crossA = outer("app.A"), crossB = outer("app.B")
         let cross = MergeReplay([crossA, crossB])
@@ -1081,9 +1147,9 @@ private func runEngineServiceReplay(_ expect: (Bool, String) -> Void) {
         cross.engine.applyShowAll(to: cross.sessions)
         expect(crossA.isExpanded && crossB.isExpanded, "global show-all preserves every application's merged member")
         crossA.togglePin()
-        cross.merged.reconcile(sessions: cross.sessions)
+        cross.host.handle(.sessionChanged(crossA.mergeID))
         expect(crossA.isPinned && crossB.isExpanded && cross.highlightedID == ObjectIdentifier(crossA), "a pinned highlight does not turn projection into a sibling close command")
-        cross.merged.tearDown()
+        cross.host.shutdown()
 
         let unavailable = makeSession("test.app", edge: .right, expanded: true), healthy = outer()
         unavailable.markWindowControlUnavailable()
@@ -1106,7 +1172,7 @@ private func runEngineServiceReplay(_ expect: (Bool, String) -> Void) {
         expect(healthy.isExpanded && unavailable.isExpanded
                && world.events.filter { $0 == "session.command-skipped" }.count == beforeSkips + 4,
                "show-all expands healthy members and skips unavailable siblings")
-        partial.merged.tearDown()
+        partial.host.shutdown()
 
         // MARK: merged_hover live timers cannot replace newer explicit intent.
         ReplayWorld.shared.control.minimized = true
@@ -1114,7 +1180,7 @@ private func runEngineServiceReplay(_ expect: (Bool, String) -> Void) {
         let hovered = makeSession(), sibling = makeSession()
         ReplayWorld.shared.pressedMouseButtons = 1
         let hoverEngine = MergeReplay([hovered, sibling])
-        expect(hoverEngine.merged.seamApproachSegments.count == 2
+        expect(hoverEngine.host.seamApproachSegments().count == 2
                && hoverEngine.hover(hovered) == nil,
                "button-down reconciliation keeps approach geometry but cannot arm hover")
         ReplayWorld.shared.pressedMouseButtons = 0
@@ -1141,7 +1207,7 @@ private func runEngineServiceReplay(_ expect: (Bool, String) -> Void) {
         expect(hovered.isCollapsed && !hovered.busy, "the preserved close actually completes after Space preparation")
         hoverEngine.leave()
         expect(hoverEngine.hover(hovered) != nil, "a fresh settled pointer visit can reveal again")
-        hoverEngine.merged.tearDown()
+        hoverEngine.host.shutdown()
 
         let hoverA = outer("app.A"), explicitB = outer("app.B")
         let competing = MergeReplay([hoverA, explicitB])
@@ -1151,7 +1217,7 @@ private func runEngineServiceReplay(_ expect: (Bool, String) -> Void) {
         otherDwell()
         expect(hoverA.isCollapsed && explicitB.isExpanded,
                "explicit input for another merged member cancels the group's earlier pending dwell")
-        competing.merged.tearDown()
+        competing.host.shutdown()
 
         // MARK: presentation_ownership callbacks, failures and pins share operation identity.
         let reentrant = outer()
@@ -1351,13 +1417,10 @@ private func runEngineServiceReplay(_ expect: (Bool, String) -> Void) {
             for epoch: TimeInterval in [100, 14_400.25] {
                 let clock = FakeClock()
                 clock.time = epoch
-                let strip = ReplayMergeStrip()
-                let coordinator = StashMergeCoordinator(clock: clock, makeStrip: { strip },
-                    buttonPressed: { false }, primaryHeight: { 1080 })
                 let first = outer(), second = outer()
-                coordinator.reconcile(sessions: [first, second])
-                defer { coordinator.tearDown() }
-                strip.onHoverSegment?(ObjectIdentifier(first))
+                let replay = MergeReplay([first, second], clock: clock)
+                defer { replay.host.shutdown() }
+                _ = replay.hover(first)
                 guard let due = clock.deadlines.last else {
                     expect(false, "a settled visit schedules its virtual dwell")
                     continue
@@ -1393,6 +1456,72 @@ private func runEngineServiceReplay(_ expect: (Bool, String) -> Void) {
             control.blockFrameWrites = false
             control.currentFrame = saved
             surface.observedAlpha = 1
+        }
+        do {
+            let recorder = PerformanceRecordingController.shared
+            let settings = SettingsRepository.shared
+            let engine = StashEngine(services: world.services, environmentGate: world.gate, settings: settings)
+            let host = engine.featureHost, child = FeatureCatalog.perfRecorder.id
+            let parent = "labs.diagnostics"
+            let original = settings.document.enabledLabs
+            defer {
+                host.shutdown()
+                settings.update { $0.enabledLabs = original }
+            }
+            func set(_ changes: [String: Bool]) {
+                settings.update { $0.enabledLabs.merge(changes, uniquingKeysWith: { _, new in new }) }
+                host.reconcile(desired: settings.document.enabledLabs)
+            }
+            set([parent: false, child: true])
+            expect(host.menuBarItems().isEmpty && !recorder.inspecting
+                   && host.settingsView(for: child, context: .init(settings: settings)) == nil,
+                   "an off parent contributes no recorder menu, refresh or settings view")
+            set([parent: true])
+            let startTitle = L10n.text("performance.start")
+            expect(host.menuBarItems().contains { $0.title == startTitle }
+                   && host.settingsView(for: child, context: .init(settings: settings)) != nil,
+                   "an enabled recorder contributes its own Start and Labs settings")
+            set([parent: false])
+            expect(settings.document.enabledLabs[child] == true && host.menuBarItems().isEmpty
+                   && host.settingsView(for: child, context: .init(settings: settings)) == nil,
+                   "turning diagnostics off synchronously removes idle recorder controls without erasing child intent")
+            set([parent: true])
+            expect(host.menuBarItems().contains { $0.title == startTitle },
+                   "restoring the diagnostics parent restores the retained child's menu immediately")
+            // A topology pause may defer activation but may never keep an opted-out action live.
+            engine.isRunning = true
+            world.gate.state.isQuiet = true
+            let labsChange = Notification(name: PreferenceSignal.didChange, object: settings,
+                userInfo: ["domains": Set([PreferenceChangeDomain.labs(parent)])])
+            settings.update { $0.enabledLabs[parent] = false }
+            engine.preferencesChanged(labsChange)
+            expect(host.menuBarItems().isEmpty && settings.document.enabledLabs[child] == true,
+                   "a parent opt-out takes effect before the current topology change settles")
+            settings.update { $0.enabledLabs[parent] = true }
+            engine.preferencesChanged(labsChange)
+            expect(host.menuBarItems().isEmpty, "new activations wait while geometry is unavailable")
+            world.gate.state.isQuiet = false
+            engine.preferencesChanged(labsChange)
+            engine.isRunning = false
+            // Only change the controller state; never start a helper or present the Save panel.
+            recorder.phase = .recording
+            set([parent: false])
+            let stopTitle = L10n.text("performance.stop")
+            let finishing = host.menuBarItems()
+            expect(host.settingsView(for: child, context: .init(settings: settings)) != nil
+                   && host.settingsView(for: parent, context: .init(settings: settings)) == nil,
+                   "only the recorder child keeps its finishing settings slot when diagnostics is disabled")
+            expect(finishing.contains { $0.title == stopTitle } && !finishing.contains { $0.title == startTitle },
+                   "disabling diagnostics retains the in-flight Stop action without offering Start")
+            set([parent: true])
+            expect(host.menuBarItems().filter { $0.title == stopTitle }.count == 1,
+                   "reactivating diagnostics does not duplicate the finishing recorder's menu item")
+            set([parent: false])
+            recorder.phase = .idle
+            expect(host.menuBarItems().isEmpty,
+                   "after the recording finishes, the disabled diagnostics branch contributes nothing")
+            expect(host.settingsView(for: child, context: .init(settings: settings)) == nil,
+                   "the finishing settings slot disappears as soon as the disabled recorder returns to idle")
         }
         runInventoryReplay(expect)
         runObserverReplay(expect)

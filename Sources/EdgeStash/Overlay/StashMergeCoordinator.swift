@@ -38,7 +38,7 @@ final class StashMergeCoordinator {
         return min(max(ceil(size.width) + 16, 64), 144)
     }
 
-    private var overlays: [String: StashMergeStripPort] = [:]
+    private var overlays: [String: (strip: StashMergeStripPort, registration: UUID)] = [:]
     private var hoverTimers: [String: DispatchWorkItem] = [:]
     private var interactions: [String: HoverRevealCoordinator] = [:]
     private var selections: [String: MergeRevealSelection] = [:]
@@ -65,8 +65,7 @@ final class StashMergeCoordinator {
 
         let desiredKeys = Set(groups.map(groupKey))
         for stale in Set(overlays.keys).subtracting(desiredKeys) {
-            overlays[stale]?.orderOut(nil)
-            overlays.removeValue(forKey: stale)
+            let strip = overlays.removeValue(forKey: stale)?.strip
             hoverTimers.removeValue(forKey: stale)?.cancel()
             interactions.removeValue(forKey: stale)
             selections.removeValue(forKey: stale)
@@ -74,13 +73,16 @@ final class StashMergeCoordinator {
             approachGroups.remove(stale)
             groupSessions.removeValue(forKey: stale)
             diagnosticSelections.removeValue(forKey: stale)
+            strip?.onHoverSegment = nil
+            strip?.onClickSegment = nil
+            strip?.orderOut(nil)
         }
 
         let lookup = Dictionary(uniqueKeysWithValues: sessions.map { ($0.mergeID, $0) })
         for group in groups {
             let key = groupKey(group)
-            let overlay = overlays[key] ?? makeStrip()
-            overlays[key] = overlay
+            let (overlay, registration) = overlays[key] ?? (makeStrip(), UUID())
+            overlays[key] = (overlay, registration)
             let widths = group.members.map { member -> CGFloat in
                 StashMergeCoordinator.measuredLabelWidth(for: member.title)
             }
@@ -155,7 +157,8 @@ final class StashMergeCoordinator {
                 showsLabels: hovered != nil
             )
             overlay.onHoverSegment = { [weak self] id in
-                guard let self else { return }
+                guard let self, self.overlays[key]?.registration == registration,
+                      let lookup = self.groupSessions[key] else { return }
                 if self.approachGroups.contains(key), let onPointerActivity = self.onPointerActivity {
                     onPointerActivity()
                 } else {
@@ -163,7 +166,9 @@ final class StashMergeCoordinator {
                 }
             }
             overlay.onClickSegment = { [weak self] id in
-                self?.handleClick(id, key: key, lookup: lookup)
+                guard let self, self.overlays[key]?.registration == registration,
+                      let lookup = self.groupSessions[key] else { return }
+                self.handleClick(id, key: key, lookup: lookup)
             }
             overlay.present(model)
         }
@@ -172,7 +177,7 @@ final class StashMergeCoordinator {
     func tearDown() {
         hoverTimers.values.forEach { $0.cancel() }
         hoverTimers.removeAll()
-        overlays.values.forEach { $0.orderOut(nil) }
+        let retired = overlays.values
         overlays.removeAll()
         interactions.removeAll()
         selections.removeAll()
@@ -180,6 +185,11 @@ final class StashMergeCoordinator {
         approachGroups.removeAll()
         groupSessions.removeAll()
         diagnosticSelections.removeAll()
+        for (strip, _) in retired {
+            strip.onHoverSegment = nil
+            strip.onClickSegment = nil
+            strip.orderOut(nil)
+        }
     }
 
     /// Uses the engine's one combined seam target selection, so a fused rail
@@ -188,7 +198,7 @@ final class StashMergeCoordinator {
         for key in Array(approachGroups) {
             guard let lookup = groupSessions[key] else { continue }
             let target = targetID.flatMap { lookup[$0] }.map { ObjectIdentifier($0) }
-            let panelTarget = overlays[key]?.segmentAtPointer()
+            let panelTarget = overlays[key]?.strip.segmentAtPointer()
             let selected: ObjectIdentifier?
             if let panelTarget, let session = session(panelTarget, in: lookup),
                !(session.isCollapsed && session.presentation == .systemMinimize) {
@@ -201,7 +211,7 @@ final class StashMergeCoordinator {
     }
 
     func rearmHoverAfterMouseUp() {
-        Array(overlays.values).forEach { $0.rearmHoverAfterMouseUp() }
+        Array(overlays.values).forEach { $0.strip.rearmHoverAfterMouseUp() }
     }
 
     /// Called for accepted requests from all native reveal paths, including
@@ -240,7 +250,7 @@ final class StashMergeCoordinator {
             _ = interaction.updateTarget(id.map(sessionID), now: clock.now, delay: delay, buttonPressed: true)
             interactions[key] = interaction
             hoverTimers.removeValue(forKey: key)?.cancel()
-            if interaction.hoveredID != previous { overlays[key]?.updateHover(id) }
+            if interaction.hoveredID != previous { overlays[key]?.strip.updateHover(id) }
             return
         }
         let ticket = interaction.updateTarget(
@@ -250,7 +260,7 @@ final class StashMergeCoordinator {
         if interaction.pending == nil {
             hoverTimers.removeValue(forKey: key)?.cancel()
         }
-        if interaction.hoveredID != previous { overlays[key]?.updateHover(id) }
+        if interaction.hoveredID != previous { overlays[key]?.strip.updateHover(id) }
         if let ticket, let id, let session = session(id, in: lookup) {
             armHover(ticket, key: key, session: session, revision: session.presentationRequests.revision)
         }
@@ -302,7 +312,7 @@ final class StashMergeCoordinator {
         let collapsing = session.desiredPresentationIsExpanded
         interaction.click(targetID: session.mergeID, collapsing: collapsing)
         interactions[key] = interaction
-        overlays[key]?.updateHover(id)
+        overlays[key]?.strip.updateHover(id)
         if collapsing {
             session.mergeHide()
         } else {

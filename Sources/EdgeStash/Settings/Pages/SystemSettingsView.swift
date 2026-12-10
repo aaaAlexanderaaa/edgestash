@@ -2,7 +2,6 @@ import ServiceManagement
 import SwiftUI
 
 struct SystemSettingsView: View {
-    @ObservedObject var recorder = PerformanceRecordingController.shared
     @ObservedObject var preferences: Preferences
     @ObservedObject var access: AccessibilityGrant
     let chooseApps: () -> Void
@@ -57,37 +56,9 @@ struct SystemSettingsView: View {
                                 .foregroundStyle(SettingsTheme.ColorToken.rail)
                         }
                     }
-                    if Bundle.main.object(forInfoDictionaryKey: "EdgeStashRuntimeDiagnostics") as? Bool == true
-                        || preferences.diagnosticsRecorderEnabled {
-                        Toggle(L10n.text("performance.title"), isOn: $preferences.diagnosticsRecorderEnabled)
-                            .controlSize(.small)
-                    }
-                    if recorder.phase.showsControls(optedIn: preferences.diagnosticsRecorderEnabled) {
-                        recordingControls
-                    }
                 }
             }
         }
-    }
-
-    private var recordingControls: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(L10n.text("performance.detail"))
-                .font(SettingsTheme.TypeRole.job)
-                .foregroundStyle(.secondary)
-            HStack {
-                if recorder.phase == .recording {
-                    Button(recorder.primaryTitle, action: recorder.stopAndSave)
-                } else {
-                    Button(recorder.primaryTitle, action: recorder.start).disabled(!recorder.primaryEnabled)
-                }
-                if recorder.phase == .idle, recorder.latest != nil {
-                    Button(L10n.text("performance.saveLast"), action: recorder.saveLast)
-                }
-            }
-            .controlSize(.small)
-        }
-        .onAppear { recorder.refresh() }
     }
 
     private var loginItemControl: some View {

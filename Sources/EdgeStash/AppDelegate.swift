@@ -26,10 +26,7 @@ enum EdgeAlert {
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelegate {
-    private let recorder = PerformanceRecordingController.shared
-    private weak var recordingSeparator: NSMenuItem?
-    private weak var recordItem: NSMenuItem?
-    private weak var saveReportItem: NSMenuItem?
+    private var contributedItems: [NSMenuItem] = []
     private var statusItem: NSStatusItem?
     private var settingsWindow: NSWindow?
     private let access = AccessibilityGrant()
@@ -41,9 +38,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         StashDiagnostics.start()
         NSApp.setActivationPolicy(.accessory)
         installTextEditingChords()
-        recorder.changed = { [weak self] in self?.updateRecordingItems() }
         updateStatusBarVisibility()
-        if showsRecordingControls { recorder.refresh() }
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(handleMenuBarVisibilityChange),
@@ -119,7 +114,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             window.isReleasedWhenClosed = false
             window.delegate = self
             let initialTab: SettingsTab = access.refresh() ? .apps : .system
-            window.contentView = NSHostingView(rootView: SettingsView(initialTab: initialTab, access: access))
+            window.contentView = NSHostingView(rootView: SettingsView(initialTab: initialTab, access: access)
+                .environment(\.featureHost, MainActor.assumeIsolated { engineForFeatures().featureHost }))
             settingsWindow = window
         }
         guard let window = settingsWindow else { return }
@@ -169,11 +165,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         HaloController.shared.settingsVisibilityChanged(isVisible: false)
     }
 
-    private func startEngine(recoveryReason: String) {
-        if engine == nil {
-            engine = StashEngine()
+    private func engineForFeatures() -> StashEngine {
+        if let engine { return engine }
+        let result = StashEngine()
+        MainActor.assumeIsolated {
+            let host = result.featureHost
+            host.onChange = { [weak self, weak host] in
+                guard let host else { return }
+                NotificationCenter.default.post(name: LabsSettingsModel.hostDidChange, object: host)
+                guard let self, let menu = self.statusItem?.menu else { return }
+                self.refreshFeatureItems(in: menu, from: host)
+            }
         }
-        engine?.start(recoveryReason: recoveryReason)
+        engine = result
+        return result
+    }
+
+    private func startEngine(recoveryReason: String) {
+        engineForFeatures().start(recoveryReason: recoveryReason)
         access.update(granted: true, running: engine?.isRunning == true)
     }
 
@@ -258,32 +267,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         } else if let item = statusItem {
             NSStatusBar.system.removeStatusItem(item)
             statusItem = nil
+            contributedItems.removeAll()
         }
     }
 
-    private var showsRecordingControls: Bool {
-        recorder.phase.showsControls(optedIn: Preferences.shared.diagnosticsRecorderEnabled)
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        MainActor.assumeIsolated { refreshFeatureItems(in: menu, from: engine?.featureHost) }
     }
 
-    func menuNeedsUpdate(_ menu: NSMenu) { updateRecordingItems() }
-
-    func menuWillOpen(_ menu: NSMenu) {
-        if showsRecordingControls { recorder.refresh() }
-    }
-
-    @objc private func startPerformanceRecording() { recorder.start() }
-    @objc private func stopPerformanceRecording() { recorder.stopAndSave() }
-    @objc private func savePerformanceReport() { recorder.saveLast() }
-
-    private func updateRecordingItems() {
-        let hidden = !showsRecordingControls
-        recordingSeparator?.isHidden = hidden
-        recordItem?.isHidden = hidden
-        recordItem?.title = recorder.primaryTitle
-        recordItem?.action = !recorder.primaryEnabled ? nil :
-            (recorder.phase == .recording ? #selector(stopPerformanceRecording) : #selector(startPerformanceRecording))
-        recordItem?.isEnabled = recorder.primaryEnabled
-        saveReportItem?.isHidden = hidden || recorder.latest == nil || recorder.phase != .idle
+    @MainActor func refreshFeatureItems(in menu: NSMenu, from host: FeatureHost?) {
+        for item in contributedItems where item.menu === menu { menu.removeItem(item) }
+        contributedItems = host?.menuBarItems() ?? []
+        guard !contributedItems.isEmpty else { return }
+        contributedItems.append(.separator())
+        let index = menu.items.firstIndex { $0.action == #selector(quitApp) } ?? menu.numberOfItems
+        for (offset, item) in contributedItems.enumerated() where item.menu == nil {
+            menu.insertItem(item, at: min(index + offset, menu.numberOfItems))
+        }
     }
 
     func makeStatusMenu() -> NSMenu {
@@ -291,16 +291,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         menu.delegate = self
         menu.addItem(NSMenuItem(title: L10n.menuSettings, action: #selector(showSettings), keyEquivalent: ","))
         menu.addItem(NSMenuItem(title: L10n.text("menu.expandAll"), action: #selector(expandAllStashes), keyEquivalent: ""))
-        let separator = NSMenuItem.separator()
-        menu.addItem(separator)
-        recordingSeparator = separator
-        let record = NSMenuItem(title: "", action: nil, keyEquivalent: "")
-        record.target = self; menu.addItem(record); recordItem = record
-        let save = NSMenuItem(title: L10n.text("performance.saveLast"), action: #selector(savePerformanceReport), keyEquivalent: "")
-        save.target = self; menu.addItem(save); saveReportItem = save
-        updateRecordingItems()
         menu.addItem(NSMenuItem.separator())
         menu.addItem(NSMenuItem(title: L10n.menuQuit, action: #selector(quitApp), keyEquivalent: "q"))
+        menuNeedsUpdate(menu)
         return menu
     }
 

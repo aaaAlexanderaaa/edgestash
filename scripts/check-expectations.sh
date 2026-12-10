@@ -74,10 +74,45 @@ duplicate_effects=$(printf '%s\n' "$effects" | sort | uniq -d)
 [ -z "$duplicate_effects" ] || { printf 'duplicate effect id(s):\n%s\n' "$duplicate_effects" >&2; exit 2; }
 
 declared=$(printf '%s\n' "$manifest" | awk -F '\t' 'NF == 8 { print $3 "\t" $4 }' | sort -u)
-duplicate_anchors=$(printf '%s\n' "$manifest" | awk -F '\t' 'NF == 8 { print $3 "\t" $4 }' | sort | uniq -d)
+# Managed surfaces share a single primitive anchor; every other anchor is unique.
+host="$src/Features/PresentationHost.swift"
+duplicate_anchors=$(printf '%s\n' "$manifest" | awk -F '\t' -v host="$host" '
+  NF == 8 && !($3 == host && $4 == "present" && $1 ~ /^lab_/) { print $3 "\t" $4 }
+' | sort | uniq -d)
 [ -z "$duplicate_anchors" ] || { printf 'duplicate implementation anchor(s):\n%s\n' "$duplicate_anchors" >&2; exit 2; }
 
 [ -n "$declared" ] || { echo "no declared anchors parsed from $grammar" >&2; exit 2; }
+
+# Every typed intent is backed by a declared effect, including reserved Lab IDs.
+# Raw primitive scanning below is independent: a Lab cannot order a panel itself.
+python3 - "$host" "$manifest" <<'PYTHON'
+import re
+import sys
+from pathlib import Path
+
+host, manifest = sys.argv[1:]
+source = Path(host).read_text()
+enum = re.search(r"(?m)^enum PresentationSurfaceID\s*:[^{]+\{([^}]+)\}", source)
+if not enum:
+    sys.exit("DEVIATION: PresentationSurfaceID declaration is missing")
+effects = set()
+for line in enum[1].splitlines():
+    line = line.partition("//")[0].strip()
+    if not line:
+        continue
+    case = re.fullmatch(r'case\s+\w+\s*=\s*"([a-z0-9_]+)"', line)
+    if not case or case[1] in effects:
+        sys.exit(f"DEVIATION: invalid or duplicate PresentationSurfaceID: {line}")
+    effects.add(case[1])
+rows = [line.split("\t") for line in manifest.splitlines()]
+declared = {row[0] for row in rows}
+if declared != effects:
+    sys.exit(f"DEVIATION: presentation surface IDs differ: missing grammar rows {sorted(effects - declared)}; missing enum cases {sorted(declared - effects)}")
+for effect, _, path, symbol, *_ in rows:
+    if (path == host and symbol == "present") != effect.startswith("lab_") or path.startswith("Sources/EdgeStash/Labs/"):
+        sys.exit(f"DEVIATION: Lab presentation must use the shared PresentationHost.present anchor: {effect}")
+print(f"Presentation surface parity OK: {len(effects)} typed IDs.")
+PYTHON
 
 # --- Observed anchors: enclosing file:symbol of each primitive call site -----
 matching_files=$(grep -rlE "$primitives|$save_panel_init|$popover_show" "$src" 2>/dev/null || true)

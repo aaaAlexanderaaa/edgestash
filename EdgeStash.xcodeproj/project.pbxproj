@@ -83,6 +83,14 @@
 		EC1000000000000000000005 /* RescueJournalStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = EC2000000000000000000005 /* RescueJournalStore.swift */; };
 		EC1000000000000000000006 /* ScreenSetStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = EC2000000000000000000006 /* ScreenSetStore.swift */; };
 		EC1000000000000000000007 /* StashColorResolver.swift in Sources */ = {isa = PBXBuildFile; fileRef = EC2000000000000000000007 /* StashColorResolver.swift */; };
+		D44000000000000000000001 /* FeatureContracts.swift in Sources */ = {isa = PBXBuildFile; fileRef = D44100000000000000000001 /* FeatureContracts.swift */; };
+		D44000000000000000000002 /* FeatureHost.swift in Sources */ = {isa = PBXBuildFile; fileRef = D44100000000000000000002 /* FeatureHost.swift */; };
+		D44000000000000000000003 /* FeatureCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = D44100000000000000000003 /* FeatureCatalog.swift */; };
+		D44000000000000000000004 /* PresentationHost.swift in Sources */ = {isa = PBXBuildFile; fileRef = D44100000000000000000004 /* PresentationHost.swift */; };
+		D45000000000000000000001 /* CoreMergeFeature.swift in Sources */ = {isa = PBXBuildFile; fileRef = D45100000000000000000001 /* CoreMergeFeature.swift */; };
+		D45000000000000000000002 /* PerfRecorderFeature.swift in Sources */ = {isa = PBXBuildFile; fileRef = D45100000000000000000002 /* PerfRecorderFeature.swift */; };
+		D45000000000000000000003 /* LabsSettingsModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = D45100000000000000000003 /* LabsSettingsModel.swift */; };
+		D45000000000000000000004 /* LabsSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D45100000000000000000004 /* LabsSettingsView.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -171,6 +179,14 @@
 		EC2000000000000000000005 /* RescueJournalStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RescueJournalStore.swift; sourceTree = "<group>"; };
 		EC2000000000000000000006 /* ScreenSetStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenSetStore.swift; sourceTree = "<group>"; };
 		EC2000000000000000000007 /* StashColorResolver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StashColorResolver.swift; sourceTree = "<group>"; };
+		D44100000000000000000001 /* FeatureContracts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FeatureContracts.swift; sourceTree = "<group>"; };
+		D44100000000000000000002 /* FeatureHost.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FeatureHost.swift; sourceTree = "<group>"; };
+		D44100000000000000000003 /* FeatureCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FeatureCatalog.swift; sourceTree = "<group>"; };
+		D44100000000000000000004 /* PresentationHost.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PresentationHost.swift; sourceTree = "<group>"; };
+		D45100000000000000000001 /* CoreMergeFeature.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoreMergeFeature.swift; sourceTree = "<group>"; };
+		D45100000000000000000002 /* PerfRecorderFeature.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PerfRecorderFeature.swift; sourceTree = "<group>"; };
+		D45100000000000000000003 /* LabsSettingsModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LabsSettingsModel.swift; sourceTree = "<group>"; };
+		D45100000000000000000004 /* LabsSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LabsSettingsView.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -204,6 +220,8 @@
 				E90000000000000000000001 /* PerformanceRecordingController.swift */,
 				E23000000000000000000001 /* Preferences */,
 				E23000000000000000000002 /* Settings */,
+				D45200000000000000000001 /* Labs */,
+				D44200000000000000000001 /* Features */,
 				EB3000000000000000000001 /* Platform */,
 				EC3000000000000000000001 /* Storage */,
 				E43000000000000000000001 /* Engine */,
@@ -255,6 +273,7 @@
 				E22000000000000000000013 /* SettingsView.swift */,
 				E22000000000000000000014 /* SettingsRail.swift */,
 				E22000000000000000000015 /* SettingsChrome.swift */,
+				D45200000000000000000003 /* ViewModels */,
 				E23000000000000000000003 /* Pages */,
 				E23000000000000000000004 /* Controls */,
 			);
@@ -266,6 +285,7 @@
 			children = (
 				E22000000000000000000020 /* AppsSettingsView.swift */,
 				E22000000000000000000021 /* BehaviorSettingsView.swift */,
+				D45100000000000000000004 /* LabsSettingsView.swift */,
 				E22000000000000000000022 /* SystemSettingsView.swift */,
 				E22000000000000000000023 /* AboutSettingsView.swift */,
 				E22000000000000000000024 /* DisplayBoundaryCard.swift */,
@@ -362,6 +382,42 @@
 				EC2000000000000000000006 /* ScreenSetStore.swift */,
 			);
 			path = Storage;
+			sourceTree = "<group>";
+		};
+		D44200000000000000000001 /* Features */ = {
+			isa = PBXGroup;
+			children = (
+				D44100000000000000000001 /* FeatureContracts.swift */,
+				D44100000000000000000002 /* FeatureHost.swift */,
+				D45100000000000000000001 /* CoreMergeFeature.swift */,
+				D44100000000000000000003 /* FeatureCatalog.swift */,
+				D44100000000000000000004 /* PresentationHost.swift */,
+			);
+			path = Features;
+			sourceTree = "<group>";
+		};
+		D45200000000000000000001 /* Labs */ = {
+			isa = PBXGroup;
+			children = (
+				D45200000000000000000002 /* PerfRecorder */,
+			);
+			path = Labs;
+			sourceTree = "<group>";
+		};
+		D45200000000000000000002 /* PerfRecorder */ = {
+			isa = PBXGroup;
+			children = (
+				D45100000000000000000002 /* PerfRecorderFeature.swift */,
+			);
+			path = PerfRecorder;
+			sourceTree = "<group>";
+		};
+		D45200000000000000000003 /* ViewModels */ = {
+			isa = PBXGroup;
+			children = (
+				D45100000000000000000003 /* LabsSettingsModel.swift */,
+			);
+			path = ViewModels;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -484,6 +540,14 @@
 				E41000000000000000000040 /* ScreenSetCoordinator.swift in Sources */,
 				E41000000000000000000041 /* StashDiagnostics.swift in Sources */,
 				D33000000000000000000001 /* WindowBinding.swift in Sources */,
+				D44000000000000000000001 /* FeatureContracts.swift in Sources */,
+				D44000000000000000000002 /* FeatureHost.swift in Sources */,
+				D45000000000000000000001 /* CoreMergeFeature.swift in Sources */,
+				D45000000000000000000002 /* PerfRecorderFeature.swift in Sources */,
+				D45000000000000000000003 /* LabsSettingsModel.swift in Sources */,
+				D45000000000000000000004 /* LabsSettingsView.swift in Sources */,
+				D44000000000000000000003 /* FeatureCatalog.swift in Sources */,
+				D44000000000000000000004 /* PresentationHost.swift in Sources */,
 				D33200000000000000000001 /* InputMonitorService.swift in Sources */,
 				D33200000000000000000002 /* WindowInventoryService.swift in Sources */,
 				D33200000000000000000003 /* CaptureGestureController.swift in Sources */,

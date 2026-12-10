@@ -13,7 +13,7 @@ final class HaloController: ObservableObject {
 
     private var window: EdgeHaloWindow?
     @Published private(set) var target: HaloPreviewTarget?
-    private var settingsTabIsBehavior = false
+    private var tabSupportsPreview = false
     private var settingsWindowVisible = false
 
     private init() {}
@@ -24,8 +24,8 @@ final class HaloController: ObservableObject {
     }
 
     func settingsTabChanged(_ tab: SettingsTab) {
-        settingsTabIsBehavior = tab == .behavior
-        if !settingsTabIsBehavior { clear() }
+        tabSupportsPreview = tab.supportsEdgeHaloPreview
+        if !tabSupportsPreview { clear() }
     }
 
     func select(displayID: String, edge: DisplayEdge) {
@@ -42,7 +42,7 @@ final class HaloController: ObservableObject {
     }
 
     private var canPreview: Bool {
-        !HaloPreviewPolicy.shouldForgetTarget(settingsTabIsBehavior: settingsTabIsBehavior,
+        !HaloPreviewPolicy.shouldForgetTarget(settingsTabIsBehavior: tabSupportsPreview,
                                              settingsWindowVisible: settingsWindowVisible)
     }
 

@@ -2,31 +2,6 @@ import AppKit
 import ApplicationServices
 import EdgeStashLogic
 
-public enum WindowVisualState: String, Equatable {
-    case idle, stashed, peeking, pinned
-}
-
-struct SessionSnapshot: Identifiable, Equatable {
-    let id: String
-    let pid: pid_t
-    let bundleID: String
-    let appName: String
-    let windowID: UInt32?
-    let windowTitle: String?
-    let documentName: String?
-    let sessionAlias: String?
-    let visualState: WindowVisualState
-    let displayID: String?
-    let edge: DisplayEdge?
-    let presentation: StashCollapsePresentation?
-    let restoreFrame: CGRect?
-    let markerFrame: CGRect?
-    let isTemporaryOneOff: Bool
-    let isControllable: Bool
-    let tint: NSColor
-    let material: StashMaterial
-}
-
 /// A point-in-time input to the marker, pin and slide sheen.
 struct SessionChromeState {
     let edge: DisplayEdge?

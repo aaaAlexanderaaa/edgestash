@@ -47,7 +47,28 @@ enum L10n {
         "motion.fade": "Fade",
         "motion.fade.detail": "Fade in or out while staying in place.",
 
+        // Labs branches
+        "labs.capture.title": "Capture",
+        "labs.capture.summary": "Choose gestures for stashing windows.",
+        "labs.recall.title": "Recall",
+        "labs.recall.summary": "Find a stashed window and bring it back.",
+        "labs.interactions.title": "Interactions",
+        "labs.interactions.summary": "Choose how windows peek and return to the edge.",
+        "labs.workspaces.title": "Workspaces",
+        "labs.workspaces.summary": "Group windows for the displays you use together.",
+        "labs.diagnostics.title": "Diagnostics",
+        "labs.diagnostics.summary": "Inspect performance when you need to troubleshoot.",
+
+        "core.merge.title": "Merged strips",
+        "core.merge.summary": "Combine overlapping markers on the same edge.",
+        "labs.diagnostics.perfRecorder.title": "Performance Recorder",
+        "labs.diagnostics.perfRecorder.summary": "Record local CPU use to diagnose a slowdown.",
+        "labs.pausedParent": "Paused · enable %@",
+        "labs.requires": "Requires %@",
+
         // Tabs
+        "tab.labs": "Labs",
+        "tab.labs.summary": "Choose experimental features and adjust how they work.",
         "tab.apps": "Apps",
         "tab.behavior": "Behavior",
         "tab.system": "System",

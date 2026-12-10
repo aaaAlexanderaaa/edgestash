@@ -4,13 +4,14 @@ import Combine
 import EdgeStashLogic
 
 @main struct NativeAdapters {
-    static func main() throws {
+    @MainActor static func main() throws {
         let root = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         var failures = 0
         func expect(_ condition: @autoclosure () -> Bool, _ message: String) {
             if !condition() { failures += 1; fputs("FAIL: \(message)\n", stderr) }
         }
+        checkFeatureLifecycle { expect($0, $1) }
         let ownAX = AXUIElementCreateApplication(getpid())
         expect(StashAX.isOwnProcess(ownAX), "identify our AX process without reading attributes")
         expect(!StashAX.raise(ownAX) && !StashAX.setBool(ownAX, kAXMinimizedAttribute as String, true),
@@ -327,21 +328,42 @@ import EdgeStashLogic
         // Own AppKit panels only.
         _ = NSApplication.shared
         let delegate = AppDelegate()
+        let parent = "labs.diagnostics", child = "labs.diagnostics.perfRecorder"
+        let recorderSpecs = FeatureCatalog.specs.filter { $0.id == parent || $0.id == child }
+        guard let recorderSpec = recorderSpecs.first(where: { $0.id == child }) else {
+            fatalError("Missing performance-recorder leaf")
+        }
+        let menuHost = FeatureHost(specs: recorderSpecs, factories: [child: { PerfRecorderFeature(spec: recorderSpec) }],
+            input: InputMonitorService(), presentation: PresentationHost(), snapshots: { _ in [] }, perform: { _ in },
+            finishingMenuItems: { PerfRecorderFeature.finishingMenuItems() })
         let menu = delegate.makeStatusMenu()
+        func updateMenu() {
+            menuHost.reconcile(desired: SettingsRepository.shared.document.enabledLabs)
+            delegate.refreshFeatureItems(in: menu, from: menuHost)
+        }
         func visibleRecordingItems() -> [String] {
             menu.items.filter { !$0.isHidden && ($0.title == L10n.text("performance.start")
                 || $0.title == L10n.text("performance.saveLast")) }.map(\.title)
         }
+        updateMenu()
         expect(!preferences.diagnosticsRecorderEnabled && visibleRecordingItems().isEmpty
             && menu.items.filter { $0.isSeparatorItem && !$0.isHidden }.count == 1,
                "a default menu has no recorder controls or recorder separator")
-        preferences.diagnosticsRecorderEnabled = true
-        delegate.menuNeedsUpdate(menu)
+        SettingsRepository.shared.update { $0.enabledLabs[parent] = true; $0.enabledLabs[child] = true }
+        updateMenu()
         expect(SettingsRepository(at: liveURL).document.diagnosticsRecorderEnabled == true
             && visibleRecordingItems() == [L10n.text("performance.start")],
                "opt-in survives a settings save and exposes Start")
+        let startItem = menu.items.first { $0.title == L10n.text("performance.start") }
+        let retainedTarget = startItem?.target as? NSObject, retainedAction = startItem?.action
+        SettingsRepository.shared.update { $0.enabledLabs[parent] = false }
+        updateMenu()
+        if let retainedTarget, let retainedAction { _ = retainedTarget.perform(retainedAction) }
+        expect(preferences.diagnosticsRecorderEnabled && visibleRecordingItems().isEmpty
+            && PerformanceRecordingController.shared.phase == .idle,
+               "turning off the parent invalidates retained Start while preserving the desired child")
         preferences.diagnosticsRecorderEnabled = false
-        delegate.menuNeedsUpdate(menu)
+        updateMenu()
         let recorder = PerformanceRecordingController.shared
         recorder.start()
         expect(recorder.phase == .idle && visibleRecordingItems().isEmpty,
@@ -436,4 +458,110 @@ import EdgeStashLogic
         if failures > 0 { exit(1) }
         print("Native adapter checks passed (isolated storage and own AppKit controls).")
     }
+}
+
+private final class LifecycleFeature: EdgeStashFeature {
+    let spec: FeatureSpec
+    var context: EngineFeatureContext?
+
+    init(_ spec: FeatureSpec) { self.spec = spec }
+
+    @MainActor func activate(in context: EngineFeatureContext) {
+        self.context = context
+        _ = context.subscribeInput { _ in context.send(.expandAll) }
+        _ = context.registerHotkey(AppChord(mods: NSEvent.ModifierFlags.option.rawValue, key: 7)) {
+            context.send(.expandAll)
+        }
+        _ = context.schedule(after: 3_600) { context.send(.expandAll) }
+        _ = context.present(PresentationIntent(surfaceID: .hoverRoster, frame: .zero, content: NSView()))
+    }
+
+    @MainActor func deactivate() {
+        // An already queued operation cannot reach the engine, even inside teardown.
+        context?.send(.expandAll)
+        context = nil
+    }
+}
+
+@MainActor private func checkFeatureLifecycle(_ expect: (Bool, String) -> Void) {
+    let spec = FeatureSpec(id: "test.lifecycle", titleKey: "test.title", summaryKey: "test.summary",
+                           maturity: .lab, defaultEnabled: false)
+    var commands = 0, creations = 0, shown = 0, dismissed = 0
+    weak var active: LifecycleFeature?
+    let surfaces = PresentationHost(presentSurface: { _ in
+        shown += 1
+        return { dismissed += 1 }
+    })
+    let host = FeatureHost(specs: [spec], factories: [spec.id: {
+        let feature = LifecycleFeature(spec)
+        creations += 1
+        active = feature
+        return feature
+    }], input: InputMonitorService(), presentation: surfaces, snapshots: { _ in [] }, perform: { _ in
+        commands += 1
+    })
+    host.reconcile(desired: [:])
+    expect(creations == 0, "a disabled feature is not instantiated")
+    var firstCallback: (() -> Void)?
+    var latestGeneration: UInt64 = 0
+    for pair in 0..<20 {
+        for turn in 0..<2 {
+            host.reconcile(desired: [spec.id: true])
+            guard let context = active?.context else {
+                expect(false, "a checked feature is activated synchronously")
+                return
+            }
+            expect(context.isCurrent && context.activationGeneration > latestGeneration,
+                   "every activation receives a new current generation")
+            latestGeneration = context.activationGeneration
+            expect(host.activeFeatureCount == 1 && host.resourceCount(for: .input) == 1
+                && host.resourceCount(for: .hotkey) == 1 && host.resourceCount(for: .timer) == 1
+                && host.resourceCount(for: .presentation) == 1 && surfaces.activeTokenCount == 1,
+                   "all four resource types belong to the active generation")
+            let before = commands
+            if pair == 0 && turn == 0 { firstCallback = { context.send(.expandAll) } }
+            else {
+                firstCallback?()
+                expect(commands == before, "a delayed first-generation callback cannot affect a reactivated feature")
+            }
+            context.send(.expandAll)
+            expect(commands == before + 1, "the current generation can send a command")
+            host.reconcile(desired: [spec.id: false])
+            expect(!context.isCurrent && commands == before + 1,
+                   "generation is invalid before the synchronous deactivation hook")
+            expect(active == nil && host.activeFeatureCount == 0 && host.resourceCount(for: .input) == 0
+                && host.resourceCount(for: .hotkey) == 0 && host.resourceCount(for: .timer) == 0
+                && host.resourceCount(for: .presentation) == 0 && surfaces.activeTokenCount == 0,
+                   "turning a feature off releases the instance, subscriptions, hotkey, timer and surface")
+        }
+    }
+    let other = PresentationHost(presentSurface: { _ in {} })
+    let intent = PresentationIntent(surfaceID: .hoverRoster, frame: .zero, content: NSView())
+    let a = other.present(intent: intent)
+    let separate = PresentationHost(presentSurface: { _ in {} })
+    let b = separate.present(intent: intent)
+    separate.dismiss(token: a)
+    expect(separate.isActive(b), "a token from another host cannot close the same surface in this host")
+    other.dismiss(token: a)
+    separate.dismiss(token: b)
+
+    var countAfterNestedShutdown = -1
+    var interrupted: FeatureHost!
+    let reentrant = PresentationHost(presentSurface: { _ in
+        interrupted.shutdown()
+        countAfterNestedShutdown = interrupted.presentation.activeTokenCount
+        return {}
+    })
+    interrupted = FeatureHost(specs: [spec], factories: [spec.id: { LifecycleFeature(spec) }],
+        input: InputMonitorService(), presentation: reentrant, snapshots: { _ in [] }, perform: { _ in })
+    interrupted.reconcile(desired: [spec.id: true])
+    expect(countAfterNestedShutdown == 0, "turning off during presentation synchronously invalidates the incoming token")
+    expect(reentrant.activeTokenCount == 0 && interrupted.activeFeatureCount == 0,
+           "turning off inside an AppKit presentation callback leaves no feature or surface")
+    interrupted = nil
+
+    let before = commands
+    firstCallback?()
+    expect(commands == before && creations == 40 && shown == 40 && dismissed == shown,
+           "twenty on-off-on-off cycles leave no active surface or callable stale generation")
 }

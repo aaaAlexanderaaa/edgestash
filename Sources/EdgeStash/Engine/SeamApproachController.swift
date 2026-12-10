@@ -4,19 +4,19 @@ import EdgeStashLogic
 final class SeamApproachController {
     private let inventory: WindowInventoryService
     private let input: InputMonitorService
-    private let merged: StashMergeCoordinator
     private let displays: DisplayEnvironment
     private let environmentGate: EnvironmentGate
+    var featureSegments: () -> [SeamApproachSegment] = { [] }
+    var onFeatureTarget: ((String?) -> Void)?
     private var approachTargetID: String?
     private var approachSuppressedIDs = Set<String>()
     private var moveSubscription: UUID?
     private var running = false
 
-    init(inventory: WindowInventoryService, input: InputMonitorService, merged: StashMergeCoordinator,
+    init(inventory: WindowInventoryService, input: InputMonitorService,
          displays: DisplayEnvironment, environmentGate: EnvironmentGate) {
         self.inventory = inventory
         self.input = input
-        self.merged = merged
         self.displays = displays
         self.environmentGate = environmentGate
     }
@@ -50,7 +50,7 @@ final class SeamApproachController {
                   let edge = session.edge, let frame = session.restoreFrame, let displayID = session.displayID else { return nil }
             return SeamApproachSegment(id: session.mergeID, displayID: displayID, edge: edge,
                 minY: frame.minY - StashGeometryPolicy.panelBleed, maxY: frame.maxY + StashGeometryPolicy.panelBleed)
-        } + merged.seamApproachSegments
+        } + featureSegments()
     }
 
     func updateDemand() {
@@ -74,7 +74,7 @@ final class SeamApproachController {
         track(!segments.isEmpty)
         guard !segments.isEmpty else {
             resetTarget()
-            merged.updateSeamApproachTarget(nil)
+            onFeatureTarget?(nil)
             return
         }
         if displays.geometries.isEmpty { displays.refreshCache() }
@@ -89,7 +89,7 @@ final class SeamApproachController {
         }
         let candidates = segments.filter { !approachSuppressedIDs.contains($0.id) }
         let nextID = SeamApproachPolicy.target(pointer: position, segments: candidates, displays: displays.geometries)
-        merged.updateSeamApproachTarget(nextID)
+        onFeatureTarget?(nextID)
         if nextID != approachTargetID {
             resetTarget()
             approachTargetID = nextID

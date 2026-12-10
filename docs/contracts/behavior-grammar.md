@@ -61,9 +61,12 @@ how often the effect fires (3–4).
    `runModal`, popover `show(relativeTo:)`, and `begin` or `beginSheetModal` on a locally constructed
    `NSSavePanel`) and requires each call site's enclosing `file:symbol` to be
    a declared anchor in the manifest — catching deviation classes 1 and 2.
-2. Validates each row's verification status and confirms that every
+2. Matches the raw values of `PresentationSurfaceID` to manifest effect IDs.
+   Labs use the one `PresentationHost.present(intent:)` anchor for panels and
+   popovers. A reserved surface ID does not register or activate a feature.
+3. Validates each row's verification status and confirms that every
    `executable=FILE#MARKER` test anchor exists.
-3. Runs `swift run EdgeStashLogicTests`, which runs the marked cardinality
+4. Runs `swift run EdgeStashLogicTests`, which runs the marked cardinality
    tests — catching deviation classes 3 and 4 for covered behavior whose
    decision logic lives in `EdgeStashLogic`.
 
@@ -81,10 +84,10 @@ manifest. For a cardinality-bearing effect, move the decision into a headless
 coordinator/policy, add timeline tests, and replace `structural-only` with an
 `executable=FILE#MARKER` anchor.
 
-Performance controls are hidden in the menu and System settings unless the
-recorder is enabled or a recording is in progress. Diagnostic builds expose
-the opt-in in System settings. Turning it off never hides Stop and Save during
-a recording.
+Enable Performance Recorder under Diagnostics in Labs to show its settings
+and menu actions. Turning off the recorder or its parent removes idle
+controls. A local recording already underway keeps its Stop and Save action
+in Labs and the menu until it finishes.
 
 Performance recording opens a save panel only when the user asks to export a
 readable report. One export panel may be open at a time. The recorder alerts
@@ -260,6 +263,10 @@ stash_marker | overlay | Sources/EdgeStash/Overlay/StashMarkerWindow.swift | pre
 merge_strip | overlay | Sources/EdgeStash/Overlay/StashMergeStrip.swift | present | per-group | Preferences.mergesStrips and MergeGroupPolicy | merge reconcile | structural-only
 pin_control | overlay | Sources/EdgeStash/Overlay/StashPinWindow.swift | surface | hover-polled | PinControlPolicy.shouldShowControl | 0.1s leave timer while expanded | structural-only
 color_tint_picker | popup | Sources/EdgeStash/Settings/Controls/ColorMenus.swift | present | on-demand | user-invoked | settings custom color selection | structural-only
+lab_inset_pocket | overlay | Sources/EdgeStash/Features/PresentationHost.swift | present | one active pocket | owning feature and presentation token | eligible Shift-drag near a display edge | structural-only
+lab_hover_roster | overlay | Sources/EdgeStash/Features/PresentationHost.swift | present | one active roster | owning feature and presentation token | hover a group of stashed windows | structural-only
+lab_quick_recall_hud | overlay | Sources/EdgeStash/Features/PresentationHost.swift | present | one active HUD | owning feature and presentation token | invoke the recall shortcut | structural-only
+lab_deck_suggestion | overlay | Sources/EdgeStash/Features/PresentationHost.swift | present | one active suggestion | owning feature and presentation token | saved deck matches the connected displays | structural-only
 ```
 <!-- END grammar-manifest -->
 

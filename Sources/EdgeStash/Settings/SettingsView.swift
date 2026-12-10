@@ -3,6 +3,7 @@ import SwiftUI
 struct SettingsView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.featureHost) private var featureHost
     @StateObject private var appCatalog = AppCatalog()
     @ObservedObject private var preferences = Preferences.shared
     @State private var selectedTab: SettingsTab
@@ -25,6 +26,8 @@ struct SettingsView: View {
             BehaviorSettingsView(appCatalog: appCatalog, preferences: preferences)
         case .system:
             SystemSettingsView(preferences: preferences, access: access, chooseApps: { selectedTab = .apps })
+        case .labs:
+            LabsSettingsView(host: featureHost)
         case .about:
             AboutPage()
         }
