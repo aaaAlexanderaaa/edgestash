@@ -52,6 +52,7 @@ final class FeatureHost {
     }
 
     var activeFeatureCount: Int { active.count }
+    func isActive(_ id: String) -> Bool { active[id]?.context.isCurrent == true }
     func hasLabRegistration(_ chord: AppChord) -> Bool {
         active.values.contains { $0.context.isCurrent && $0.context.registeredChords.contains(chord) }
     }

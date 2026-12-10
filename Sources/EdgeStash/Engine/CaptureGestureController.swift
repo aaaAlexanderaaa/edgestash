@@ -16,6 +16,7 @@ final class CaptureGestureController {
     private var gesture: CaptureGesture?
     private var captureRetryGeneration: UInt = 0
     private var retry: DispatchWorkItem?
+    var pocketIsActive: () -> Bool = { false }
     var onMouseUp: (() -> Void)?
 
     init(inventory: WindowInventoryService, input: InputMonitorService,
@@ -32,6 +33,9 @@ final class CaptureGestureController {
             switch event {
             case .leftDown(let point, _): self?.mouseDown(at: point)
             case .leftUp(let point, _): self?.mouseUp(at: point)
+            case .flagsChanged, .resync:
+                guard let self, self.gesture?.session?.isIdle == true, self.shiftClaimsCapture else { return }
+                self.cancelGesture()
             default: break
             }
         }
@@ -52,6 +56,10 @@ final class CaptureGestureController {
         gesture = nil
     }
 
+    private var shiftClaimsCapture: Bool {
+        input.modifierFlags & NSEvent.ModifierFlags.shift.rawValue != 0 && pocketIsActive()
+    }
+
     private func admits(_ session: StashSession) -> Bool {
         let doc = settings.document
         return CaptureScopePolicy.admitsPassiveDrag(bundleID: session.bundleID, scope: doc.captureScope,
@@ -68,6 +76,7 @@ final class CaptureGestureController {
         let hits = candidates.map { StashSessionPolicy.CaptureHit(windowID: $0.windowID, pid: $0.pid) }
         guard let index = StashSessionPolicy.captureSessionIndex(hitWindowID: hit.windowID, hitPID: hit.pid, sessions: hits) else { return }
         let session = candidates[index]
+        if session.isIdle && shiftClaimsCapture { return }
         // Existing one-offs still need drag-back and geometry reconciliation.
         guard session.isManaged || session.pendingScreenSetRecovery != nil || admits(session),
               let frame = session.captureGestureFrame else { return }

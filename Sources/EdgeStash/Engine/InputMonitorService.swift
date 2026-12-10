@@ -5,7 +5,7 @@ import EdgeStashLogic
 /// A single ordered stream for button and modifier transitions. Movement is opt-in.
 final class InputMonitorService {
     enum Event {
-        case leftDown(CGPoint, TimeInterval), leftUp(CGPoint, TimeInterval), otherDown(TimeInterval)
+        case leftDown(CGPoint, TimeInterval), leftUp(CGPoint, TimeInterval), otherDown(CGPoint, right: Bool, TimeInterval)
         case keyDown(UInt16, UInt, TimeInterval), flagsChanged(UInt16, UInt, TimeInterval)
         case resync(UInt, TimeInterval)
     }
@@ -245,7 +245,7 @@ final class InputMonitorService {
 private extension InputMonitorService.Event {
     var timestamp: TimeInterval {
         switch self {
-        case .leftDown(_, let t), .leftUp(_, let t), .otherDown(let t),
+        case .leftDown(_, let t), .leftUp(_, let t), .otherDown(_, _, let t),
              .keyDown(_, _, let t), .flagsChanged(_, _, let t), .resync(_, let t): return t
         }
     }
@@ -293,8 +293,9 @@ private extension InputMonitorService {
         switch type {
         case .leftMouseDown: return .input(.leftDown(event.location, t), flags)
         case .leftMouseUp: return .input(.leftUp(event.location, t), flags)
-        case .rightMouseDown, .otherMouseDown: return .input(.otherDown(t), flags)
+        case .rightMouseDown, .otherMouseDown: return .input(.otherDown(event.location, right: type == .rightMouseDown, t), flags)
         case .keyDown, .flagsChanged:
+            if type == .keyDown, event.getIntegerValueField(.keyboardEventAutorepeat) != 0 { return nil }
             let code = UInt16(truncatingIfNeeded: event.getIntegerValueField(.keyboardEventKeycode))
             return .input(type == .keyDown ? .keyDown(code, flags, t) : .flagsChanged(code, flags, t), flags)
         default: return nil
@@ -308,8 +309,10 @@ private extension InputMonitorService {
             case .leftMouseDown, .leftMouseUp:
                 guard let point = event.cgEvent?.location else { return }
                 receive(.input(event.type == .leftMouseDown ? .leftDown(point, t) : .leftUp(point, t), flags))
-            case .rightMouseDown, .otherMouseDown: receive(.input(.otherDown(t), flags))
-            case .keyDown: receive(.input(.keyDown(event.keyCode, flags, t), flags))
+            case .rightMouseDown, .otherMouseDown:
+                guard let point = event.cgEvent?.location else { return }
+                receive(.input(.otherDown(point, right: event.type == .rightMouseDown, t), flags))
+            case .keyDown where !event.isARepeat: receive(.input(.keyDown(event.keyCode, flags, t), flags))
             case .flagsChanged: receive(.input(.flagsChanged(event.keyCode, flags, t), flags))
             default: break
             }

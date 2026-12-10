@@ -28,10 +28,11 @@ struct SessionSnapshot: Identifiable, Equatable {
 typealias PresentationSource = StashRequestSource
 
 enum EngineCommand {
-    case stashFocusedWindow(edge: DisplayEdge?, oneOff: Bool)
+    case stashFocusedWindow(edge: DisplayEdge?, oneOff: Bool, locked: WindowInventoryService.LockedWindow? = nil)
     case stashSession(id: String, edge: DisplayEdge, displayID: String?, oneOff: Bool)
     case peek(id: String, source: PresentationSource)
     case pin(id: String, source: PresentationSource)
+    case unpin(id: String)
     case collapse(id: String, source: PresentationSource)
     case release(id: String)
     case setSessionAlias(id: String, alias: String?)
@@ -115,6 +116,10 @@ final class EngineFeatureContext {
         guard isCurrent else { return [] }
         return host?.snapshots(includeMetadata) ?? []
     }
+
+    func isFeatureActive(_ id: String) -> Bool { isCurrent && host?.isActive(id) == true }
+
+    var modifierFlags: UInt { isCurrent ? host?.input.modifierFlags ?? 0 : 0 }
 
     var displays: [DisplayGeometry] { isCurrent ? host?.displays.geometries ?? [] : [] }
 
@@ -251,10 +256,9 @@ extension EngineCommand {
         let inventory = engine.inventory
         func resolve(_ id: String) -> StashSession? { inventory.sessions.first { $0.mergeID == id } }
         switch self {
-        case let .stashFocusedWindow(edge, once):
-            guard let app = NSWorkspace.shared.frontmostApplication,
-                  let locked = inventory.lockFocusedWindow(in: app) else { return }
-            engine.stashFocusedWindow(locked, edge: edge, oneOff: once)
+        case let .stashFocusedWindow(edge, once, locked):
+            guard let target = locked ?? NSWorkspace.shared.frontmostApplication.flatMap(inventory.lockFocusedWindow(in:)) else { return }
+            engine.stashFocusedWindow(target, edge: edge, oneOff: once)
         case let .stashSession(id, edge, displayID, once):
             guard let session = resolve(id) else { return }
             engine.stash(session, edge: edge, displayID: displayID, oneOff: once)
@@ -273,6 +277,10 @@ extension EngineCommand {
                     engine.pinRevisions[id] = previous
                 }
             }
+        case let .unpin(id):
+            guard let session = resolve(id), session.acceptsPresentationRequests,
+                  session.isPinned, !session.busy else { return }
+            session.togglePin()
         case let .collapse(id, source):
             guard let session = resolve(id), session.acceptsPresentationRequests else { return }
             if session.isPinned, !source.isPassive { session.togglePin() }

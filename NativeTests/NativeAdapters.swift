@@ -1,6 +1,7 @@
 import AppKit
 import ApplicationServices
 import Combine
+import SwiftUI
 import EdgeStashLogic
 
 @main struct NativeAdapters {
@@ -75,6 +76,10 @@ import EdgeStashLogic
         try write(legacy, to: liveURL)
         let preferences = Preferences.shared
         checkFeatureLifecycle { expect($0, $1) }
+        checkCaptureLabs(at: store("capture-labs")) { expect($0, $1) }
+        checkRosterLabs { expect($0, $1) }
+        checkMenuBarCenter { expect($0, $1) }
+        checkQuickRecall(at: store("quick-recall")) { expect($0, $1) }
         expect(preferences.gateSpanX == 0 && preferences.gateSpanY == 0,
                "zero hover buffers survive v3 hydration")
         let decodedLegacy = SettingsRepository.shared.document
@@ -662,4 +667,596 @@ private final class LifecycleFeature: EdgeStashFeature {
     settings.update { $0.captureScope = .selectedApps }
     expect(settings.document.admitsAppShortcut(listed) && !settings.document.admitsAppShortcut(excepted)
         && settings.document.apps[excepted]?.chord == chord, "switching scope preserves a dormant shortcut")
+}
+
+@MainActor private func checkCaptureLabs(at url: URL, expect: @escaping (Bool, String) -> Void) {
+    let pocket = FeatureCatalog.insetPocket, throwing = FeatureCatalog.directionalThrow
+    let settings = SettingsRepository(at: url)
+    let shift = NSEvent.ModifierFlags.shift.rawValue, mods = NSEvent.ModifierFlags.command.rawValue
+    func chord(_ key: Int64) -> RawJSONObject {
+        .object(["key": .integer(key), "mods": .integer(Int64(mods))])
+    }
+    settings.update { $0.labConfigs[throwing.id] = .object(["throwLeft": chord(7), "throwRight": chord(8)]) }
+
+    var flags: UInt = 0, signal: ((InputMonitorService.Signal) -> Void)?
+    var move: ((CGPoint) -> Void)?, installs = 0, removals = 0
+    let input = InputMonitorService(sources: .init(tap: { sink in
+        signal = sink
+        return .init(enable: {}, remove: { signal = nil })
+    }, fallback: { _ in { } }, pointer: { sink in
+        installs += 1
+        move = sink
+        return { removals += 1; move = nil }
+    }, flags: { flags }, secure: { false }))
+    func emit(_ event: InputMonitorService.Event, _ modifiers: UInt) {
+        flags = modifiers
+        signal?(.input(event, modifiers))
+    }
+    func key(_ code: UInt16) { emit(.keyDown(code, mods, 1), mods) }
+    // Motion coalesces onto the main queue. Drain the queued delivery, not a guessed delay.
+    func drainMotion() {
+        var drained = false
+        DispatchQueue.main.async { drained = true }
+        while !drained { _ = RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.02)) }
+    }
+
+    let display = DisplayGeometry(id: "test.display", frame: CGRect(x: 0, y: 0, width: 800, height: 600))
+    let initial = CGRect(x: 130, y: 120, width: 350, height: 250)
+    let down = CGPoint(x: 170, y: 140), near = CGPoint(x: 32, y: 140)
+    var window = initial, opened = 0, closed = 0, edges: [DisplayEdge] = []
+    let surfaces = PresentationHost(presentSurface: { intent in
+        if case let .panel(frame, ignores, acceptsKey) = intent.placement {
+            expect(intent.surfaceID == .insetPocket && frame.width == 32 && ignores && !acceptsKey,
+                   "the capture pocket uses the click-through, nonactivating 32-point surface")
+        } else { expect(false, "the capture pocket is not a popover") }
+        opened += 1
+        return { closed += 1 }
+    })
+    var observedContext: EngineFeatureContext?
+    let host = FeatureHost(specs: FeatureCatalog.specs, factories: [
+        throwing.id: { DirectionalThrowFeature(spec: throwing) },
+        pocket.id: { InsetPocketFeature(spec: pocket, modifierFlags: { context in
+            observedContext = context
+            return context.modifierFlags
+        }, lockDrag: { _ in
+            .init(display: display, enabledEdges: .init(leftEnabled: true, rightEnabled: true),
+                  initialFrame: window, currentFrame: { window }, panelFrame: { $0 },
+                  commit: { edge, context in context.send(.stashFocusedWindow(edge: edge, oneOff: true)) })
+        }) }
+    ], input: input, presentation: surfaces, snapshots: { _ in [] }, perform: { command in
+        if case let .stashFocusedWindow(edge?, true, nil) = command { edges.append(edge) }
+        else { expect(false, "capture Labs emit only the selected one-off stash command") }
+    }, settings: settings)
+    input.start()
+    defer { host.shutdown(); input.stop() }
+    host.reconcile(desired: [:])
+    expect(host.activeFeatureCount == 2 && host.resourceCount(for: .hotkey) == 2 && installs == 0,
+           "the two capture Labs restore configured chords without an idle movement monitor")
+    key(7); key(8)
+    expect(edges == [.left, .right], "throw shortcuts route the focused window to their respective edges")
+    settings.update { $0.labConfigs[throwing.id] = .object(["throwRight": chord(9)]) }
+    host.handle(.preferencesChanged([.labs(throwing.id)]))
+    key(7); key(8); key(9)
+    expect(edges == [.left, .right, .right] && host.resourceCount(for: .hotkey) == 1,
+           "changing throw shortcuts revokes both prior bindings without cycling the feature")
+
+    emit(.leftDown(down, 2), 0)
+    emit(.leftUp(near, 3), 0)
+    expect(installs == 0 && opened == 0, "ordinary drag takes no pocket movement or presentation lease")
+    func showPocket() {
+        window = initial
+        emit(.flagsChanged(56, shift, 4), shift)
+        emit(.leftDown(down, 5), shift)
+        window.origin.x = -8
+        move?(near)
+        drainMotion()
+        expect(move != nil && surfaces.activeTokenCount == 1, "Shift-drag presents one pocket via the host")
+    }
+    showPocket()
+    emit(.leftUp(near, 6), shift)
+    expect(edges == [.left, .right, .right, .left] && move == nil && surfaces.activeTokenCount == 0,
+           "releasing inside commits once, dismisses the surface, and drops movement immediately")
+    showPocket()
+    emit(.flagsChanged(56, 0, 7), 0)
+    emit(.leftUp(near, 8), 0)
+    expect(edges.count == 4 && move == nil && surfaces.activeTokenCount == 0,
+           "Shift-up cancels a visible pocket before the later mouse-up")
+    showPocket()
+    let oldMotion = move, retired = observedContext
+    host.reconcile(desired: ["labs.capture": false])
+    expect(input.modifierFlags == shift && retired?.modifierFlags == 0,
+           "a revoked pocket context cannot read the still-held broker modifier")
+    expect(host.activeFeatureCount == 0 && host.resourceCount(for: .input) == 0
+        && host.resourceCount(for: .hotkey) == 0 && host.resourceCount(for: .timer) == 0
+        && host.resourceCount(for: .presentation) == 0 && surfaces.activeTokenCount == 0
+        && move == nil && installs == removals && opened == closed,
+           "disabling Capture retires both real children and all motion, hotkey and panel resources")
+    oldMotion?(near); emit(.leftUp(near, 9), shift); key(9); drainMotion()
+    expect(edges.count == 4 && opened == closed && settings.document.apps.isEmpty,
+           "retired callbacks cannot capture, reopen a pocket, or add an app to the whitelist")
+
+    emit(.flagsChanged(56, shift, 10), shift) // Held before the new feature generation subscribes.
+    host.reconcile(desired: [:])
+    window = initial
+    emit(.leftDown(down, 11), shift)
+    window.origin.x = -8
+    move?(near)
+    drainMotion()
+    expect(move != nil && surfaces.activeTokenCount == 1 && observedContext?.modifierFlags == shift,
+           "first mouse-down reads Shift already held before activation, without another flags event")
+    emit(.keyDown(53, shift, 12), shift)
+    emit(.leftUp(near, 13), shift)
+    expect(move == nil && opened == closed && edges.count == 4,
+           "Escape cancels that pocket before release without a stash")
+    window = initial
+    emit(.leftDown(down, 14), shift)
+    window.origin.x = -8
+    move?(near)
+    emit(.leftUp(near, 15), shift)
+    drainMotion()
+    expect(edges.count == 5 && edges.last == .left && move == nil && opened == closed,
+           "a fast Shift-drag released in the pocket does not depend on an earlier coalesced motion callback")
+
+}
+
+private final class RosterTestClock: ClockPort {
+    var uptime: TimeInterval = 0
+    var now: Date { Date(timeIntervalSince1970: uptime) }
+    private var pending: [(TimeInterval, DispatchWorkItem)] = []
+    private(set) var lastDelivery: (() -> Void)?
+    func asyncMain(_ work: @escaping () -> Void) { work() }
+    func scheduleMain(after delay: TimeInterval, _ work: @escaping () -> Void) -> AnyObject {
+        lastDelivery = work
+        let item = DispatchWorkItem(block: work)
+        pending.append((uptime + delay, item))
+        return item
+    }
+    func advance(milliseconds: Int) {
+        uptime += Double(milliseconds) / 1_000
+        let ready = pending.filter { $0.0 <= uptime + 1e-8 }
+        pending.removeAll { $0.0 <= uptime + 1e-8 }
+        for (_, item) in ready where !item.isCancelled { item.perform() }
+    }
+}
+
+@MainActor private func checkRosterLabs(expect: @escaping (Bool, String) -> Void) {
+    let roster = FeatureCatalog.hoverRoster, alias = FeatureCatalog.sessionAlias
+    let rail = CGRect(x: 0, y: 90, width: 5, height: 220)
+    let screen = CGRect(x: 0, y: 0, width: 800, height: 600)
+    let railPoint = CGPoint(x: rail.midX, y: rail.midY)
+    var point = railPoint, frame = CGRect.zero, mode = HoverMode.rosterFirst
+    var signal: ((InputMonitorService.Signal) -> Void)?, motion: ((CGPoint) -> Void)?
+    let input = InputMonitorService(sources: .init(tap: { sink in
+        signal = sink
+        return .init(enable: {}, remove: { signal = nil })
+    }, fallback: { _ in {} }, pointer: { sink in
+        motion = sink
+        return { motion = nil }
+    }, flags: { 0 }, secure: { false }))
+    func move(_ p: CGPoint) {
+        point = p
+        motion?(p)
+        var delivered = false
+        DispatchQueue.main.async { delivered = true }
+        while !delivered { _ = RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.02)) }
+    }
+    func snapshot(_ id: String) -> SessionSnapshot {
+        SessionSnapshot(id: id, pid: .max, bundleID: "test.roster", appName: "Fixture", windowID: 17,
+            windowTitle: "Synthetic", documentName: nil, sessionAlias: nil, visualState: id == "second" ? .pinned : .stashed,
+            displayID: "fixture-display", edge: .left, presentation: .slideOffscreen, restoreFrame: nil,
+            markerFrame: rail, isTemporaryOneOff: false, isControllable: true, tint: .blue, material: .glass)
+    }
+    var opens = 0, closes = 0, aliasWrites = 0, editingPanel = false
+    var peeked: [String] = [], pinned: [String] = [], unpinned: [String] = [], released: [String] = []
+    var card: NSHostingView<HoverRosterView>?
+    let surfaces = PresentationHost(presentSurface: { intent in
+        if case let .panel(rect, ignores, keyboard) = intent.placement {
+            editingPanel = keyboard
+            frame = rect
+            card = intent.content as? NSHostingView<HoverRosterView>
+            expect(intent.surfaceID == .hoverRoster && !ignores && screen.contains(rect),
+                   "the roster opens on the owning display and accepts row clicks")
+        } else { expect(false, "the roster is a dedicated hover panel") }
+        opens += 1
+        return { closes += 1 }
+    })
+    let clock = RosterTestClock(), ids = ["first", "second"]
+    let target = HoverRosterTarget(ids: ids, rail: rail, edge: .left, visibleFrame: screen)
+    var targets: [HoverRosterTarget] = [], metadataReads: [[String]] = [], suppressesDirectHover = false
+    var configuredIDs: Set<String> = []
+    var availability: [Bool] = [], broadReads = 0
+    weak var current: HoverRosterFeature?
+    let host = FeatureHost(specs: FeatureCatalog.specs, factories: [
+        roster.id: {
+            let feature = HoverRosterFeature(spec: roster, targets: { targets }, rosterFirst: { mode == .rosterFirst },
+                configureHover: { enabled in
+                    suppressesDirectHover = enabled
+                    configuredIDs = enabled ? Set(targets.flatMap(\.ids)) : []
+                }, toAppKit: { $0 }, pointer: { point },
+                metadata: { requested in metadataReads.append(requested); return requested.map(snapshot) },
+                clock: clock)
+            current = feature
+            return feature
+        },
+        alias.id: {
+            SessionAliasFeature(spec: alias, onAvailability: { enabled in
+                availability.append(enabled); current?.setAliasEnabled(enabled)
+            })
+        }
+    ], input: input, presentation: surfaces, snapshots: { enriched in
+        if enriched { broadReads += 1 }
+        return ids.map(snapshot)
+    }, perform: { command in
+        switch command {
+        case .setSessionAlias: aliasWrites += 1
+        case .peek(let id, _): peeked.append(id)
+        case .pin(let id, _): pinned.append(id)
+        case .unpin(let id): unpinned.append(id)
+        case .release(let id): released.append(id)
+        default: break
+        }
+    })
+    point = CGPoint(x: 600, y: 500)
+    input.start()
+    defer { host.shutdown(); input.stop() }
+    host.reconcile(desired: [:])
+    expect(host.isActive(alias.id) && availability.last == true && metadataReads.isEmpty && motion == nil,
+           "activating a roster without rails opens no motion lease and reads no metadata")
+    targets = [.init(ids: ids, rail: CGRect(x: -2, y: 90, width: 11, height: 220), edge: .left, visibleFrame: screen)]
+    host.handle(.sessionChanged("first"))
+    move(CGPoint(x: -1, y: rail.midY))
+    clock.advance(milliseconds: 101)
+    expect(opens == 0 && metadataReads.isEmpty, "marker panel bleed on an adjacent display cannot open or enrich a roster")
+    if opens != 0 { signal?(.input(.keyDown(53, 0, 0), 0)) }
+    targets = [target]
+    host.handle(.sessionChanged("first"))
+    expect(suppressesDirectHover && configuredIDs == Set(ids) && motion != nil,
+           "a rail discovered after activation inherits roster-first hover without a second toggle")
+    move(railPoint)
+    clock.advance(milliseconds: 99)
+    expect(opens == 0 && metadataReads.isEmpty, "roster dwell must finish before reading metadata or presenting")
+    move(railPoint)
+    clock.advance(milliseconds: 2)
+    expect(opens == 1 && surfaces.activeTokenCount == 1 && metadataReads == [ids] && broadReads == 0 && !editingPanel,
+           "repeated rail motion does not restart dwell or enrich windows outside this group")
+    move(CGPoint(x: (rail.maxX + frame.minX) / 2, y: frame.midY))
+    clock.advance(milliseconds: 220)
+    expect(surfaces.activeTokenCount == 1, "the bridge from rail to roster does not start a dismissal")
+    move(CGPoint(x: 700, y: 550))
+    clock.advance(milliseconds: 179)
+    expect(surfaces.activeTokenCount == 1, "outside the roster the 180ms dismissal is not early")
+    move(CGPoint(x: frame.midX, y: frame.midY))
+    clock.advance(milliseconds: 2)
+    expect(surfaces.activeTokenCount == 1, "returning before the deadline cancels dismissal")
+    move(CGPoint(x: 700, y: 550))
+    clock.advance(milliseconds: 181)
+    expect(surfaces.activeTokenCount == 0 && opens == closes, "leaving the rail and card for the full grace dismisses")
+    move(railPoint)
+    let expired = clock.lastDelivery
+    let readsBeforePause = metadataReads.count
+    host.reconcile(desired: [roster.id: false, alias.id: true])
+    expect(availability.last == false && !suppressesDirectHover && current == nil && motion == nil,
+           "turning off roster also pauses its alias child and releases motion ownership")
+    host.reconcile(desired: [roster.id: true, alias.id: true])
+    expired?()
+    expect(surfaces.activeTokenCount == 0 && metadataReads.count == readsBeforePause && availability.last == true,
+           "a delayed delivery from a paused roster cannot open or read for its replacement")
+
+    mode = .directExpand
+    host.handle(.preferencesChanged([.general]))
+    move(railPoint)
+    clock.advance(milliseconds: 201)
+    expect(!suppressesDirectHover && surfaces.activeTokenCount == 0 && metadataReads.count == readsBeforePause,
+           "direct-expand leaves ordinary hover alone without reading roster metadata")
+    signal?(.input(.otherDown(railPoint, right: false, 1), 0))
+    expect(surfaces.activeTokenCount == 0, "a middle click on a rail does not open the roster")
+    move(CGPoint(x: 700, y: 550))
+    signal?(.input(.otherDown(railPoint, right: true, 1), 0))
+    expect(surfaces.activeTokenCount == 1, "an explicit rail click can request the roster in direct-expand mode")
+    move(CGPoint(x: frame.midX, y: frame.midY))
+    card?.rootView.onHover("second")
+    signal?(.input(.keyDown(49, 0, 2), 0))
+    card?.rootView.onPin("first")
+    card?.rootView.onPin("second")
+    card?.rootView.onRelease("second")
+    expect(peeked == ["second"] && pinned == ["first"] && unpinned == ["second"] && released == ["second"],
+           "Space, pin, unpin and release act only on the selected roster row")
+    expect(FourStateSessionPolicy.transition(from: .pinned, action: .unpin) == .peeking,
+           "removing a pin keeps the expanded window on loan rather than collapsing it")
+    expect(card?.rootView.aliasEnabled == true && !editingPanel, "inline rename is offered without taking keyboard focus")
+    card?.rootView.onEdit("first")
+    let editor = card?.rootView
+    expect(editor?.editingID == "first" && editingPanel, "only an explicit edit requests a key-capable surface")
+    host.reconcile(desired: [alias.id: false])
+    editor?.onRename("first", "ignored")
+    expect(!host.isActive(alias.id) && availability.last == false && surfaces.activeTokenCount == 1 &&
+           card?.rootView.aliasEnabled == false && card?.rootView.editingID == nil && aliasWrites == 0,
+           "opting out while editing revokes the old submit callback without closing the roster")
+    host.handle(.spaceWillChange)
+    expect(surfaces.activeTokenCount == 0 && opens == closes, "Space change releases the roster without a grace delay")
+    host.handle(.screenSetSettled)
+    move(railPoint)
+    signal?(.input(.otherDown(railPoint, right: true, 3), 0))
+    expect(motion == nil && surfaces.activeTokenCount == 0, "a topology notification cannot end an outstanding Space transition")
+    host.handle(.spaceDidSettle)
+    move(railPoint)
+    signal?(.input(.otherDown(railPoint, right: true, 3), 0))
+    expect(surfaces.activeTokenCount == 1, "a fresh explicit request opens the roster after the Space settles")
+    move(CGPoint(x: 700, y: 550))
+    let oldGrace = clock.lastDelivery
+    host.reconcile(desired: [roster.id: false])
+    oldGrace?()
+    expect(surfaces.activeTokenCount == 0 && opens == closes && motion == nil,
+           "disabling a visible roster cancels the grace lease and dismisses its panel synchronously")
+    targets = []
+    host.shutdown()
+    expect(motion == nil && host.resourceCount(for: .input) == 0 && broadReads == 0,
+           "recall features release their input and never request metadata from unrelated windows")
+}
+
+@MainActor private func checkMenuBarCenter(expect: (Bool, String) -> Void) {
+    guard let spec = FeatureCatalog.specs.first(where: { $0.id == "labs.recall.menuBarCenter" }) else {
+        expect(false, "menu center is registered"); return
+    }
+    func display(_ name: String, _ x: CGFloat) -> ConnectedDisplay {
+        .init(id: name, name: name, frame: CGRect(x: x, y: 0, width: 100, height: 100), isMain: x == 0)
+    }
+    func snapshot(_ id: String, _ display: String, _ state: WindowVisualState, title: String? = nil, alias: String? = nil) -> SessionSnapshot {
+        .init(id: id, pid: .max, bundleID: "fixture.menu", appName: "Fixture App", windowID: nil,
+              windowTitle: title, documentName: nil, sessionAlias: alias, visualState: state,
+              displayID: display, edge: .left, presentation: nil, restoreFrame: nil, markerFrame: nil,
+              isTemporaryOneOff: false, isControllable: true, tint: .blue, material: .glass)
+    }
+    func invoke(_ target: NSObject?, _ action: Selector?, _ item: NSMenuItem?) {
+        guard let target, let action else { return }
+        if NSStringFromSelector(action).hasSuffix(":") { _ = target.perform(action, with: item) }
+        else { _ = target.perform(action) }
+    }
+    func select(_ item: NSMenuItem?) { invoke(item?.target as? NSObject, item?.action, item) }
+    func all(_ items: [NSMenuItem]) -> [NSMenuItem] {
+        items.flatMap { [$0] + all($0.submenu?.items ?? []) }
+    }
+
+    let west = display("West", -100), middle = display("Middle", 0), east = display("East", 100)
+    var displays = [middle], windows: [SessionSnapshot] = []
+    var reads = 0, displayReads = 0, stashSource = "first", stashed: [String] = [], actions: [String] = []
+    let host = FeatureHost(specs: FeatureCatalog.specs, factories: [spec.id: {
+        MenuBarCenterFeature(spec: spec, snapshots: { _ in reads += 1; return windows },
+            displays: { _ in displayReads += 1; return displays }, prepareStash: { _ in
+                let origin = stashSource
+                return { stashed.append(origin) }
+            }, icon: { _ in NSImage(size: NSSize(width: 16, height: 16)) })
+    }], input: InputMonitorService(), presentation: PresentationHost(), snapshots: { _ in [] }, perform: { command in
+        switch command {
+        case .pin(let id, _): actions.append("pin:" + id)
+        case .peek(let id, _): actions.append("peek:" + id)
+        case .release(let id): actions.append("release:" + id)
+        case .unpin(let id): actions.append("unpin:" + id)
+        case .collapseAll(let ids): actions.append("collapse:" + ids.sorted().joined(separator: ","))
+        default: break
+        }
+    })
+    let delegate = AppDelegate(), menu = delegate.makeStatusMenu()
+    host.reconcile(desired: [:])
+    host.handle(.sessionChanged("a"))
+    expect(reads == 0 && displayReads == 0 && !menu.items.contains { $0.title == "No Stashed Windows" },
+           "closed status menu reads no names or topology on activation or inventory notifications")
+    delegate.beginStatusMenu(menu, host: host)
+    expect(menu.items.contains { $0.title == "No Stashed Windows" } &&
+           menu.items.filter { $0.title == L10n.text("menu.expandAll") }.count == 1,
+           "empty menu keeps exactly one Expand All safety action and has an empty-state header")
+    windows = [snapshot("a", "Middle", .stashed, title: "Hidden title", alias: "Favorite"),
+               snapshot("i", "Middle", .idle, title: "Idle fixture")]
+    delegate.endStatusMenu(menu)
+    delegate.beginStatusMenu(menu, host: host)
+    expect(menu.items.contains { $0.title == "1 Stashed Window" } &&
+           !all(menu.items).contains { $0.title.contains("Idle fixture") || $0.title.contains("Hidden title") || $0.title == "Middle" },
+           "one display needs no section header; idle sessions are absent and alias takes precedence")
+    displays = [east, middle, west]
+    windows += [snapshot("b", "West", .peeking, title: "Same"),
+                snapshot("c", "West", .pinned, title: "Same"), snapshot("d", "East", .stashed)]
+    delegate.endStatusMenu(menu)
+    delegate.beginStatusMenu(menu, host: host)
+    let items = menu.items, titles = items.map(\.title)
+    expect(titles.filter { ["East", "West", "Middle"].contains($0) } == ["West", "Middle", "East"] &&
+           titles.contains("4 Stashed Windows"), "status menu groups active homes by logical screen order")
+    let primary = items.first { !$0.isAlternate && $0.title.contains("Same") && $0.title.contains("#1") }
+    let pinned = items.first { !$0.isAlternate && $0.title.contains("Same") && $0.title.contains("#2") }
+    let alternate = items.first { $0.isAlternate && $0.title.contains("Same") && $0.title.contains("#2") }
+    expect(primary?.image?.size == NSSize(width: 16, height: 16) && primary?.title.contains("Left") == true &&
+           pinned?.title.contains("Pinned") == true && alternate?.keyEquivalentModifierMask.contains(.option) == true,
+           "rows include icon, edge, duplicate ordinal, pin state and an Option-release alternate")
+    select(primary); select(alternate)
+    let group = items.first { $0.title == "Window Actions" }?.submenu?.items
+        .first { $0.title.contains("Same") && $0.title.contains("#2") }?.submenu?.items
+    select(group?.first { $0.title == "Peek" }); select(group?.first { $0.title == "Unpin" })
+    select(items.first { $0.title == "Collapse All Expanded" })
+    expect(actions == ["pin:b", "release:c", "peek:c", "unpin:c", "collapse:b,c"],
+           "row, alternate, explicit submenu and bulk commands carry the intended window IDs")
+    stashSource = "second"
+    let readsWhenOpened = reads
+    delegate.beginStatusMenu(menu, host: host)
+    expect(reads == readsWhenOpened, "re-entering the same opening does not resample or retarget it")
+    select(items.first { $0.title == "Stash Focused Window Once" })
+    expect(stashed == ["first"], "one-off uses the focus captured before the status menu action")
+    let retired = alternate?.target as? NSObject, selector = alternate?.action
+    windows = (0..<20).map { snapshot(String(format: "%02d", $0), "West", .stashed, title: "Overflow \($0)") }
+    delegate.endStatusMenu(menu)
+    delegate.beginStatusMenu(menu, host: host)
+    let overflow = menu.items.first { $0.title == "More…" }?.submenu?.items ?? []
+    expect(menu.items.filter { !$0.isAlternate && $0.title.contains("Overflow ") }.count == 15 &&
+           overflow.filter { !$0.isAlternate && $0.title.contains("Overflow ") }.count == 5,
+           "a large inventory exposes fifteen inline windows and keeps the remainder in More")
+    delegate.endStatusMenu(menu)
+    let readsAtClose = reads
+    expect(reads == readsAtClose && menu.items.map(\.title).filter { !$0.isEmpty } ==
+           [L10n.menuSettings, L10n.text("menu.expandAll"), L10n.menuQuit],
+           "the closed status menu discards private inventory and retains only its core safety actions")
+    let lastClosedCount = actions.count
+    select(overflow.first { !$0.isAlternate && $0.action != nil })
+    expect(actions.count == lastClosedCount, "a retained overflow item cannot act after its own status menu closes")
+    host.reconcile(desired: [spec.id: false])
+    expect(host.menuBarItems().isEmpty && reads == readsAtClose, "disabled menu center contributes nothing and does not read metadata")
+    host.reconcile(desired: [:])
+    invoke(retired, selector, alternate)
+    expect(actions.count == 5 && host.resourceCount(for: .timer) == 0 &&
+           host.resourceCount(for: .input) == 0 && host.resourceCount(for: .presentation) == 0,
+           "retained actions cannot cross deactivation; no panel, timer or input monitor is owned by inventory menus")
+    host.shutdown()
+}
+
+@MainActor private func checkQuickRecall(at url: URL, expect: @escaping (Bool, String) -> Void) {
+    let hud = FeatureCatalog.quickHud, slots = FeatureCatalog.targetedPeek, alias = FeatureCatalog.sessionAlias
+    let settings = SettingsRepository(at: url), mods = NSEvent.ModifierFlags.command.rawValue
+    func chord(_ key: Int64) -> RawJSONObject { .object(["mods": .integer(Int64(mods)), "key": .integer(key)]) }
+    let slotConfig = RawJSONObject.object(["slot1": chord(12)])
+    settings.update {
+        $0.labConfigs[hud.id] = .object(["chord": chord(13)])
+        $0.labConfigs[slots.id] = slotConfig
+    }
+    var signal: ((InputMonitorService.Signal) -> Void)?
+    let input = InputMonitorService(sources: .init(tap: { sink in
+        signal = sink
+        return .init(enable: {}, remove: { signal = nil })
+    }, fallback: { _ in {} }, pointer: { _ in {} }, flags: { 0 }, secure: { false }))
+    func key(_ code: UInt16) { signal?(.input(.keyDown(code, mods, 1), mods)) }
+    let screen = CGRect(x: -1200, y: 400, width: 1200, height: 800)
+    let display = ConnectedDisplay(id: "fixture-west", name: "West", frame: screen, isMain: false)
+    func snapshot(_ id: String, _ state: WindowVisualState = .stashed) -> SessionSnapshot {
+        .init(id: id, pid: .max, bundleID: "fixture.recall", appName: "Fixture", windowID: nil,
+              windowTitle: id, documentName: nil, sessionAlias: nil, visualState: state, displayID: display.id,
+              edge: .left, presentation: nil, restoreFrame: nil, markerFrame: nil, isTemporaryOneOff: false,
+              isControllable: true, tint: .blue, material: .glass)
+    }
+    var windows = [snapshot("alpha"), snapshot("bravo")]
+    var metadataReads = 0, prior = "A", stashSources: [String] = [], restores = 0, ownsKey = true
+    var opens = 0, closes = 0, actions: [String] = []
+    let surfaces = PresentationHost(presentSurface: { intent in
+        if case let .panel(frame, ignores, acceptsKey) = intent.placement {
+            expect(intent.surfaceID == .quickRecallHud && acceptsKey && !ignores && screen.contains(frame)
+                && frame.width == 520 && frame.height <= 420, "Quick Recall requests one keyboard panel on the pointer display")
+        } else { expect(false, "Quick Recall requests a panel, not a popover") }
+        opens += 1
+        return { closes += 1 }
+    })
+    weak var feature: QuickRecallHUDFeature?
+    weak var targeted: TargetedPeekFeature?
+    let host = FeatureHost(specs: FeatureCatalog.specs, factories: [
+        hud.id: {
+            let item = QuickRecallHUDFeature(spec: hud, snapshots: { metadataReads += 1; return windows },
+                displays: { [display] }, pointerScreen: { screen }, toAppKit: { $0 }, captureOrigin: { _ in
+                    let atOpen = prior
+                    return .init(stashFocused: { stashSources.append(atOpen) }, restore: { restores += 1 })
+                }, targeted: { targeted }, ownsKey: { _ in ownsKey })
+            feature = item
+            return item
+        }, slots.id: {
+            let item = TargetedPeekFeature(spec: slots)
+            targeted = item
+            return item
+        }, alias.id: { SessionAliasFeature(spec: alias) }
+    ], input: input, presentation: surfaces, snapshots: { enriched in
+        if enriched { metadataReads += 1 }
+        return windows
+    }, perform: { command in
+        switch command {
+        case .peek(let id, _): actions.append("peek:" + id)
+        case .collapse(let id, _): actions.append("collapse:" + id)
+        case .pin(let id, _): actions.append("pin:" + id)
+        case .setSessionAlias(let id, let value): actions.append("alias:" + id + ":" + (value ?? ""))
+        case .release(let id): actions.append("release:" + id)
+        default: break
+        }
+    }, settings: settings)
+    input.start()
+    defer { host.shutdown(); input.stop() }
+    host.reconcile(desired: [slots.id: true])
+    host.handle(.sessionChanged("alpha"))
+    expect(host.isActive(slots.id) && host.resourceCount(for: .hotkey) == 2 && metadataReads == 0,
+           "configured HUD and slot chords require no inventory metadata before opening")
+    key(13)
+    guard let model = feature?.model else { expect(false, "HUD shortcut opens its model"); return }
+    expect(opens == 1 && metadataReads > 0 && surfaces.activeTokenCount == 1, "HUD metadata belongs to its visible surface")
+    model.action(.select("bravo")); model.action(.peek)
+    model.action(.select("alpha"))
+    model.action(.bind(1, to: "bravo"))
+    model.action(.select("bravo"))
+    expect(actions == ["peek:bravo"] && surfaces.activeTokenCount == 1 &&
+           settings.document.labConfigs[slots.id] == slotConfig, "peeking keeps HUD open and slot ownership is not persisted")
+    model.action(.editAlias); model.action(.saveAlias("Fixture alias"))
+    expect(actions.last == "alias:bravo:Fixture alias", "an active alias child allows edits to the selected session only")
+    model.action(.dismiss)
+    expect(restores == 1 && surfaces.activeTokenCount == 0, "Escape restores the opening focus only for the current HUD")
+    let readsAfterClose = metadataReads
+    key(12)
+    windows = [snapshot("alpha"), snapshot("bravo", .peeking)]
+    host.handle(.sessionChanged("bravo"))
+    key(12)
+    expect(Array(actions.suffix(2)) == ["peek:bravo", "collapse:bravo"] && readsAfterClose == metadataReads,
+           "slot shortcuts toggle the exact session while closed without window metadata")
+    windows = [snapshot("alpha"), snapshot("bravo", .pinned)]
+    let beforePin = actions.count
+    key(12)
+    expect(actions.count == beforePin, "a targeted slot does not collapse a pinned window")
+    windows = [snapshot("alpha"), snapshot("replacement")]
+    host.handle(.sessionEnded("bravo"))
+    key(12)
+    expect(actions.count == beforePin, "a replacement never inherits a retired slot binding")
+    key(13)
+    ownsKey = false
+    feature?.model?.action(.dismiss)
+    expect(restores == 1 && surfaces.activeTokenCount == 0, "dismissal cannot steal focus after another app takes it")
+    ownsKey = true
+    windows = []
+    prior = "B"; key(13); prior = "C"
+    feature?.model?.action(.stashFocused)
+    expect(stashSources == ["B"], "empty-state stash uses the origin captured before opening")
+    if feature?.model != nil { feature?.model?.action(.dismiss) }
+    windows = [snapshot("alpha"), snapshot("bravo")]
+    key(13)
+    guard let live = feature?.model else { expect(false, "HUD reopens for navigation"); return }
+    live.query = "brav"
+    expect(live.rows.map(\.id) == ["bravo"] && live.selected == 0, "editing the query selects the first filtered window")
+    live.action(.editAlias)
+    host.reconcile(desired: [slots.id: true, alias.id: false])
+    live.action(.saveAlias("Late alias"))
+    expect(actions.last != "alias:bravo:Late alias", "a pending alias edit cannot commit after its own feature turns off")
+    windows = [snapshot("alpha")]
+    host.handle(.sessionEnded("bravo"))
+    live.action(.release)
+    expect(live.rows.isEmpty && live.selected == nil, "removing the only matching window clears HUD selection")
+    live.query = ""
+    let beforeOpen = restores
+    live.action(.digit(1))
+    expect(actions.last == "pin:alpha" && surfaces.activeTokenCount == 0 && restores == beforeOpen,
+           "direct selection pins the matching live window without restoring the old app over it")
+    key(13)
+    host.handle(.spaceWillChange)
+    host.handle(.screenSetSettled)
+    key(13)
+    expect(surfaces.activeTokenCount == 0 && restores == beforeOpen, "a Space transition dismisses the HUD and blocks reopening")
+    host.handle(.spaceDidSettle)
+    key(13)
+    signal?(.input(.leftDown(.zero, 2), 0))
+    expect(surfaces.activeTokenCount == 0 && restores == beforeOpen, "clicking outside dismisses without stealing focus")
+    key(13)
+    signal?(.input(.leftDown(CGPoint(x: -600, y: 900), 3), 0))
+    expect(surfaces.activeTokenCount == 1, "a click delivered late uses its event location, not a newer outside pointer")
+    signal?(.input(.otherDown(CGPoint(x: -600, y: 900), right: true, 4), 0))
+    expect(surfaces.activeTokenCount == 1, "a secondary click inside the HUD uses its recorded location too")
+    signal?(.input(.otherDown(.zero, right: false, 5), 0))
+    expect(surfaces.activeTokenCount == 0, "a middle click outside the HUD dismisses the same opening")
+    key(13)
+    guard let old = feature?.model else { expect(false, "HUD opens before parent revocation"); return }
+    host.reconcile(desired: [hud.id: false, slots.id: true])
+    let count = actions.count, readsAtPause = metadataReads
+    old.action(.open); key(12); key(13)
+    expect(!host.isActive(slots.id) && host.resourceCount(for: .hotkey) == 0 &&
+           host.resourceCount(for: .input) == 0 && host.resourceCount(for: .timer) == 0 &&
+           surfaces.activeTokenCount == 0 && opens == closes && metadataReads == readsAtPause && actions.count == count,
+           "turning off the HUD closes its panel, releases parent and child resources, and rejects stale input")
+    host.reconcile(desired: [slots.id: true])
+    old.action(.open); key(12)
+    expect(actions.count == count && metadataReads == readsAtPause && host.resourceCount(for: .hotkey) == 2,
+           "reactivation restores configured chords but neither a stale HUD nor an ephemeral slot target")
 }

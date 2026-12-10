@@ -23,6 +23,9 @@ final class SessionChromePresenter {
     let marker = StashMarkerWindow()
     let pinWindow = StashPinWindow()
     let effects = StashEffectOverlay()
+    var prefersRosterHover = false {
+        didSet { if prefersRosterHover && !oldValue { cancelHover() } }
+    }
     var markerSuppressed = false
     var windowHiddenForSpace = false
     var clickCollapseLockActive = false
@@ -314,7 +317,7 @@ extension StashSession {
     /// Marker and merged hover share admission and revision ownership. The
     /// merged rail owns its own suppression and per-visit click lock.
     func canBeginHoverReveal(merged: Bool = false) -> Bool {
-        acceptsPresentationRequests && !recoveryEpochActive && !presentationRequests.hasOutstandingRequest
+        !chrome.prefersRosterHover && acceptsPresentationRequests && !recoveryEpochActive && !presentationRequests.hasOutstandingRequest
             && HoverRevealPolicy.shouldBegin(phase: phase, isBusy: busy,
                 markerSuppressed: !merged && markerSuppressed, clickLocked: !merged && clickCollapseLockActive,
                 buttonPressed: NSEvent.pressedMouseButtons != 0)

@@ -65,7 +65,7 @@ final class AppActivationRouter {
             let height = DisplayCatalog.primaryHeight(screens: NSScreen.screens)
             StashDock.noteMouseDown(at: CGPoint(x: point.x, y: StashGeometryPolicy.appKitOriginY(
                 quartzY: point.y, height: 1, primaryHeight: height)))
-        case let .otherDown(timestamp):
+        case let .otherDown(_, _, timestamp):
             commandTabIntent.cancel(timestamp: timestamp)
             noteFrontmostInteraction()
         case let .keyDown(code, flags, timestamp):

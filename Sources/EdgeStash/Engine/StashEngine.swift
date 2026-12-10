@@ -93,6 +93,8 @@ final class StashEngine {
         seam.featureSegments = { [weak self] in MainActor.assumeIsolated { self?.featureHost.seamApproachSegments() ?? [] } }
         activation.onOpenGroup = { [weak self] in self?.applyPresentationCommand($0, expanded: true, source: .dock) }
         activation.onLaunch = { [weak self] in self?.recoverAfterLaunch($0) }
+        capture.pocketIsActive = { [weak self] in MainActor.assumeIsolated {
+            self?.featureHost.isActive(FeatureCatalog.insetPocket.id) == true } }
         capture.onMouseUp = { [weak self] in
             guard let self else { return }
             self.seam.reevaluate(rearm: true)

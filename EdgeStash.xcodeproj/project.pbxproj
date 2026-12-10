@@ -96,6 +96,16 @@
 		D55000000000000000000003 /* ShortcutsSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D55100000000000000000003 /* ShortcutsSettingsView.swift */; };
 		D55000000000000000000002 /* DisplaysSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D55100000000000000000002 /* DisplaysSettingsView.swift */; };
 		D55000000000000000000001 /* GeneralSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D55100000000000000000001 /* GeneralSettingsView.swift */; };
+		D61000000000000000000001 /* InsetPocketFeature.swift in Sources */ = {isa = PBXBuildFile; fileRef = D61100000000000000000001 /* InsetPocketFeature.swift */; };
+		D61000000000000000000002 /* InsetPocketView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D61100000000000000000002 /* InsetPocketView.swift */; };
+		D61000000000000000000003 /* DirectionalThrowFeature.swift in Sources */ = {isa = PBXBuildFile; fileRef = D61100000000000000000003 /* DirectionalThrowFeature.swift */; };
+		D62000000000000000000001 /* HoverRosterFeature.swift in Sources */ = {isa = PBXBuildFile; fileRef = D62100000000000000000001 /* HoverRosterFeature.swift */; };
+		D62000000000000000000002 /* HoverRosterView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D62100000000000000000002 /* HoverRosterView.swift */; };
+		D62000000000000000000003 /* SessionAliasFeature.swift in Sources */ = {isa = PBXBuildFile; fileRef = D62100000000000000000003 /* SessionAliasFeature.swift */; };
+		D63000000000000000000001 /* MenuBarCenterFeature.swift in Sources */ = {isa = PBXBuildFile; fileRef = D63100000000000000000001 /* MenuBarCenterFeature.swift */; };
+		D64000000000000000000001 /* QuickRecallHUDFeature.swift in Sources */ = {isa = PBXBuildFile; fileRef = D64100000000000000000001 /* QuickRecallHUDFeature.swift */; };
+		D64000000000000000000002 /* QuickRecallHUDView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D64100000000000000000002 /* QuickRecallHUDView.swift */; };
+		D64000000000000000000003 /* TargetedPeekFeature.swift in Sources */ = {isa = PBXBuildFile; fileRef = D64100000000000000000003 /* TargetedPeekFeature.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -197,6 +207,16 @@
 		D55100000000000000000003 /* ShortcutsSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShortcutsSettingsView.swift; sourceTree = "<group>"; };
 		D55100000000000000000002 /* DisplaysSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DisplaysSettingsView.swift; sourceTree = "<group>"; };
 		D55100000000000000000001 /* GeneralSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GeneralSettingsView.swift; sourceTree = "<group>"; };
+		D61100000000000000000001 /* InsetPocketFeature.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InsetPocketFeature.swift; sourceTree = "<group>"; };
+		D61100000000000000000002 /* InsetPocketView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InsetPocketView.swift; sourceTree = "<group>"; };
+		D61100000000000000000003 /* DirectionalThrowFeature.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DirectionalThrowFeature.swift; sourceTree = "<group>"; };
+		D62100000000000000000001 /* HoverRosterFeature.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HoverRosterFeature.swift; sourceTree = "<group>"; };
+		D62100000000000000000002 /* HoverRosterView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HoverRosterView.swift; sourceTree = "<group>"; };
+		D62100000000000000000003 /* SessionAliasFeature.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionAliasFeature.swift; sourceTree = "<group>"; };
+		D63100000000000000000001 /* MenuBarCenterFeature.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MenuBarCenterFeature.swift; sourceTree = "<group>"; };
+		D64100000000000000000001 /* QuickRecallHUDFeature.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuickRecallHUDFeature.swift; sourceTree = "<group>"; };
+		D64100000000000000000002 /* QuickRecallHUDView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuickRecallHUDView.swift; sourceTree = "<group>"; };
+		D64100000000000000000003 /* TargetedPeekFeature.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TargetedPeekFeature.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -410,6 +430,11 @@
 		D45200000000000000000001 /* Labs */ = {
 			isa = PBXGroup;
 			children = (
+				D61200000000000000000001 /* InsetPocket */,
+				D61200000000000000000002 /* DirectionalThrow */,
+				D62200000000000000000001 /* HoverRoster */,
+				D63200000000000000000001 /* MenuBarCenter */,
+				D64200000000000000000001 /* QuickRecallHUD */,
 				D45200000000000000000002 /* PerfRecorder */,
 			);
 			path = Labs;
@@ -433,6 +458,51 @@
 				D55100000000000000000004 /* GeneralSettingsModel.swift */,
 			);
 			path = ViewModels;
+			sourceTree = "<group>";
+		};
+		D61200000000000000000001 /* InsetPocket */ = {
+			isa = PBXGroup;
+			children = (
+				D61100000000000000000001 /* InsetPocketFeature.swift */,
+				D61100000000000000000002 /* InsetPocketView.swift */,
+			);
+			path = InsetPocket;
+			sourceTree = "<group>";
+		};
+		D61200000000000000000002 /* DirectionalThrow */ = {
+			isa = PBXGroup;
+			children = (
+				D61100000000000000000003 /* DirectionalThrowFeature.swift */,
+			);
+			path = DirectionalThrow;
+			sourceTree = "<group>";
+		};
+		D62200000000000000000001 /* HoverRoster */ = {
+			isa = PBXGroup;
+			children = (
+				D62100000000000000000001 /* HoverRosterFeature.swift */,
+				D62100000000000000000002 /* HoverRosterView.swift */,
+				D62100000000000000000003 /* SessionAliasFeature.swift */,
+			);
+			path = HoverRoster;
+			sourceTree = "<group>";
+		};
+		D63200000000000000000001 /* MenuBarCenter */ = {
+			isa = PBXGroup;
+			children = (
+				D63100000000000000000001 /* MenuBarCenterFeature.swift */,
+			);
+			path = MenuBarCenter;
+			sourceTree = "<group>";
+		};
+		D64200000000000000000001 /* QuickRecallHUD */ = {
+			isa = PBXGroup;
+			children = (
+				D64100000000000000000001 /* QuickRecallHUDFeature.swift */,
+				D64100000000000000000002 /* QuickRecallHUDView.swift */,
+				D64100000000000000000003 /* TargetedPeekFeature.swift */,
+			);
+			path = QuickRecallHUD;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -556,6 +626,16 @@
 				D44000000000000000000001 /* FeatureContracts.swift in Sources */,
 				D44000000000000000000002 /* FeatureHost.swift in Sources */,
 				D45000000000000000000001 /* CoreMergeFeature.swift in Sources */,
+				D61000000000000000000001 /* InsetPocketFeature.swift in Sources */,
+				D61000000000000000000002 /* InsetPocketView.swift in Sources */,
+				D61000000000000000000003 /* DirectionalThrowFeature.swift in Sources */,
+				D62000000000000000000001 /* HoverRosterFeature.swift in Sources */,
+				D62000000000000000000002 /* HoverRosterView.swift in Sources */,
+				D62000000000000000000003 /* SessionAliasFeature.swift in Sources */,
+				D63000000000000000000001 /* MenuBarCenterFeature.swift in Sources */,
+				D64000000000000000000001 /* QuickRecallHUDFeature.swift in Sources */,
+				D64000000000000000000002 /* QuickRecallHUDView.swift in Sources */,
+				D64000000000000000000003 /* TargetedPeekFeature.swift in Sources */,
 				D45000000000000000000002 /* PerfRecorderFeature.swift in Sources */,
 				D45000000000000000000003 /* LabsSettingsModel.swift in Sources */,
 				D55000000000000000000007 /* ShortcutsSettingsModel.swift in Sources */,

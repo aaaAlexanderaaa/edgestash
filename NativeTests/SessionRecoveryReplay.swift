@@ -109,7 +109,8 @@ final class FakeWindowSurface: WindowSurfacePort {
     var windowID: UInt32 = 42
     func allWindows() -> [StashRecoverySurface]? { [.init(windowID: windowID, pid: pid, alpha: observedAlpha)] }
     func recoverySnapshot() -> [StashRecoverySurface]? { allWindows() }
-    func onScreenWindows() -> [WindowSurfaceHit]? { [] }
+    var hits: [WindowSurfaceHit] = []
+    func onScreenWindows() -> [WindowSurfaceHit]? { hits }
     func invalidateRecoverySnapshot() {}
     func setAlpha(windowID: UInt32, alpha: Float) -> Bool { self.windowID == windowID }
     func belongsToProcess(windowID: UInt32, pid: pid_t) -> Bool { self.windowID == windowID && self.pid == pid }
@@ -741,6 +742,51 @@ private func runObserverReplay(_ expect: (Bool, String) -> Void) {
     expect(placed && world.control.frameWrites > old, "the actual animator's terminal write uses its session control port")
 }
 
+private func runPocketArbitrationReplay(_ expect: (Bool, String) -> Void) {
+    let world = ReplayWorld.shared, subject = outer("test.pocket.arbitration")
+    let settings = SettingsRepository(at: PreferenceStore.fileURL.deletingLastPathComponent().appendingPathComponent("pocket-test/store.json"))
+    settings.document.apps[subject.bundleID] = AppStashProfile(stashOn: true)
+    subject.phase = .idle
+    let inventory = WindowInventoryService(services: world.services, environmentGate: world.gate, settings: settings)
+    inventory.sessions = [subject]
+    let frame = world.control.currentFrame, down = CGPoint(x: frame.midX, y: frame.midY)
+    let up = CGPoint(x: frame.minX + 32, y: frame.midY)
+    world.surface.hits = [.init(windowID: 42, pid: subject.pid, frame: frame)]
+    var emit: ((InputMonitorService.Signal) -> Void)?
+    let input = InputMonitorService(sources: .init(tap: { emit = $0; return .init(enable: {}, remove: {}) },
+        fallback: { _ in {} }, pointer: { _ in {} }, flags: { 0 }, secure: { false }))
+    let capture = CaptureGestureController(inventory: inventory, input: input, settings: settings, services: world.services)
+    let shift = NSEvent.ModifierFlags.shift.rawValue
+    var active = true
+    capture.pocketIsActive = { active }
+    capture.start(); input.start()
+    defer { capture.stop(); input.stop(); world.surface.hits = [] }
+
+    emit?(.input(.leftDown(down, 1), shift))
+    emit?(.input(.keyDown(53, shift, 2), shift))
+    emit?(.input(.flagsChanged(56, 0, 3), 0))
+    emit?(.input(.leftUp(up, 4), 0))
+    expect(capture.gesture == nil && capture.retry == nil && subject.isIdle,
+           "cancelling a Shift pocket on a listed window cannot submit a second passive stash")
+
+    emit?(.input(.leftDown(down, 5), 0))
+    expect(capture.gesture?.session === subject, "ordinary listed-window drags retain passive capture")
+    emit?(.input(.flagsChanged(56, shift, 6), shift))
+    emit?(.input(.flagsChanged(56, 0, 7), 0))
+    emit?(.input(.leftUp(up, 8), 0))
+    expect(capture.gesture == nil && capture.retry == nil, "Shift claimed mid-drag cannot fall back on release")
+
+    active = false
+    emit?(.input(.leftDown(down, 9), shift))
+    emit?(.input(.leftUp(up, 10), shift))
+    let retry = capture.retry
+    expect(retry != nil && capture.gesture?.session === subject, "Lab OFF retains the ordinary delayed passive capture")
+    active = true
+    emit?(.input(.flagsChanged(56, 0, 11), 0))
+    emit?(.input(.flagsChanged(56, shift, 12), shift))
+    expect(capture.retry == nil && retry?.isCancelled == true, "a Shift claim retires a pending passive geometry retry")
+}
+
 private func runEngineServiceReplay(_ expect: (Bool, String) -> Void) {
     var send: ((InputMonitorService.Signal) -> Void)?
     var fallback: ((InputMonitorService.Signal) -> Void)?
@@ -816,9 +862,18 @@ private func runEngineServiceReplay(_ expect: (Bool, String) -> Void) {
     send?(.input(.keyDown(39, 0, 0), 0))
     send?(.input(.keyDown(39, capsCommand, 0), capsCommand))
     expect(invocations == 1, "a shared Lab chord requires its key and normalizes unrelated modifier flags")
+    if let press = CGEvent(keyboardEventSource: nil, virtualKey: 39, keyDown: true) {
+        press.flags = .maskCommand
+        for repeatFlag in [0, 1, 1, 0] {
+            press.setIntegerValueField(.keyboardEventAutorepeat, value: Int64(repeatFlag))
+            if let event = InputMonitorService.tapSignal(type: .keyDown, event: press) { send?(event) }
+        }
+        expect(invocations == 3, "held Lab chords act once per physical press, not per system repeat")
+    } else { expect(false, "synthetic key event available") }
+    let beforeRevocation = invocations
     input.unsubscribe(lease)
     send?(.input(.keyDown(39, capsCommand, 0), capsCommand))
-    expect(invocations == 1, "a revoked Lab chord cannot fire on the existing input stream")
+    expect(invocations == beforeRevocation, "a revoked Lab chord cannot fire on the existing input stream")
     events.removeAll()
 
     let shift = NSEvent.ModifierFlags.shift.rawValue
@@ -1638,7 +1693,7 @@ private func runEngineServiceReplay(_ expect: (Bool, String) -> Void) {
                 settings.update { $0.enabledLabs.merge(changes, uniquingKeysWith: { _, new in new }) }
                 host.reconcile(desired: settings.document.enabledLabs)
             }
-            set([parent: false, child: true])
+            set([parent: false, child: true, FeatureCatalog.menuBarCenter.id: false])
             expect(host.menuBarItems().isEmpty && !recorder.inspecting
                    && host.settingsView(for: child, context: .init(settings: settings)) == nil,
                    "an off parent contributes no recorder menu, refresh or settings view")
@@ -1692,6 +1747,7 @@ private func runEngineServiceReplay(_ expect: (Bool, String) -> Void) {
         runFourStateReplay(expect)
         runInventoryReplay(expect)
         runObserverReplay(expect)
+        runPocketArbitrationReplay(expect)
         runEngineServiceReplay(expect)
         report()
         if !failures.isEmpty { exit(1) }

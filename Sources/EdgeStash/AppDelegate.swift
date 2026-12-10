@@ -25,8 +25,9 @@ enum EdgeAlert {
     }
 }
 
-final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var contributedItems: [NSMenuItem] = []
+    private weak var trackingMenu: NSMenu?
     private var statusItem: NSStatusItem?
     private var settingsWindow: NSWindow?
     private let access = AccessibilityGrant()
@@ -173,8 +174,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             host.onChange = { [weak self, weak host] in
                 guard let host else { return }
                 NotificationCenter.default.post(name: LabsSettingsModel.hostDidChange, object: host)
-                guard let self, let menu = self.statusItem?.menu else { return }
-                self.refreshFeatureItems(in: menu, from: host)
+                // Never resolve a new focus target or refresh private titles behind a closed menu.
+                self?.trackingMenu?.cancelTrackingWithoutAnimation()
             }
         }
         engine = result
@@ -260,19 +261,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                     } else {
                         button.title = "EdgeStash"
                     }
+                    button.target = self
+                    button.action = #selector(openStatusMenu(_:))
+                    button.sendAction(on: [.leftMouseDown, .rightMouseDown])
                 }
-                item.menu = makeStatusMenu()
                 statusItem = item
             }
         } else if let item = statusItem {
             NSStatusBar.system.removeStatusItem(item)
             statusItem = nil
-            contributedItems.removeAll()
+            trackingMenu?.cancelTrackingWithoutAnimation()
         }
     }
 
-    func menuNeedsUpdate(_ menu: NSMenu) {
-        MainActor.assumeIsolated { refreshFeatureItems(in: menu, from: engine?.featureHost) }
+    @MainActor @objc private func openStatusMenu(_ button: NSStatusBarButton) {
+        guard trackingMenu == nil else { return }
+        let menu = makeStatusMenu()
+        beginStatusMenu(menu, host: engine?.featureHost)
+        button.highlight(true)
+        defer { button.highlight(false); endStatusMenu(menu) }
+        let y = button.isFlipped ? button.bounds.maxY : button.bounds.minY
+        menu.popUp(positioning: nil, at: CGPoint(x: button.bounds.minX, y: y), in: button)
+    }
+
+    @MainActor func beginStatusMenu(_ menu: NSMenu, host: FeatureHost?) {
+        guard trackingMenu == nil else { return }
+        trackingMenu = menu
+        refreshFeatureItems(in: menu, from: host)
+    }
+
+    @MainActor func endStatusMenu(_ menu: NSMenu) {
+        guard trackingMenu === menu else { return }
+        trackingMenu = nil
+        MenuBarCenterFeature.revokeActions(in: contributedItems)
+        refreshFeatureItems(in: menu, from: nil)
     }
 
     @MainActor func refreshFeatureItems(in menu: NSMenu, from host: FeatureHost?) {
@@ -288,12 +310,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     func makeStatusMenu() -> NSMenu {
         let menu = NSMenu()
-        menu.delegate = self
         menu.addItem(NSMenuItem(title: L10n.menuSettings, action: #selector(showSettings), keyEquivalent: ","))
         menu.addItem(NSMenuItem(title: L10n.text("menu.expandAll"), action: #selector(expandAllStashes), keyEquivalent: ""))
         menu.addItem(NSMenuItem.separator())
         menu.addItem(NSMenuItem(title: L10n.menuQuit, action: #selector(quitApp), keyEquivalent: "q"))
-        menuNeedsUpdate(menu)
         return menu
     }
 
