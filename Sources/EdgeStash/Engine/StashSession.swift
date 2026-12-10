@@ -17,7 +17,29 @@ final class StashSession {
     let seamTransport: SeamTransportExecutor
     let chrome = SessionChromePresenter()
     let leaveWatcher = ExpandedLeaveWatcher()
-    var sessionAlias: String?
+    private(set) var sessionAlias: String?
+    private var identity: (generation: UInt, title: String?, document: String?)?
+    var visualState: WindowVisualState {
+        switch phase {
+        case .idle, .captured: return .idle
+        case .collapsed: return .stashed
+        case .expanded: return isPinned ? .pinned : .peeking
+        }
+    }
+    func invalidateSnapshotMetadata() { identity = nil }
+    func snapshotMetadata() -> (title: String?, document: String?)? {
+        guard !awaitingWindowControl else { return nil }
+        if identity?.generation != windowBindingGeneration {
+            identity = (windowBindingGeneration, binding.readWindowTitle(), binding.readDocumentName())
+        }
+        return identity.map { ($0.title, $0.document) }
+    }
+    func setAlias(_ alias: String?) {
+        let value = FourStateSessionPolicy.sessionAlias(alias, in: visualState)
+        guard sessionAlias != value else { return }
+        sessionAlias = value
+        notifyChanged()
+    }
     var preferredOrder: UInt64 = 0
     var recoveryEpochActive = false
     var pendingScreenSetRecovery: ScreenSetRecoveryIntent?
@@ -28,6 +50,10 @@ final class StashSession {
 
     var phase: StashSessionPhase = .idle {
         willSet { dispatchPrecondition(condition: .onQueue(.main)) }
+        didSet {
+            if phase != oldValue { invalidateSnapshotMetadata() }
+            if phase == .idle { sessionAlias = nil }
+        }
     }
     var edge: DisplayEdge?
     var rescueVisibleFrame: CGRect?
@@ -53,7 +79,7 @@ final class StashSession {
                                    edge: edge.rawValue, preferredWidth: size?.width,
                                    preferredHeight: size?.height, relativeY: preferredRelativeY)
     }
-    var mergeID: String { String(describing: ObjectIdentifier(self)) }
+    let mergeID = UUID().uuidString
     var onEnded: ((StashSession, SessionLifecyclePolicy.Event) -> Void)?
     var onChanged: ((StashSession) -> Void)?
     var onCollapsed: ((StashSession) -> Void)?
@@ -106,8 +132,13 @@ final class StashSession {
         chrome.tearDown()
     }
 
-    func markTemporary() {
-        isTemporary = true
+    func markTemporary() { isTemporary = true }
+
+    func releaseToDesktop() {
+        guard !awaitingWindowControl, !environmentGate.state.blocksUserGeometry, ownsWindowPresentation,
+              !isIdle || !hasPendingWriteConfirmation else { return }
+        if let windowID { environmentGate.onForgetPlacement?(windowID, bundleID, false) }
+        shutdown(event: .visibleFallback)
     }
 
     func toggleFromShortcut() {
@@ -240,16 +271,14 @@ final class StashSession {
     }
 
     func togglePin() {
-        guard !awaitingWindowControl, !busy, isExpanded || isPinned else { return }
+        guard !awaitingWindowControl, !busy,
+              let next = FourStateSessionPolicy.transition(from: visualState, action: isPinned ? .unpin : .pin),
+              isExpanded else { return }
         cancelPendingRecovery()
         presentationRequests.discardPending()
         focusReturn.cancel()
-        isPinned.toggle()
-        if isPinned {
-            leaveWatcher.stop()
-        } else {
-            startLeaveWatch()
-        }
+        isPinned = next.isPinned
+        if isPinned { leaveWatcher.stop() } else { startLeaveWatch() }
         refreshPinControl()
         notifyChanged()
     }
@@ -333,10 +362,8 @@ final class StashSession {
                 break
             }
         }
-        if isTemporary, !preservingRecovery, pendingVisibleFallbackOrigin == nil,
-           !TemporaryShortcutPolicy.shouldKeepAfterIdle(
-            stashActive: Preferences.shared.stashActive(bundleID: bundleID)
-        ) {
+        if isTemporary, !preservingRecovery, restorationSettled || !owned {
+            if binding.observer != nil { uninstallObserver() }
             isTemporary = false
             ignoringGeometryNotifications = false
             onEnded?(self, event)
@@ -373,6 +400,7 @@ final class StashSession {
     ) -> Bool {
         diagnose("session.capture-request", ["targetDisplay": display.id, "targetEdge": edge.rawValue])
         guard !environmentGate.state.blocksUserGeometry, !awaitingWindowControl,
+              FourStateSessionPolicy.transition(from: visualState, action: .stash) == .stashed,
               StashSessionPolicy.phase(after: .capture, from: phase) == .captured else { return false }
         cancelPendingRecovery()
         windowHiddenForSpace = false
@@ -535,41 +563,27 @@ final class StashSession {
     func diagnose(_ event: String, _ fields: @autoclosure () -> [String: Any] = [:]) {
         guard StashDiagnostics.isEnabled else { return }
         var row = fields()
-        row["app"] = bundleID
-        row["session"] = mergeID
-        row["pid"] = pid
-        row["subjectLaunch"] = processLaunchDate?.timeIntervalSince1970 ?? -1
-        row["window"] = windowID ?? 0
-        row["ax"] = String(CFHash(windowElement))
-        row["phase"] = String(describing: phase)
-        row["display"] = displayID ?? "none"
-        row["edge"] = edge?.rawValue ?? 0
-        row["presentation"] = presentation.map { String(describing: $0) } ?? "none"
-        row["pinned"] = isPinned
-        row["busy"] = busy
-        row["desiredExpanded"] = desiredPresentationIsExpanded
-        row["requestRevision"] = presentationRequests.revision
-        row["presentationOperation"] = presentationRequests.operation
+        row.merge([
+            "app": bundleID, "session": mergeID, "pid": pid, "subjectLaunch": processLaunchDate?.timeIntervalSince1970 ?? -1,
+            "window": windowID ?? 0, "ax": String(CFHash(windowElement)), "phase": String(describing: phase),
+            "display": displayID ?? "none", "edge": edge?.rawValue ?? 0, "presentation": presentation.map { String(describing: $0) } ?? "none",
+            "pinned": isPinned, "busy": busy, "desiredExpanded": desiredPresentationIsExpanded,
+            "requestRevision": presentationRequests.revision, "presentationOperation": presentationRequests.operation
+        ]) { _, current in current }
         for (name, request) in [("active", presentationRequests.active), ("pending", presentationRequests.pending),
                                 ("deferred", presentationRequests.deferred)] {
             row[name + "Request"] = request.map { ["expanded": $0.expanded, "source": $0.source.rawValue,
                                                   "command": $0.commandID ?? 0] as [String: Any] } ?? [:]
         }
-        row["restoringShared"] = restoringShared
-        row["usingSharedMinimize"] = usingSharedMinimize
-        row["leaveWatch"] = leaveTimer?.isValid == true
-        row["needsRepair"] = needsScreenSetRepair
-        row["quiet"] = environmentGate.state.blocksUserGeometry
-        row["restoreFrame"] = restoreFrame.map { [Double($0.minX), Double($0.minY), Double($0.width), Double($0.height)] } ?? []
-        row["awaitingControl"] = awaitingWindowControl
-        row["bindingGeneration"] = windowBindingGeneration
-        row["lifecycleGeneration"] = lifecycleGeneration
-        row["recoveryPending"] = pendingScreenSetRecovery != nil
-        row["minimizeConfirmationPending"] = pendingMinimize != nil
-        row["presentationConfirmationPending"] = pendingPresentation != nil
-        row["seamRevealPending"] = pendingSeamReveal != nil
-        row["minimizeReleaseConfirmationPending"] = pendingMinimizeRelease != nil
-        row["unconfirmedOwnedMinimize"] = unconfirmedOwnedMinimize
+        row.merge([
+            "restoringShared": restoringShared, "usingSharedMinimize": usingSharedMinimize, "leaveWatch": leaveTimer?.isValid == true, "needsRepair": needsScreenSetRepair,
+            "quiet": environmentGate.state.blocksUserGeometry,
+            "restoreFrame": restoreFrame.map { [Double($0.minX), Double($0.minY), Double($0.width), Double($0.height)] } ?? [],
+            "awaitingControl": awaitingWindowControl, "bindingGeneration": windowBindingGeneration, "lifecycleGeneration": lifecycleGeneration,
+            "recoveryPending": pendingScreenSetRecovery != nil, "minimizeConfirmationPending": pendingMinimize != nil,
+            "presentationConfirmationPending": pendingPresentation != nil, "seamRevealPending": pendingSeamReveal != nil,
+            "minimizeReleaseConfirmationPending": pendingMinimizeRelease != nil, "unconfirmedOwnedMinimize": unconfirmedOwnedMinimize
+        ]) { _, current in current }
         StashDiagnostics.record(event, row)
     }
 

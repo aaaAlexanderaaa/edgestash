@@ -113,7 +113,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             window.minSize = NSSize(width: SettingsSurfacePolicy.minimumWindowWidth, height: 580)
             window.isReleasedWhenClosed = false
             window.delegate = self
-            let initialTab: SettingsTab = access.refresh() ? .apps : .system
+            let initialTab: SettingsTab = access.refresh() ? .apps : .general
             window.contentView = NSHostingView(rootView: SettingsView(initialTab: initialTab, access: access)
                 .environment(\.featureHost, MainActor.assumeIsolated { engineForFeatures().featureHost }))
             settingsWindow = window

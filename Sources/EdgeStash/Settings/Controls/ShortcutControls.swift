@@ -61,23 +61,32 @@ enum SystemChordCatalog {
 }
 
 let transientChordTarget = "stash.front.temporary"
+let expandAllChordTarget = "stash.global.expandAll"
 
 /// A duplicate cannot replace the old binding; a common system chord is advisory.
 func assignShortcut(
-    modifiers: UInt, keyCode: UInt16, targetID: String, preferences: Preferences,
-    appEntries: [AppEntry], save: (UInt, UInt16) -> Void
+    modifiers: UInt, keyCode: UInt16, targetID: String, document: StoredDocumentV4,
+    appEntries: [AppEntry], activeLabs: [(id: String, titleKey: String, chords: [AppChord])] = [],
+    save: (UInt, UInt16) -> Void
 ) -> ChordComplaint? {
     let mods = AppShortcutPolicy.normalizedModifiers(modifiers)
     if targetID != transientChordTarget,
-       preferences.transientChordModifiers.map(AppShortcutPolicy.normalizedModifiers) == mods,
-       preferences.transientChordKeyCode == keyCode {
+       document.transientMods.map(AppShortcutPolicy.normalizedModifiers) == mods,
+       document.transientKey == keyCode {
         return .taken(L10n.shortcutStashFront)
     }
-    for (ownerID, profile) in preferences.appProfiles {
+    if targetID != expandAllChordTarget, let chord = document.expandAllChord,
+       AppShortcutPolicy.normalizedModifiers(chord.mods) == mods, chord.key == keyCode {
+        return .taken(L10n.text("menu.expandAll"))
+    }
+    if let lab = activeLabs.first(where: { $0.chords.contains(AppChord(mods: mods, key: keyCode)) }) {
+        return .taken(L10n.text(lab.titleKey))
+    }
+    for (ownerID, profile) in document.apps {
         guard ownerID != targetID, let chord = profile.chord,
               AppShortcutPolicy.normalizedModifiers(chord.mods) == mods, chord.key == keyCode else { continue }
         let name = chordOwnerName(for: ownerID, appEntries: appEntries)
-        return profile.stashOn ? .taken(name) : .dormant(id: ownerID, name: name, chord: chord)
+        return document.admitsAppShortcut(ownerID) ? .taken(name) : .dormant(id: ownerID, name: name, chord: chord)
     }
     save(mods, keyCode)
     return SystemChordCatalog.clashNote(modifiers: mods, keyCode: keyCode).map(ChordComplaint.systemReserved)
@@ -186,12 +195,13 @@ final class ChordRecorder: ObservableObject {
 // MARK: - Shortcut settings
 
 /// The field owns recording and its feedback; each row only supplies its setting.
-private struct ShortcutEditor<Title: View>: View {
+@MainActor
+struct ShortcutEditor<Title: View>: View {
     let targetID: String
     let targetName: String
     let modifiers: UInt?
     let keyCode: UInt16?
-    @ObservedObject var preferences: Preferences
+    @ObservedObject var model: ShortcutsSettingsModel
     let apps: [AppEntry]
     let save: (UInt, UInt16) -> Void
     let clear: () -> Void
@@ -210,7 +220,7 @@ private struct ShortcutEditor<Title: View>: View {
     }
 
     var body: some View {
-        let feedback = complaint?.current(in: preferences.appProfiles)
+        let feedback = complaint?.current(in: model.document.apps, enabled: model.document.admitsAppShortcut)
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 title()
@@ -260,26 +270,27 @@ private struct ShortcutEditor<Title: View>: View {
         fieldFocused = true
         recorder.begin(targetID: targetID) { mods, key in
             complaint = assignShortcut(modifiers: mods, keyCode: key, targetID: targetID,
-                                       preferences: preferences, appEntries: apps, save: save)
+                                       document: model.document, appEntries: apps, activeLabs: model.labShortcuts, save: save)
         }
     }
 }
 
+@MainActor
 struct AppChordRow: View {
     let app: AppEntry
-    @ObservedObject var preferences: Preferences
+    @ObservedObject var model: ShortcutsSettingsModel
     let appInfos: [AppEntry]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            let chord = preferences.appProfiles[app.id]?.chord
-            let enabled = preferences.stashActive(bundleID: app.id)
+            let chord = model.document.apps[app.id]?.chord
+            let enabled = model.document.admitsAppShortcut(app.id)
             let name = chordOwnerName(for: app.id, appEntries: appInfos)
             ShortcutEditor(targetID: app.id, targetName: name, modifiers: chord?.mods, keyCode: chord?.key,
-                           preferences: preferences, apps: appInfos,
-                           save: { preferences.setChord(bundleID: app.id, modifiers: $0, keyCode: $1) },
+                           model: model, apps: appInfos,
+                           save: { model.setAppChord(AppChord(mods: $0, key: $1), for: app.id) },
                            clear: {
-                               if let chord { preferences.clearChord(bundleID: app.id, matching: chord, expectedEnabled: enabled) }
+                               if let chord { model.clearAppChord(chord, for: app.id, expectedEnabled: enabled) }
                            }, canRecord: enabled) {
                 AppIdentityIcon(app: app).frame(width: 20, height: 20)
                 VStack(alignment: .leading, spacing: 1) {
@@ -292,8 +303,8 @@ struct AppChordRow: View {
 
             if enabled {
                 Toggle(isOn: Binding(
-                    get: { preferences.chordScope(for: app.id) == .allManagedWindows },
-                    set: { preferences.setShortcutWindowScope($0 ? .allManagedWindows : .recentWindow, bundleID: app.id) }
+                    get: { AppShortcutPolicy.resolvedScope(model.document.apps[app.id]?.chordScope) == .allManagedWindows },
+                    set: { model.setScope($0 ? .allManagedWindows : .recentWindow, for: app.id) }
                 )) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(L10n.shortcutScopeAll).font(.caption.weight(.medium))
@@ -310,22 +321,26 @@ struct AppChordRow: View {
     }
 }
 
-struct TransientChordRow: View {
-    @ObservedObject var preferences: Preferences
-    let appInfos: [AppEntry]
+@MainActor
+struct GlobalChordRow: View {
+    let title: String
+    let note: String
+    let symbol: String
+    let targetID: String
+    let modifiers: UInt?
+    let keyCode: UInt16?
+    @ObservedObject var model: ShortcutsSettingsModel
+    let apps: [AppEntry]
+    let update: (AppChord?) -> Void
 
     var body: some View {
-        ShortcutEditor(targetID: transientChordTarget, targetName: L10n.shortcutStashFront,
-                       modifiers: preferences.transientChordModifiers, keyCode: preferences.transientChordKeyCode,
-                       preferences: preferences, apps: appInfos,
-                       save: { preferences.setTransientChord(modifiers: $0, keyCode: $1) },
-                       clear: { preferences.clearTransientChord() }) {
-            Image(systemName: "macwindow").frame(width: 20, height: 20).accessibilityHidden(true)
+        ShortcutEditor(targetID: targetID, targetName: title, modifiers: modifiers, keyCode: keyCode,
+                       model: model, apps: apps,
+                       save: { update(AppChord(mods: $0, key: $1)) }, clear: { update(nil) }) {
+            Image(systemName: symbol).frame(width: 20, height: 20).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
-                Text(L10n.shortcutStashFront).font(.callout)
-                Text(L10n.shortcutStashFrontNote)
-                    .font(.caption).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                Text(title).font(.callout)
+                Text(note).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }
     }
@@ -338,10 +353,10 @@ enum ChordComplaint: Equatable {
     case dormant(id: String, name: String, chord: AppChord)
     case systemReserved(String)
 
-    func current(in profiles: [String: AppStashProfile]) -> Self? {
+    func current(in profiles: [String: AppStashProfile], enabled: ((String) -> Bool)? = nil) -> Self? {
         guard case let .dormant(id, name, chord) = self else { return self }
         guard let owner = profiles[id], owner.chord == chord else { return nil }
-        return owner.stashOn ? .taken(name) : self
+        return (enabled?(id) ?? owner.stashOn) ? .taken(name) : self
     }
 
     var message: String {

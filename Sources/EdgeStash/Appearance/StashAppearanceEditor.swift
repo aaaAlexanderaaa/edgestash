@@ -13,73 +13,72 @@ extension StashWindowMotion {
 }
 
 struct StashAppearanceEditor: View {
-    let app: AppEntry
-    @ObservedObject var preferences: Preferences
+    let title: String
+    @Binding var material: StashMaterial
+    @Binding var tint: String
+    @Binding var motion: StashWindowMotion
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var replay = 0
     @State private var seam = false
-    @State private var darkDesktop = true
-
-    private var appearance: StashAppearance { preferences.appearance(for: app.id) }
-    private var material: StashMaterial { appearance.resolvedMaterial }
-    private var motion: StashWindowMotion { appearance.resolvedMotion }
+    @State private var darkDesktop = false
+    @State private var showsPreview = false
 
     var body: some View {
-        SettingsCard(L10n.text("appearance.title")) {
-            VStack(alignment: .leading, spacing: 16) {
-                VStack(alignment: .leading, spacing: 8) {
-                    sectionLabel(L10n.text("appearance.material"))
-                    HStack(spacing: 6) {
-                        ForEach(StashMaterial.allCases, id: \.rawValue) { choice in
-                            materialButton(choice)
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 8) {
+                sectionLabel(L10n.text("appearance.material"))
+                HStack(spacing: 6) {
+                    ForEach(StashMaterial.allCases, id: \.rawValue) { choice in
+                        materialButton(choice)
+                    }
+                }
+                Text(material.detail).font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Divider()
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    sectionLabel(L10n.text("appearance.tint"))
+                    Spacer(minLength: 4)
+                    Text(stripTintTitle(for: tint))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                GlassTintPicker(colorName: tint,
+                                panelTitle: String(format: L10n.text("appearance.tintForApp"), title),
+                                material: material) { token in
+                    tint = token
+                }
+                if tint == "adaptive" {
+                    Text(L10n.appsAutoColorNote).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            Divider()
+            VStack(alignment: .leading, spacing: 8) {
+                sectionLabel(L10n.text("appearance.motion"))
+                HStack(spacing: 6) {
+                    ForEach(StashWindowMotion.allCases, id: \.rawValue) { choice in
+                        Button { motion = choice } label: {
+                            Text(choice.title).font(.subheadline)
+                                .frame(maxWidth: .infinity).padding(.vertical, 8)
+                                .background(motion == choice ? Color.accentColor.opacity(0.12) : Color.primary.opacity(0.035))
+                                .clipShape(RoundedRectangle(cornerRadius: 7))
+                                .overlay(RoundedRectangle(cornerRadius: 7)
+                                    .stroke(motion == choice ? Color.accentColor.opacity(0.7) : .clear, lineWidth: 1))
                         }
-                    }
-                    Text(material.detail).font(.caption).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Divider()
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        sectionLabel(L10n.text("appearance.tint"))
-                        Spacer(minLength: 4)
-                        Text(stripTintTitle(for: preferences.tintKey(for: app.id)))
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    GlassTintPicker(colorName: preferences.tintKey(for: app.id),
-                                    panelTitle: String(format: L10n.text("appearance.tintForApp"), app.name),
-                                    material: material) { token in
-                        guard token != preferences.tintKey(for: app.id) else { return }
-                        preferences.applyAppStash(bundleID: app.id,
-                            stashOn: preferences.stashActive(bundleID: app.id), tint: token)
-                    }
-                    if preferences.tintKey(for: app.id) == "adaptive" {
-                        Text(L10n.appsAutoColorNote).font(.caption).foregroundStyle(.secondary)
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(motion == choice ? .isSelected : [])
+                        .help(choice.detail)
                     }
                 }
-                Divider()
-                VStack(alignment: .leading, spacing: 8) {
-                    sectionLabel(L10n.text("appearance.motion"))
-                    HStack(spacing: 6) {
-                        ForEach(StashWindowMotion.allCases, id: \.rawValue) { choice in
-                            Button { preferences.applyAppearance(bundleID: app.id, motion: choice) } label: {
-                                Text(choice.title).font(.subheadline)
-                                    .frame(maxWidth: .infinity).padding(.vertical, 8)
-                                    .background(motion == choice ? Color.accentColor.opacity(0.12) : Color.primary.opacity(0.035))
-                                    .clipShape(RoundedRectangle(cornerRadius: 7))
-                                    .overlay(RoundedRectangle(cornerRadius: 7)
-                                        .stroke(motion == choice ? Color.accentColor.opacity(0.7) : .clear, lineWidth: 1))
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityAddTraits(motion == choice ? .isSelected : [])
-                            .help(choice.detail)
-                        }
-                    }
-                    Text(motion.detail).font(.caption).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Text(L10n.text("appearance.seamNote")).font(.caption2).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                preview
+                Text(motion.detail).font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(L10n.text("appearance.seamNote")).font(.caption2).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            DisclosureGroup(isExpanded: $showsPreview) {
+                preview.padding(.top, 8)
+            } label: {
+                sectionLabel(L10n.text("appearance.preview"))
             }
         }
     }
@@ -89,9 +88,9 @@ struct StashAppearanceEditor: View {
     }
 
     private func materialButton(_ choice: StashMaterial) -> some View {
-        Button { preferences.applyAppearance(bundleID: app.id, material: choice) } label: {
+        Button { material = choice } label: {
             VStack(spacing: 5) {
-                MaterialSwatch(material: choice, tint: preferences.stripColor(for: app.id))
+                MaterialSwatch(material: choice, tint: Preferences.stripColor(token: tint))
                     .frame(height: 42).accessibilityHidden(true)
                 Text(choice.title).font(.caption).lineLimit(1)
             }
@@ -112,7 +111,6 @@ struct StashAppearanceEditor: View {
     private var preview: some View {
         VStack(alignment: .leading, spacing: 9) {
             HStack {
-                sectionLabel(L10n.text("appearance.preview"))
                 Spacer()
                 Button { darkDesktop.toggle() } label: {
                     Image(systemName: darkDesktop ? "moon.fill" : "sun.max.fill")
@@ -126,8 +124,8 @@ struct StashAppearanceEditor: View {
                 Text(L10n.text("appearance.seam")).tag(true)
             }
             .pickerStyle(.segmented).labelsHidden()
-            AppearancePreview(material: material, motion: motion, tintKey: preferences.tintKey(for: app.id),
-                              title: app.name, seam: seam, dark: darkDesktop, reduceMotion: reduceMotion, replay: replay)
+            AppearancePreview(material: material, motion: motion, tintKey: tint,
+                              title: title, seam: seam, dark: darkDesktop, reduceMotion: reduceMotion, replay: replay)
                 .frame(height: 158)
                 .clipShape(RoundedRectangle(cornerRadius: 9))
                 .accessibilityHidden(true)

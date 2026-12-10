@@ -88,14 +88,18 @@ final class FakeWindowControl: WindowControlPort {
         setFrame(element, CGRect(origin: origin, size: currentFrame.size)) ? .success : .cannotComplete
     }
     func setSize(_ element: AXUIElement, _ size: CGSize) -> Bool { setFrame(element, CGRect(origin: currentFrame.origin, size: size)) }
-    func windowsResult(of element: AXUIElement) -> StashAXRead<[AXUIElement]> { .value([element]) }
+    func windowsResult(of element: AXUIElement) -> StashAXRead<[AXUIElement]> { enumerationReads += 1; return .value([element]) }
     func roleAlive(_ element: AXUIElement) -> AXError { .success }
+    var focusedOverride: AXUIElement?
+    var standardWindow = true
+    var fullScreen = false
+    var enumerationReads = 0
     var onFocusRead: ((AXUIElement) -> Void)?
-    func focusedWindow(of element: AXUIElement) -> AXUIElement? { onFocusRead?(element); return element }
+    func focusedWindow(of element: AXUIElement) -> AXUIElement? { onFocusRead?(element); return focusedOverride ?? element }
     func setBool(_ element: AXUIElement, _ attribute: String, _ flag: Bool) -> Bool { true }
     func raise(_ element: AXUIElement) -> Bool { true }
-    func isFullScreen(_ element: AXUIElement) -> Bool? { false }
-    func isStandardWindow(_ element: AXUIElement) -> Bool { true }
+    func isFullScreen(_ element: AXUIElement) -> Bool? { fullScreen }
+    func isStandardWindow(_ element: AXUIElement) -> Bool { standardWindow }
     func subrole(of element: AXUIElement) -> String? { kAXStandardWindowSubrole }
 }
 
@@ -163,7 +167,11 @@ final class ReplayWorkspace {
 }
 enum ReplayDiagnostics {
     static let isEnabled = true
-    static func record(_ event: String, _ fields: [String: Any]) { ReplayWorld.shared.events.append(event) }
+    static var inspect: (([String: Any]) -> Void)?
+    static func record(_ event: String, _ fields: [String: Any]) {
+        ReplayWorld.shared.events.append(event)
+        inspect?(fields)
+    }
 }
 
 // Headless leaf views accept the same presentation calls without creating an NSPanel.
@@ -247,6 +255,8 @@ extension StashSession {
     typealias StashDiagnostics = ReplayDiagnostics
 }
 
+extension EnvironmentGate { typealias DisplayCatalog = ReplayDisplays }
+
 extension SessionChromePresenter {
     typealias NSScreen = ReplayScreen
     typealias DisplayCatalog = ReplayDisplays
@@ -278,6 +288,7 @@ final class ReplayApplication: NSRunningApplication, @unchecked Sendable {
         super.init()
     }
 
+    override var activationPolicy: NSApplication.ActivationPolicy { .regular }
     override var processIdentifier: pid_t { pid }
     override var bundleIdentifier: String? { id }
     override var launchDate: Date? { launched }
@@ -484,6 +495,149 @@ private final class MergeReplay {
 }
 
 
+@MainActor
+private func runFourStateReplay(_ expect: (Bool, String) -> Void) {
+    let w = ReplayWorld.shared, control = w.control
+    let bundle = "fixture.one-off", app = ReplayApplication(pid: w.surface.pid, bundleID: bundle)
+    let other = ReplayApplication(pid: app.processIdentifier + 1, bundleID: "fixture.third-app")
+    let selfApp = ReplayApplication(pid: getpid(), bundleID: "fixture.edgestash")
+    let focus = StashFocusReturn(source: app, ownsWindow: { _ in true })
+    expect(focus.mayReturnFocus(frontmost: app, settingsIsKey: false)
+        && focus.mayReturnFocus(frontmost: selfApp, settingsIsKey: false),
+           "a return to the previous app is eligible only while the stash or EdgeStash owns focus")
+    expect(!focus.mayReturnFocus(frontmost: other, settingsIsKey: false)
+        && !focus.mayReturnFocus(frontmost: nil, settingsIsKey: false)
+        && !focus.mayReturnFocus(frontmost: selfApp, settingsIsKey: true),
+           "switching to app C during app B's collapse must not reactivate app A")
+    let engine = StashEngine(services: w.services, environmentGate: w.gate)
+    let inventory = engine.inventory, apps = engine.settings.document.apps
+    let oldFrame = control.currentFrame, oldMinimized = control.minimized, oldMetadata = control.metadata
+    let originalFocus = AXUIElementCreateApplication(app.processIdentifier)
+    control.focusedOverride = originalFocus
+    control.currentFrame = ReplayDisplays.initialFrame
+    control.minimized = false
+    inventory.makeFocusedSession = { lock in
+        let session = StashSession(application: lock.app, appElement: lock.appElement,
+            windowElement: lock.windowElement, windowID: lock.windowID, bundleID: lock.bundleID,
+            services: w.services, environmentGate: w.gate, rescue: w.rescue, interactsWithWorkspace: false)
+        session.binding.installObserver()
+        return session
+    }
+    inventory.start()
+    engine.wireServices()
+    engine.isRunning = true
+    defer {
+        ReplayDiagnostics.inspect = nil
+        engine.isRunning = false
+        engine.syncTimer?.invalidate()
+        engine.minimizeTimer?.invalidate()
+        inventory.stopObservingAppFocus()
+        control.focusedOverride = nil; control.standardWindow = true; control.fullScreen = false
+        control.currentFrame = oldFrame; control.minimized = oldMinimized; control.metadata = oldMetadata
+    }
+    let enumerations = control.enumerationReads
+    guard let lock = inventory.lockFocusedWindow(in: app) else {
+        expect(false, "a synthetic standard window can be locked before UI runs"); return
+    }
+    expect(inventory.lockFocusedWindow(in: selfApp) == nil, "the app's own focused window is never admitted")
+    control.focusedOverride = AXUIElementCreateApplication(other.processIdentifier)
+    func stash() { engine.stashFocusedWindow(lock, edge: .right, oneOff: true) }
+    control.standardWindow = false; stash(); control.standardWindow = true
+    control.minimized = true; stash(); control.minimized = false
+    control.fullScreen = true; stash(); control.fullScreen = false
+    expect(inventory.sessions.isEmpty && inventory.appObservers.isEmpty,
+           "dialog, minimized and full-screen admission cannot install even a temporary session")
+    stash()
+    guard let session = inventory.sessions.first, let observer = session.binding.observer,
+          let focusObserver = inventory.appObservers[app.processIdentifier]?.token else {
+        expect(false, "a non-whitelisted one-off creates a single observed stash"); return
+    }
+    expect(inventory.sessions.count == 1 && session.sameWindow(as: originalFocus)
+        && session.isTemporary && session.visualState == .stashed && session.edge == .right
+        && control.enumerationReads == enumerations && apps[bundle] == nil && engine.settings.document.apps == apps,
+           "one-off locks the original window before focus moves, preserves an explicit edge and does not visit siblings or whitelist the app")
+    let id = session.mergeID
+    let sensitive = ["FixturePrivateTitle", "PrivateFixture.md", "FixturePrivateAlias"]
+    control.metadata = [kAXTitleAttribute as String: sensitive[0], kAXDocumentAttribute as String: "file:///only-in-memory/" + sensitive[1]]
+    var inspected = 0, leaked = false
+    ReplayDiagnostics.inspect = { fields in
+        inspected += 1
+        let text = String(describing: fields)
+        leaked = leaked || (sensitive + ["windowTitle", "documentName", "sessionAlias"]).contains(where: text.contains)
+    }
+    engine.send(.setSessionAlias(id: id, alias: "   "))
+    expect(session.sessionAlias == nil, "empty aliases clear without writing preferences")
+    engine.send(.setSessionAlias(id: id, alias: "  " + sensitive[2] + "\n"))
+    let before = control.metadataReads
+    let first = session.makeSnapshot(includeMetadata: true)
+    control.metadata[kAXTitleAttribute as String] = "NewFixtureTitle"
+    let second = session.makeSnapshot(includeMetadata: true)
+    expect(first.windowTitle == sensitive[0] && first.documentName == sensitive[1]
+        && first.sessionAlias == sensitive[2], "enriched identity contains the title, basename and trimmed live alias")
+    expect(second.id == first.id && second.windowID == first.windowID && second.windowTitle == first.windowTitle
+        && second.documentName == first.documentName && second.sessionAlias == first.sessionAlias,
+           "repeated enriched snapshots preserve the same window identity")
+    expect(control.metadataReads == before + 2, "repeated enriched snapshots reuse both metadata reads")
+    session.invalidateSnapshotMetadata()
+    expect(session.makeSnapshot().windowTitle == nil && control.metadataReads == before + 2,
+           "focus changes invalidate metadata without performing idle reads")
+    expect(session.makeSnapshot(includeMetadata: true).windowTitle == "NewFixtureTitle" && control.metadataReads == before + 4,
+           "the next interested snapshot refreshes identity after focus changes")
+    control.fullScreen = true
+    expect(inventory.session(for: lock, oneOff: true) == nil,
+           "a managed window that entered full screen must not be toggled")
+    control.fullScreen = false
+    control.minimized = true
+    expect(inventory.session(for: lock, oneOff: true) == nil,
+           "external minimization is not an owned seam stash")
+    control.minimized = false
+    stash()
+    expect(session.visualState == .pinned && session.edge == .right && session.screenSetSlot != nil,
+           "the universal shortcut pins its stashed window without severing edge membership")
+    stash()
+    expect(session.visualState == .stashed && !session.isPinned, "a second universal shortcut collapses and unpins")
+    engine.send(.peek(id: id, source: .explicit))
+    expect(session.visualState == .peeking && !session.isPinned && session.leaveWatcher.leaveTimer != nil,
+           "an explicit peek resumes the temporary leave watch")
+    engine.dismissFocusedPeek(in: other)
+    engine.dismissFocusedPeek(in: app)
+    expect(session.visualState == .peeking, "Escape on a sibling or another app does not collapse this peek")
+    control.focusedOverride = originalFocus
+    engine.dismissFocusedPeek(in: app)
+    expect(session.visualState == .stashed, "Escape returns only the foreground window's unpinned peek")
+    engine.send(.pin(id: id, source: .explicit))
+    engine.dismissFocusedPeek(in: app)
+    expect(session.visualState == .pinned, "Escape keeps a pinned window open")
+    control.rejectFrameWrites = true
+    engine.send(.release(id: id))
+    control.rejectFrameWrites = false
+    expect(session.ownsWindowPresentation && inventory.sessions.contains { $0 === session },
+           "a refused landing retains recovery ownership")
+    engine.send(.release(id: id))
+    expect(session.visualState == .idle && session.sessionAlias == nil && session.edge == nil
+        && session.screenSetSlot == nil && inventory.sessions.isEmpty && inventory.appObservers.isEmpty
+        && observer.cancelled.isCancelled && focusObserver.cancelled.isCancelled && engine.settings.document.apps == apps,
+           "release clears the alias, edge and both observers without writing app membership")
+    control.focusedOverride = AXUIElementCreateApplication(other.processIdentifier)
+    // A periodic scan copied a healthy one-off reference, then its separate role check failed.
+    let fast = WindowInventoryService.readWindows(control: control, appElement: lock.appElement,
+        known: [(originalFocus, lock.windowID)], trackedNumbers: [lock.windowID])
+    if let fresh = inventory.session(for: lock, oneOff: true) {
+        fresh.binding.awaitingWindowControl = true
+        _ = inventory.reconcile(fast, app: app, bundleID: bundle, appElement: lock.appElement)
+        expect(fresh.awaitingWindowControl, "a cached one-off reference cannot validate its own failed role check")
+        inventory.endAllSessions(.windowDestroyed)
+    } else { expect(false, "the released window can be observed as a fresh one-off") }
+    let retired = (0..<16).map { _ in autoreleasepool { outer(bundle).mergeID } }
+    let replacement = outer(bundle)
+    inventory.sessions = [replacement]
+    for id in retired { engine.send(.setSessionAlias(id: id, alias: "Old selection")) }
+    expect(Set(retired + [replacement.mergeID]).count == retired.count + 1 && replacement.sessionAlias == nil,
+           "a retired snapshot ID cannot alias a replacement even when its PID and window number match")
+    inventory.sessions.removeAll()
+    expect(inspected > 0 && !leaked, "session diagnostics contain no private identity field names or values")
+}
+
 private func runInventoryReplay(_ expect: (Bool, String) -> Void) {
     let w = ReplayWorld.shared, control = FakeWindowControl()
     let slow = ReplayApplication(pid: 2_000_005, bundleID: "fixture.slow")
@@ -522,11 +676,10 @@ private func runInventoryReplay(_ expect: (Bool, String) -> Void) {
            "the last one-off in an otherwise disabled app retires its PID focus subscription immediately")
     expect(old.cancelled.isCancelled && !retained.awaitingWindowControl && retained.binding.observer == nil,
            "removing a still-retained one-off kills its observer and queued destruction immediately")
-    let app = AXUIElementCreateApplication(healthy.processIdentifier)
     inventory.onSessionDiscovered = { _ in inventory.stopObservingAppFocus(); inventory.endAllSessions(.appQuitting) }
-    let read = WindowInventoryService.Readback(focused: app, numbered: [(app, 42, 200)], complete: true, status: .success)
-    let result = inventory.reconcile(read, app: healthy, bundleID: "fixture.healthy", appElement: app, forTemporaryShortcut: true)
-    expect(inventory.sessions.isEmpty && result.focusedSession == nil && !result.complete,
+    let lock = inventory.lockFocusedWindow(in: healthy)
+    let result = lock.flatMap { inventory.session(for: $0, oneOff: true) }
+    expect(lock != nil && inventory.sessions.isEmpty && result == nil,
            "a discovery subscriber stopping the engine cannot leave a retired session available to capture")
 }
 
@@ -654,6 +807,19 @@ private func runEngineServiceReplay(_ expect: (Bool, String) -> Void) {
     subject.phase = .collapsed
     seam.updateDemand()
     expect(pointerStarts == 2, "a new collapse rearms pointer demand after all prior subscribers left")
+
+    let command = NSEvent.ModifierFlags.command.rawValue
+    let capsCommand = command | NSEvent.ModifierFlags.capsLock.rawValue
+    var invocations = 0
+    let lease = StashHotkeys.registerFeatureChord(.init(mods: command, key: 39), in: input, active: { true }) { invocations += 1 }
+    send?(.input(.keyDown(38, capsCommand, 0), capsCommand))
+    send?(.input(.keyDown(39, 0, 0), 0))
+    send?(.input(.keyDown(39, capsCommand, 0), capsCommand))
+    expect(invocations == 1, "a shared Lab chord requires its key and normalizes unrelated modifier flags")
+    input.unsubscribe(lease)
+    send?(.input(.keyDown(39, capsCommand, 0), capsCommand))
+    expect(invocations == 1, "a revoked Lab chord cannot fire on the existing input stream")
+    events.removeAll()
 
     let shift = NSEvent.ModifierFlags.shift.rawValue
     send?(.input(.leftDown(.zero, 1), 0))
@@ -1523,6 +1689,7 @@ private func runEngineServiceReplay(_ expect: (Bool, String) -> Void) {
             expect(host.settingsView(for: child, context: .init(settings: settings)) == nil,
                    "the finishing settings slot disappears as soon as the disabled recorder returns to idle")
         }
+        runFourStateReplay(expect)
         runInventoryReplay(expect)
         runObserverReplay(expect)
         runEngineServiceReplay(expect)

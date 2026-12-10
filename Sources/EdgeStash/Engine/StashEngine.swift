@@ -4,7 +4,7 @@ import EdgeStashLogic
 /// Owns the ordering between input, discovery, screen-set recovery, and presentation.
 final class StashEngine {
     private let services: PlatformServices
-    private let environmentGate: EnvironmentGate
+    let environmentGate: EnvironmentGate
     let settings: SettingsRepository
     private let displays: DisplayEnvironment
     private let screenSets: ScreenSetCoordinator
@@ -15,7 +15,6 @@ final class StashEngine {
     private let activation: AppActivationRouter
     let seam: SeamApproachController
     private var sessions: [StashSession] { inventory.sessions }
-    weak var temporarySession: StashSession?
     private var deferredRescues: [StashRescue.Deferred] = []
     private var spaceRebuildGeneration = 0
     private var deferredSpaceRebuildGeneration: Int?
@@ -49,7 +48,7 @@ final class StashEngine {
         self.settings = settings
         self.displays = displays
         screenSets = ScreenSetCoordinator(environmentGate: environmentGate)
-        inventory = WindowInventoryService(services: services, environmentGate: environmentGate)
+        inventory = WindowInventoryService(services: services, environmentGate: environmentGate, settings: settings)
         capture = CaptureGestureController(inventory: inventory, input: input, settings: settings, services: services)
         activation = AppActivationRouter(inventory: inventory, input: input, control: services.control)
         seam = SeamApproachController(inventory: inventory, input: input,
@@ -85,7 +84,7 @@ final class StashEngine {
         capture.start()
         seam.start()
         input.start()
-        hotkeys.start()
+        hotkeys.start(document: settings.document)
         inventory.syncSessions()
         updatePollingCadence()
     }
@@ -100,7 +99,13 @@ final class StashEngine {
             self.sessions.forEach { $0.rearmMarkerHoverAfterMouseUp() }
         }
         hotkeys.onAppShortcut = { [weak self] bundleID in self?.handleAppShortcut(bundleID) }
-        hotkeys.onTemporaryShortcut = { [weak self] in self?.handleTemporaryShortcut() }
+        hotkeys.onEscape = { [weak self] in self?.dismissFocusedPeek(in: NSWorkspace.shared.frontmostApplication) }
+        hotkeys.onExpandAllShortcut = { [weak self] in self?.send(.expandAll) }
+        hotkeys.prepareTemporaryShortcut = { [weak self] in
+            guard let self, self.isRunning, !self.environmentGate.state.blocksUserGeometry,
+                  let app = NSWorkspace.shared.frontmostApplication, let locked = self.inventory.lockFocusedWindow(in: app) else { return nil }
+            return { [weak self] in self?.stashFocusedWindow(locked, edge: nil, oneOff: true) }
+        }
         inventory.onTrustLost = { [weak self] in self?.suspendTrustLost() }
         inventory.onRunningPIDs = { [weak self] in self?.activation.prune($0) }
         inventory.onSync = { [weak self] in self?.reconcile() }
@@ -112,7 +117,6 @@ final class StashEngine {
             guard let self else { return }
             self.pinRevisions[session.mergeID] = nil
             self.seam.remove(session.mergeID)
-            if self.temporarySession === session { self.temporarySession = nil }
             self.reconcile(.sessionEnded(session.mergeID))
         }
         inventory.onSessionChanged = { [weak self] session in
@@ -199,7 +203,6 @@ final class StashEngine {
         input.stop()
         inventory.stopObservingAppFocus()
         inventory.endAllSessions(event)
-        temporarySession = nil
         syncTimer?.invalidate()
         minimizeTimer?.invalidate()
         syncTimer = nil
@@ -241,7 +244,7 @@ final class StashEngine {
         let event = EngineEvent.preferencesChanged(domains)
         if labsChanged || domains.contains(.general) || domains.contains(.displays) { reconcile(event) }
         else { featureEvent(event) }
-        if domains.contains(.shortcuts) || domains.contains(.apps) { hotkeys.reload() }
+        if domains.contains(.shortcuts) || domains.contains(.apps) { hotkeys.reload(document: settings.document) }
         if domains.contains(.apps) {
             inventory.syncSessions()
         }
@@ -410,11 +413,6 @@ final class StashEngine {
     func applyPresentationCommand(_ group: [StashSession], expanded: Bool? = nil, source: StashRequestSource) {
         presentationCommandSequence &+= 1
         EngineCommand.present(group, expanded: expanded, source: source, commandID: presentationCommandSequence)
-    }
-
-    private func handleTemporaryShortcut() {
-        if let temporarySession, temporarySession.isManaged { temporarySession.toggleFromShortcut(); return }
-        send(.stashFocusedWindow(edge: nil, oneOff: true))
     }
 
 }

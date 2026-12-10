@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-struct AboutPage: View {
+struct AboutSettingsView: View {
     private let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "—"
 
     var body: some View {
@@ -10,7 +10,7 @@ struct AboutPage: View {
                 HStack(alignment: .top, spacing: 16) {
                     Image(nsImage: NSApp.applicationIconImage)
                         .resizable()
-                        .frame(width: 64, height: 64)
+                        .frame(width: 48, height: 48)
 
                     VStack(alignment: .leading, spacing: 8) {
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -24,8 +24,6 @@ struct AboutPage: View {
                                 .background(Color.secondary.opacity(0.12))
                                 .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
                         }
-                        Text(L10n.aboutTagline)
-                            .font(.subheadline)
                         Text(L10n.aboutOfflineLine)
                             .font(SettingsTheme.TypeRole.job)
                             .foregroundStyle(.secondary)

@@ -2,6 +2,13 @@ import AppKit
 import Carbon
 import EdgeStashLogic
 
+extension StoredDocumentV4 {
+    func admitsAppShortcut(_ bundleID: String) -> Bool {
+        CaptureScopePolicy.admitsPassiveDrag(bundleID: bundleID, scope: captureScope,
+            whitelisted: apps[bundleID]?.stashOn == true, excluded: excludedBundleIDs.contains(bundleID))
+    }
+}
+
 final class StashHotkeys {
     private var globalMonitor: Any?
     private var localMonitor: Any?
@@ -11,13 +18,17 @@ final class StashHotkeys {
         let id: UInt32
         let ref: EventHotKeyRef
     }
-    private var registrations: [String: Registration] = [:]
-    private var bundleIDsByID: [UInt32: String] = [:]
+    private enum Target: Hashable { case oneOff, expandAll, app(String) }
+    private var registrations: [Target: Registration] = [:]
+    private var targetsByID: [UInt32: Target] = [:]
+    private var wanted: [(Target, AppChord)] = []
     private var lastRegistrationID: UInt32 = 0
     private var monitorRun: UInt = 0
 
     var onAppShortcut: ((String) -> Void)?
-    var onTemporaryShortcut: (() -> Void)?
+    var prepareTemporaryShortcut: (() -> (() -> Void)?)?
+    var onExpandAllShortcut: (() -> Void)?
+    var onEscape: (() -> Void)?
 
     private static let signature: OSType = 0x45445354
 
@@ -25,9 +36,9 @@ final class StashHotkeys {
         stop()
     }
 
-    func start() {
+    func start(document: StoredDocumentV4) {
         installCarbonHandler()
-        reload()
+        reload(document: document)
         guard globalMonitor == nil, localMonitor == nil else { return }
         let run = monitorRun
         globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
@@ -41,20 +52,14 @@ final class StashHotkeys {
         }
     }
 
-    func reload() {
+    func reload(document: StoredDocumentV4) {
         // Without a handler, the event monitors must remain free to receive the chord.
+        wanted = Self.shortcuts(in: document)
         guard handlerRef != nil else { return }
-        let wanted = Preferences.shared.appProfiles.compactMapValues { settings -> AppChord? in
-            guard settings.stashOn, var chord = settings.chord else { return nil }
-            chord.mods = AppShortcutPolicy.normalizedModifiers(chord.mods)
-            return chord.mods == 0 ? nil : chord
+        for (target, registration) in registrations where !wanted.contains(where: { $0.0 == target && $0.1 == registration.chord }) {
+            unregister(target)
         }
-        // Release changed chords together so two apps can swap shortcuts.
-        for (bundleID, registration) in registrations where wanted[bundleID] != registration.chord {
-            unregister(bundleID)
-        }
-        guard registrations.count < wanted.count else { return }
-        for (bundleID, chord) in wanted.sorted(by: { $0.key < $1.key }) where registrations[bundleID] == nil {
+        for (target, chord) in wanted where registrations[target] == nil {
             // A queued Carbon event must never name a later registration.
             guard lastRegistrationID < UInt32.max else { break }
             lastRegistrationID += 1
@@ -69,14 +74,15 @@ final class StashHotkeys {
                 &hotkeyRef
             )
             guard status == noErr, let hotkeyRef else { continue }
-            registrations[bundleID] = Registration(chord: chord, id: identifier, ref: hotkeyRef)
-            bundleIDsByID[identifier] = bundleID
+            registrations[target] = Registration(chord: chord, id: identifier, ref: hotkeyRef)
+            targetsByID[identifier] = target
         }
     }
 
     func stop() {
         monitorRun &+= 1
-        for bundleID in registrations.keys { unregister(bundleID) }
+        wanted.removeAll()
+        for target in Array(registrations.keys) { unregister(target) }
         if let handlerRef {
             RemoveEventHandler(handlerRef)
             self.handlerRef = nil
@@ -124,7 +130,7 @@ final class StashHotkeys {
         )
         let id = hotkeyID.id
         guard status == noErr, hotkeyID.signature == Self.signature,
-              let bundleID = bundleIDsByID[id], let registration = registrations[bundleID],
+              let target = targetsByID[id], let registration = registrations[target],
               registration.id == id else { return OSStatus(eventNotHandledErr) }
 
         // Carbon can own the chord before the field receives a local keyDown.
@@ -138,10 +144,7 @@ final class StashHotkeys {
         if recorder.activeTarget != nil {
             _ = recorder.acceptRegisteredChord(modifiers: chord.mods, keyCode: chord.key, timestamp: timestamp)
         } else {
-            enqueue(run: monitorRun) { hotkeys in
-                guard hotkeys.bundleIDsByID[id] == bundleID else { return }
-                hotkeys.onAppShortcut?(bundleID)
-            }
+            dispatch(target, run: monitorRun) { $0.targetsByID[id] == target }
         }
         return noErr
     }
@@ -156,31 +159,60 @@ final class StashHotkeys {
             return true
         }
         // During recording, an otherwise unclaimed local event must reach the field.
-        guard modifiers != 0, recorder.activeTarget == nil else { return false }
-        let preferences = Preferences.shared
-        func matches(_ mods: UInt?, _ code: UInt16?) -> Bool {
-            mods.map(AppShortcutPolicy.normalizedModifiers) == modifiers && code == key
-        }
-        if matches(preferences.transientChordModifiers, preferences.transientChordKeyCode) {
-            guard !event.isARepeat else { return true }
-            enqueue(run: run) { hotkeys in
-                guard matches(preferences.transientChordModifiers, preferences.transientChordKeyCode) else { return }
-                hotkeys.onTemporaryShortcut?()
+        guard recorder.activeTarget == nil else { return false }
+        if key == UInt16(kVK_Escape), modifiers == 0, !event.isARepeat { onEscape?(); return false }
+        guard modifiers != 0 else { return false }
+        let chord = AppChord(mods: modifiers, key: key)
+        guard let (target, _) = wanted.first(where: { $0.1 == chord }),
+              registrations[target] == nil else { return false }
+        if !event.isARepeat {
+            dispatch(target, run: run) { hotkeys in
+                hotkeys.registrations[target] == nil && hotkeys.wanted.contains(where: { $0.0 == target && $0.1 == chord })
             }
-            return true
         }
-        for (bundleID, settings) in preferences.appProfiles where settings.stashOn {
-            guard registrations[bundleID] == nil, matches(settings.chord?.mods, settings.chord?.key) else { continue }
-            guard !event.isARepeat else { return true }
-            enqueue(run: run) { hotkeys in
-                guard let current = preferences.appProfiles[bundleID], current.stashOn,
-                      hotkeys.registrations[bundleID] == nil,
-                      matches(current.chord?.mods, current.chord?.key) else { return }
-                hotkeys.onAppShortcut?(bundleID)
+        return true
+    }
+
+    private static func shortcuts(in document: StoredDocumentV4) -> [(Target, AppChord)] {
+        var result: [(Target, AppChord)] = []
+        func add(_ target: Target, _ value: AppChord?) {
+            guard var chord = value else { return }
+            chord.mods = AppShortcutPolicy.normalizedModifiers(chord.mods)
+            guard chord.mods != 0, !result.contains(where: { $0.1 == chord }) else { return }
+            result.append((target, chord))
+        }
+        if let mods = document.transientMods, let key = document.transientKey { add(.oneOff, AppChord(mods: mods, key: key)) }
+        add(.expandAll, document.expandAllChord)
+        for id in document.apps.keys.sorted() where document.admitsAppShortcut(id) { add(.app(id), document.apps[id]?.chord) }
+        return result
+    }
+
+    static func isCoreShortcut(_ chord: AppChord, in document: StoredDocumentV4) -> Bool {
+        shortcuts(in: document).contains { $0.1 == chord }
+    }
+
+    /// Lab registrations share the engine's ordered input stream, not additional global monitors.
+    static func registerFeatureChord(_ chord: AppChord, in input: InputMonitorService,
+                                     active: @escaping () -> Bool, action: @escaping () -> Void) -> UUID {
+        input.subscribe { event in
+            guard case let .keyDown(code, flags, _) = event, code == chord.key,
+                  AppShortcutPolicy.normalizedModifiers(flags) == chord.mods, active(),
+                  ChordRecorder.shared.activeTarget == nil else { return }
+            action()
+        }
+    }
+
+    private func dispatch(_ target: Target, run: UInt, isCurrent: @escaping (StashHotkeys) -> Bool) {
+        // Lock AXFocusedWindow on the incoming press, not after another UI action has run.
+        let lockedAction = target == .oneOff ? prepareTemporaryShortcut?() : nil
+        enqueue(run: run) { service in
+            guard isCurrent(service) else { return }
+            switch target {
+            case .oneOff: lockedAction?()
+            case .expandAll: service.onExpandAllShortcut?()
+            case .app(let id): service.onAppShortcut?(id)
             }
-            return true
         }
-        return false
     }
 
     private func enqueue(run: UInt, _ action: @escaping (StashHotkeys) -> Void) {
@@ -193,9 +225,21 @@ final class StashHotkeys {
         }
     }
 
-    private func unregister(_ bundleID: String) {
-        guard let registration = registrations.removeValue(forKey: bundleID) else { return }
-        bundleIDsByID.removeValue(forKey: registration.id)
+    private func unregister(_ target: Target) {
+        guard let registration = registrations.removeValue(forKey: target) else { return }
+        targetsByID.removeValue(forKey: registration.id)
         UnregisterEventHotKey(registration.ref)
+    }
+}
+
+extension StashEngine {
+    func dismissFocusedPeek(in app: NSRunningApplication?) {
+        guard isRunning, let app, inventory.sessions.contains(where: { $0.visualState == .peeking && $0.application.isEqual(app) }),
+              let locked = inventory.lockFocusedWindow(in: app),
+              let session = inventory.sessions.first(where: { $0.visualState == .peeking && $0.sameWindow(as: locked.windowElement)
+                  && $0.application.isEqual(app) && $0.windowID == locked.windowID && $0.acceptsPresentationRequests }),
+              session.services.control.isStandardWindow(locked.windowElement),
+              session.services.control.isFullScreen(locked.windowElement) == false, session.services.control.isMinimized(locked.windowElement) == false else { return }
+        send(.collapse(id: session.mergeID, source: .explicit))
     }
 }

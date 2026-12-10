@@ -247,14 +247,14 @@ final class StashMergeCoordinator {
         let targetSession = id.flatMap { session($0, in: lookup) }
         // Keep the hover highlight, but an owned transition cannot arm a dwell.
         if let targetSession, !targetSession.canBeginHoverReveal(merged: true) {
-            _ = interaction.updateTarget(id.map(sessionID), now: clock.now, delay: delay, buttonPressed: true)
+            _ = interaction.updateTarget(targetSession.mergeID, now: clock.now, delay: delay, buttonPressed: true)
             interactions[key] = interaction
             hoverTimers.removeValue(forKey: key)?.cancel()
             if interaction.hoveredID != previous { overlays[key]?.strip.updateHover(id) }
             return
         }
         let ticket = interaction.updateTarget(
-            id.map(sessionID), now: clock.now, delay: delay, buttonPressed: buttonPressed()
+            targetSession?.mergeID, now: clock.now, delay: delay, buttonPressed: buttonPressed()
         )
         interactions[key] = interaction
         if interaction.pending == nil {
@@ -322,10 +322,6 @@ final class StashMergeCoordinator {
 
     private func session(_ id: ObjectIdentifier, in lookup: [String: StashSession]) -> StashSession? {
         lookup.values.first { ObjectIdentifier($0) == id }
-    }
-
-    private func sessionID(_ id: ObjectIdentifier) -> String {
-        String(describing: id)
     }
 
     private func groupKey(_ group: MergeGroup) -> String {

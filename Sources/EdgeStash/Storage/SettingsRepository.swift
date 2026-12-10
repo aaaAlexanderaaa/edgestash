@@ -119,7 +119,9 @@ final class SettingsRepository: ObservableObject {
             before?.chordScope = nil; after?.chordScope = nil
             if before != after { result.insert(.apps) }
         }
-        if old.transientKey != new.transientKey || old.transientMods != new.transientMods { result.insert(.shortcuts) }
+        if old.transientKey != new.transientKey || old.transientMods != new.transientMods || old.expandAllChord != new.expandAllChord {
+            result.insert(.shortcuts)
+        }
         if old.edgeMap != new.edgeMap || old.dockClearance != new.dockClearance { result.insert(.displays) }
         if old.showsMenuBarToggle != new.showsMenuBarToggle { result.insert(.menuBar) }
         let ids = Set(old.enabledLabs.keys).union(new.enabledLabs.keys).union(old.labConfigs.keys).union(new.labConfigs.keys)

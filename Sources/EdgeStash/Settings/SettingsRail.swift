@@ -25,6 +25,10 @@ struct SettingsRail: View {
             .padding(.horizontal, 10)
 
             Spacer(minLength: 0)
+            Divider().padding(.horizontal, 16)
+            SettingsRailItem(tab: .about, selectedTab: $selectedTab)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 10)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }

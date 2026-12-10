@@ -3,15 +3,13 @@ import EdgeStashLogic
 import SwiftUI
 
 struct ArrangementMapView: View {
-    @ObservedObject var preferences: Preferences
+    @ObservedObject var model: DisplaysSettingsModel
     @ObservedObject private var halo = HaloController.shared
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.settingsPageWidth) private var pageWidth
 
     var body: some View {
-        _ = preferences.displayTopologyRevision
-        let screens = NSScreen.screens
-        let displays = DisplayCatalog.connectedDisplays(screens: screens)
+        let displays = model.displays
         let geometries = displays.map { DisplayGeometry(id: $0.id, frame: $0.frame) }
         return VStack(alignment: .leading, spacing: 10) {
             Text(L10n.mapIntro)
@@ -49,8 +47,8 @@ struct ArrangementMapView: View {
                 .accessibilityElement(children: .contain)
             }
         }
-        .onChange(of: preferences.displayTopologyRevision) { _ in halo.refreshSelection() }
-        .onChange(of: preferences.displayEdgePreferences) { _ in halo.refreshSelection() }
+        .onChange(of: model.topologyRevision) { _ in halo.refreshSelection() }
+        .onChange(of: model.edges) { _ in halo.refreshSelection() }
     }
 
     private var mapHeight: CGFloat {
@@ -61,7 +59,7 @@ struct ArrangementMapView: View {
                              geometries: [DisplayGeometry]) -> some View {
         let geometry = geometries.first { $0.id == display.id }
             ?? DisplayGeometry(id: display.id, frame: display.frame)
-        let selection = preferences.displayEdgeSelection(for: display)
+        let selection = model.selection(for: display)
         let selected = halo.target
 
         return ZStack(alignment: .topLeading) {

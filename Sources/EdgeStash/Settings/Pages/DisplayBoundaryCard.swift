@@ -3,19 +3,14 @@ import EdgeStashLogic
 import SwiftUI
 
 struct DisplayBoundarySettingsView: View {
-    @ObservedObject var preferences: Preferences
-
-    private var displays: [ConnectedDisplay] {
-        _ = preferences.displayTopologyRevision
-        return DisplayCatalog.connectedDisplays()
-    }
+    @ObservedObject var model: DisplaysSettingsModel
 
     private var hasEnabledSharedBoundary: Bool {
-        let geometries = DisplayCatalog.adjacencyGeometries()
-        return displays.contains { display in
+        let geometries = model.geometries
+        return model.displays.contains { display in
             let geometry = geometries.first { $0.id == display.id }
                 ?? DisplayGeometry(id: display.id, frame: display.frame)
-            let selection = preferences.displayEdgeSelection(for: display)
+            let selection = model.selection(for: display)
             return DisplayEdge.allCases.contains { edge in
                 selection.isEnabled(edge) &&
                     DisplayEdgePolicy.collapseStrategy(
@@ -28,7 +23,7 @@ struct DisplayBoundarySettingsView: View {
     }
 
     var body: some View {
-        let displays = self.displays
+        let displays = model.displays
         return VStack(alignment: .leading, spacing: 12) {
             Text(L10n.displayIntro)
                 .font(.system(size: 11))
@@ -42,8 +37,9 @@ struct DisplayBoundarySettingsView: View {
                     .padding(.leading, 8)
             } else {
                 ForEach(displays) { display in
+                    if display.id != displays.first?.id { Divider() }
                     DisplayBoundaryRow(
-                        preferences: preferences,
+                        model: model,
                         display: display,
                         displayName: display.settingsName(in: displays)
                     )
@@ -91,12 +87,12 @@ struct DisplayBoundarySettingsView: View {
 }
 
 struct DisplayBoundaryRow: View {
-    @ObservedObject var preferences: Preferences
+    @ObservedObject var model: DisplaysSettingsModel
     let display: ConnectedDisplay
     let displayName: String
 
     private var geometries: [DisplayGeometry] {
-        DisplayCatalog.adjacencyGeometries()
+        model.geometries
     }
 
     var body: some View {
@@ -119,9 +115,9 @@ struct DisplayBoundaryRow: View {
                 Text("\(Int(display.frame.width)) × \(Int(display.frame.height))")
                     .font(.system(size: 11, design: .monospaced))
                     .foregroundColor(.secondary)
-                if preferences.displayEdgePreferences[display.id] != nil {
+                if model.edges[display.id] != nil {
                     Button(L10n.displaySafeDefaults) {
-                        preferences.resetDisplayEdgeSelection(displayID: display.id)
+                        model.reset(displayID: display.id)
                     }
                     .buttonStyle(.link)
                     .font(.system(size: 11))
@@ -135,13 +131,7 @@ struct DisplayBoundaryRow: View {
             }
             .padding(.leading, 28)
         }
-        .padding(14)
-        .background(Color(NSColor.windowBackgroundColor).opacity(0.72))
-        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .stroke(Color.secondary.opacity(0.14), lineWidth: 1)
-        )
+        .padding(.vertical, 4)
     }
 
     @ViewBuilder
@@ -174,10 +164,10 @@ struct DisplayBoundaryRow: View {
     private func binding(for edge: DisplayEdge) -> Binding<Bool> {
         Binding(
             get: {
-                preferences.displayEdgeSelection(for: display).isEnabled(edge)
+                model.selection(for: display).isEnabled(edge)
             },
             set: { enabled in
-                preferences.setDisplayEdgeEnabled(enabled, edge: edge, display: display)
+                model.setEnabled(enabled, edge: edge, display: display)
             }
         )
     }

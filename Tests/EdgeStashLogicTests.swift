@@ -2944,6 +2944,7 @@ struct EdgeStashLogicTests {
 
         runCaptureScopeTests { condition, message in expect(condition, message) }
         runFeatureTreeTests { condition, message in expect(condition, message) }
+        runFourStateSessionTests { condition, message in expect(condition, message) }
         runScreenSetMemoryTests { condition, message in expect(condition, message) }
         runScreenSetOrderTests { condition, message in expect(condition, message) }
         runStateMachineBoundaryTests { condition, message in expect(condition, message) }

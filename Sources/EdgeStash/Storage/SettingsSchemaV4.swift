@@ -87,6 +87,7 @@ struct StoredDocumentV4: Codable, Equatable {
     var apps: [String: AppStashProfile] = [:]
     var enabledLabs: [String: Bool] = [:]
     var labConfigs: [String: RawJSONObject] = [:]
+    var expandAllChord: AppChord?
     var transientMods: UInt?
     var transientKey: UInt16?
     var launchAtLogin: Bool?
@@ -115,7 +116,7 @@ struct StoredDocumentV4: Codable, Equatable {
 
     private enum CodingKeys: String, CodingKey {
         case version, captureScope, excludedBundleIDs, globalDefaults, apps, enabledLabs, labConfigs
-        case transientMods, transientKey, launchAtLogin, showsMenuBarToggle, advisedStripOverload
+        case expandAllChord, transientMods, transientKey, launchAtLogin, showsMenuBarToggle, advisedStripOverload
         case advisedSeamRevealLimitation, languageID, dockClearance, edgeMap, ghosts
     }
 
@@ -171,6 +172,7 @@ struct StoredDocumentV4: Codable, Equatable {
         })
         enabledLabs = entries(.enabledLabs, Bool.self)
         labConfigs = entries(.labConfigs, RawJSONObject.self, accepting: { if case .object = $0 { return true }; return false })
+        expandAllChord = field(.expandAllChord)
         transientMods = field(.transientMods)
         transientKey = field(.transientKey)
         launchAtLogin = field(.launchAtLogin)

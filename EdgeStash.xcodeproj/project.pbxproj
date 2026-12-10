@@ -24,8 +24,6 @@
 		E21000000000000000000014 /* SettingsRail.swift in Sources */ = {isa = PBXBuildFile; fileRef = E22000000000000000000014 /* SettingsRail.swift */; };
 		E21000000000000000000015 /* SettingsChrome.swift in Sources */ = {isa = PBXBuildFile; fileRef = E22000000000000000000015 /* SettingsChrome.swift */; };
 		E21000000000000000000020 /* AppsSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E22000000000000000000020 /* AppsSettingsView.swift */; };
-		E21000000000000000000021 /* BehaviorSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E22000000000000000000021 /* BehaviorSettingsView.swift */; };
-		E21000000000000000000022 /* SystemSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E22000000000000000000022 /* SystemSettingsView.swift */; };
 		E21000000000000000000023 /* AboutSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E22000000000000000000023 /* AboutSettingsView.swift */; };
 		E21000000000000000000024 /* DisplayBoundaryCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = E22000000000000000000024 /* DisplayBoundaryCard.swift */; };
 		E21000000000000000000030 /* AppearanceSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = E22000000000000000000030 /* AppearanceSupport.swift */; };
@@ -90,7 +88,14 @@
 		D45000000000000000000001 /* CoreMergeFeature.swift in Sources */ = {isa = PBXBuildFile; fileRef = D45100000000000000000001 /* CoreMergeFeature.swift */; };
 		D45000000000000000000002 /* PerfRecorderFeature.swift in Sources */ = {isa = PBXBuildFile; fileRef = D45100000000000000000002 /* PerfRecorderFeature.swift */; };
 		D45000000000000000000003 /* LabsSettingsModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = D45100000000000000000003 /* LabsSettingsModel.swift */; };
+		D55000000000000000000007 /* ShortcutsSettingsModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = D55100000000000000000007 /* ShortcutsSettingsModel.swift */; };
+		D55000000000000000000006 /* DisplaysSettingsModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = D55100000000000000000006 /* DisplaysSettingsModel.swift */; };
+		D55000000000000000000005 /* AppsSettingsModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = D55100000000000000000005 /* AppsSettingsModel.swift */; };
+		D55000000000000000000004 /* GeneralSettingsModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = D55100000000000000000004 /* GeneralSettingsModel.swift */; };
 		D45000000000000000000004 /* LabsSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D45100000000000000000004 /* LabsSettingsView.swift */; };
+		D55000000000000000000003 /* ShortcutsSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D55100000000000000000003 /* ShortcutsSettingsView.swift */; };
+		D55000000000000000000002 /* DisplaysSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D55100000000000000000002 /* DisplaysSettingsView.swift */; };
+		D55000000000000000000001 /* GeneralSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D55100000000000000000001 /* GeneralSettingsView.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -121,8 +126,6 @@
 		E22000000000000000000014 /* SettingsRail.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsRail.swift; sourceTree = "<group>"; };
 		E22000000000000000000015 /* SettingsChrome.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsChrome.swift; sourceTree = "<group>"; };
 		E22000000000000000000020 /* AppsSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppsSettingsView.swift; sourceTree = "<group>"; };
-		E22000000000000000000021 /* BehaviorSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BehaviorSettingsView.swift; sourceTree = "<group>"; };
-		E22000000000000000000022 /* SystemSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SystemSettingsView.swift; sourceTree = "<group>"; };
 		E22000000000000000000023 /* AboutSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AboutSettingsView.swift; sourceTree = "<group>"; };
 		E22000000000000000000024 /* DisplayBoundaryCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DisplayBoundaryCard.swift; sourceTree = "<group>"; };
 		E22000000000000000000030 /* AppearanceSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppearanceSupport.swift; sourceTree = "<group>"; };
@@ -186,7 +189,14 @@
 		D45100000000000000000001 /* CoreMergeFeature.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoreMergeFeature.swift; sourceTree = "<group>"; };
 		D45100000000000000000002 /* PerfRecorderFeature.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PerfRecorderFeature.swift; sourceTree = "<group>"; };
 		D45100000000000000000003 /* LabsSettingsModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LabsSettingsModel.swift; sourceTree = "<group>"; };
+		D55100000000000000000007 /* ShortcutsSettingsModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShortcutsSettingsModel.swift; sourceTree = "<group>"; };
+		D55100000000000000000006 /* DisplaysSettingsModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DisplaysSettingsModel.swift; sourceTree = "<group>"; };
+		D55100000000000000000005 /* AppsSettingsModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppsSettingsModel.swift; sourceTree = "<group>"; };
+		D55100000000000000000004 /* GeneralSettingsModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GeneralSettingsModel.swift; sourceTree = "<group>"; };
 		D45100000000000000000004 /* LabsSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LabsSettingsView.swift; sourceTree = "<group>"; };
+		D55100000000000000000003 /* ShortcutsSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShortcutsSettingsView.swift; sourceTree = "<group>"; };
+		D55100000000000000000002 /* DisplaysSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DisplaysSettingsView.swift; sourceTree = "<group>"; };
+		D55100000000000000000001 /* GeneralSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GeneralSettingsView.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -284,9 +294,10 @@
 			isa = PBXGroup;
 			children = (
 				E22000000000000000000020 /* AppsSettingsView.swift */,
-				E22000000000000000000021 /* BehaviorSettingsView.swift */,
 				D45100000000000000000004 /* LabsSettingsView.swift */,
-				E22000000000000000000022 /* SystemSettingsView.swift */,
+				D55100000000000000000003 /* ShortcutsSettingsView.swift */,
+				D55100000000000000000002 /* DisplaysSettingsView.swift */,
+				D55100000000000000000001 /* GeneralSettingsView.swift */,
 				E22000000000000000000023 /* AboutSettingsView.swift */,
 				E22000000000000000000024 /* DisplayBoundaryCard.swift */,
 				E22000000000000000000025 /* ArrangementMapView.swift */,
@@ -416,6 +427,10 @@
 			isa = PBXGroup;
 			children = (
 				D45100000000000000000003 /* LabsSettingsModel.swift */,
+				D55100000000000000000007 /* ShortcutsSettingsModel.swift */,
+				D55100000000000000000006 /* DisplaysSettingsModel.swift */,
+				D55100000000000000000005 /* AppsSettingsModel.swift */,
+				D55100000000000000000004 /* GeneralSettingsModel.swift */,
 			);
 			path = ViewModels;
 			sourceTree = "<group>";
@@ -519,8 +534,6 @@
 				E21000000000000000000014 /* SettingsRail.swift in Sources */,
 				E21000000000000000000015 /* SettingsChrome.swift in Sources */,
 				E21000000000000000000020 /* AppsSettingsView.swift in Sources */,
-				E21000000000000000000021 /* BehaviorSettingsView.swift in Sources */,
-				E21000000000000000000022 /* SystemSettingsView.swift in Sources */,
 				E21000000000000000000023 /* AboutSettingsView.swift in Sources */,
 				E21000000000000000000024 /* DisplayBoundaryCard.swift in Sources */,
 				E21000000000000000000030 /* AppearanceSupport.swift in Sources */,
@@ -545,7 +558,14 @@
 				D45000000000000000000001 /* CoreMergeFeature.swift in Sources */,
 				D45000000000000000000002 /* PerfRecorderFeature.swift in Sources */,
 				D45000000000000000000003 /* LabsSettingsModel.swift in Sources */,
+				D55000000000000000000007 /* ShortcutsSettingsModel.swift in Sources */,
+				D55000000000000000000006 /* DisplaysSettingsModel.swift in Sources */,
+				D55000000000000000000005 /* AppsSettingsModel.swift in Sources */,
+				D55000000000000000000004 /* GeneralSettingsModel.swift in Sources */,
 				D45000000000000000000004 /* LabsSettingsView.swift in Sources */,
+				D55000000000000000000003 /* ShortcutsSettingsView.swift in Sources */,
+				D55000000000000000000002 /* DisplaysSettingsView.swift in Sources */,
+				D55000000000000000000001 /* GeneralSettingsView.swift in Sources */,
 				D44000000000000000000003 /* FeatureCatalog.swift in Sources */,
 				D44000000000000000000004 /* PresentationHost.swift in Sources */,
 				D33200000000000000000001 /* InputMonitorService.swift in Sources */,

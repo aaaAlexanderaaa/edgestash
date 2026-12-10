@@ -2,9 +2,7 @@ import AppKit
 import EdgeStashLogic
 import SwiftUI
 
-public enum WindowVisualState: String, Equatable {
-    case idle, stashed, peeking, pinned
-}
+public typealias WindowVisualState = EdgeStashLogic.WindowVisualState
 
 struct SessionSnapshot: Identifiable, Equatable {
     let id: String
@@ -95,7 +93,8 @@ final class EngineFeatureContext {
     let featureID: String
     let activationGeneration: UInt64
     private var inputTokens = Set<InputSubscriptionToken>()
-    private var hotkeys = Set<HotkeyToken>()
+    private var hotkeys = [HotkeyToken: AppChord]()
+    var registeredChords: [AppChord] { hotkeys.values.sorted { ($0.mods, $0.key) < ($1.mods, $1.key) } }
     private var timers = [FeatureTimerToken: Timer]()
     private var presentations = Set<PresentationToken>()
 
@@ -160,19 +159,23 @@ final class EngineFeatureContext {
     func registerHotkey(_ chord: AppChord, action: @escaping () -> Void) -> HotkeyToken? {
         let mods = AppShortcutPolicy.normalizedModifiers(chord.mods)
         guard mods != 0, isCurrent, let input = host?.input else { return nil }
-        let id = input.subscribe { [weak self] event in
-            guard case let .keyDown(code, flags, _) = event, code == chord.key,
-                  AppShortcutPolicy.normalizedModifiers(flags) == mods, self?.isCurrent == true,
-                  ChordRecorder.shared.activeTarget == nil else { return }
-            action()
-        }
+        let normalized = AppChord(mods: mods, key: chord.key)
+        guard let host, !host.hasLabRegistration(normalized) else { return nil }
+        let id = StashHotkeys.registerFeatureChord(normalized, in: input, active: { [weak self, weak host] in
+            guard self?.isCurrent == true, let host else { return false }
+            return !StashHotkeys.isCoreShortcut(normalized, in: host.settings.document)
+        }, action: action)
         let token = HotkeyToken(id: id)
-        hotkeys.insert(token)
-        return token
+        hotkeys[token] = normalized
+        NotificationCenter.default.post(name: LabsSettingsModel.hostDidChange, object: host)
+        return isCurrent ? token : nil
     }
 
     func unregisterHotkey(_ token: HotkeyToken) {
-        if hotkeys.remove(token) != nil { host?.input.unsubscribe(token.id) }
+        if hotkeys.removeValue(forKey: token) != nil {
+            host?.input.unsubscribe(token.id)
+            if isCurrent { NotificationCenter.default.post(name: LabsSettingsModel.hostDidChange, object: host) }
+        }
     }
 
     @discardableResult
@@ -218,7 +221,7 @@ final class EngineFeatureContext {
 
     func revokeAll() {
         for token in inputTokens { unsubscribe(token) }
-        for token in hotkeys { unregisterHotkey(token) }
+        for token in hotkeys.keys { unregisterHotkey(token) }
         for token in timers.keys { cancel(token) }
         for token in presentations { dismiss(token) }
     }
@@ -247,45 +250,20 @@ extension EngineCommand {
     func execute(in engine: StashEngine) {
         let inventory = engine.inventory
         func resolve(_ id: String) -> StashSession? { inventory.sessions.first { $0.mergeID == id } }
-        func admitted(_ bundleID: String, oneOff: Bool) -> Bool {
-            let settings = engine.settings.document
-            return oneOff || CaptureScopePolicy.admitsPassiveDrag(bundleID: bundleID, scope: settings.captureScope,
-                whitelisted: settings.apps[bundleID]?.stashOn == true, excluded: settings.excludedBundleIDs.contains(bundleID))
-        }
-        func stash(_ session: StashSession, edge: DisplayEdge?, displayID: String?, once: Bool) {
-            guard session.isIdle, !session.busy, !session.awaitingWindowControl, admitted(session.bundleID, oneOff: once) else { return }
-            if let edge {
-                guard session.captureCommand(edge: edge, displayID: displayID) else { return }
-            } else if !session.captureNearestAllowed() { return }
-            inventory.remember(session)
-            if once {
-                engine.temporarySession = session
-                if engine.settings.document.apps[session.bundleID]?.stashOn != true {
-                    session.markTemporary()
-                    inventory.watchFocusedWindow(app: session.application, appElement: session.appElement)
-                }
-            }
-        }
         switch self {
         case let .stashFocusedWindow(edge, once):
-            guard let app = NSWorkspace.shared.frontmostApplication, app.processIdentifier != getpid(),
-                  TemporaryShortcutPolicy.canBegin(frontBundleID: app.bundleIdentifier, selfBundleID: Bundle.main.bundleIdentifier,
-                                                   isRegular: app.activationPolicy == .regular),
-                  let id = app.bundleIdentifier, admitted(id, oneOff: once),
-                  let session = inventory.discover(app: app, bundleID: id, forTemporaryShortcut: once).focusedSession else { return }
-            if once && session.isManaged {
-                session.toggleFromShortcut()
-                engine.temporarySession = session
-            } else {
-                stash(session, edge: edge, displayID: nil, once: once)
-            }
+            guard let app = NSWorkspace.shared.frontmostApplication,
+                  let locked = inventory.lockFocusedWindow(in: app) else { return }
+            engine.stashFocusedWindow(locked, edge: edge, oneOff: once)
         case let .stashSession(id, edge, displayID, once):
             guard let session = resolve(id) else { return }
-            stash(session, edge: edge, displayID: displayID, once: once)
+            engine.stash(session, edge: edge, displayID: displayID, oneOff: once)
         case let .peek(id, source):
-            resolve(id)?.setPresentation(expanded: true, source: source)
+            guard let session = resolve(id), session.visualState.hasEdgeHome else { return }
+            session.setPresentation(expanded: true, source: source)
         case let .pin(id, source):
-            guard let session = resolve(id), session.acceptsPresentationRequests, !session.isPinned else { return }
+            guard let session = resolve(id), session.acceptsPresentationRequests,
+                  FourStateSessionPolicy.transition(from: session.visualState, action: .pin) != nil else { return }
             if session.isExpanded, !session.busy { session.togglePin() }
             else {
                 // Capture the admission before expand can synchronously call back or finish.
@@ -300,26 +278,44 @@ extension EngineCommand {
             if session.isPinned, !source.isPassive { session.togglePin() }
             session.setPresentation(expanded: false, source: source)
         case let .release(id):
-            guard let session = resolve(id), session.acceptsPresentationRequests else { return }
+            guard let session = resolve(id) else { return }
             engine.pinRevisions[id] = nil
-            session.sessionAlias = nil
-            session.shutdown(event: .visibleFallback)
-            if !session.ownsWindowPresentation, let windowID = session.windowID {
-                session.environmentGate.onForgetPlacement?(windowID, session.bundleID, false)
-            }
+            session.releaseToDesktop()
         case let .setSessionAlias(id, alias):
-            guard let session = resolve(id), session.isManaged else { return }
-            let text = alias?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let value = text?.isEmpty == false ? text : nil
-            guard session.sessionAlias != value else { return }
-            session.sessionAlias = value
-            session.notifyChanged()
+            resolve(id)?.setAlias(alias)
         case .expandAll: engine.expandAllStashes()
         case let .collapseAll(ids):
             let selected = Set(ids)
-            engine.applyPresentationCommand(inventory.sessions.filter { selected.contains($0.mergeID) }, expanded: false, source: .explicit)
+            let targets = inventory.sessions.filter { selected.contains($0.mergeID) && $0.acceptsPresentationRequests }
+            for session in targets where session.isPinned { session.togglePin() }
+            engine.applyPresentationCommand(targets, expanded: false, source: .explicit)
         case .reevaluateSeamApproach: engine.seam.reevaluate()
         }
+    }
+}
+
+extension StashEngine {
+    func stashFocusedWindow(_ locked: WindowInventoryService.LockedWindow, edge: DisplayEdge?, oneOff: Bool) {
+        guard isRunning, !environmentGate.state.blocksUserGeometry, oneOff || settings.document.admitsAppShortcut(locked.bundleID),
+              let session = inventory.session(for: locked, oneOff: oneOff) else { return }
+        if oneOff && session.isManaged {
+            let command: EngineCommand = session.desiredPresentationIsExpanded
+                ? .collapse(id: session.mergeID, source: .shortcut) : .pin(id: session.mergeID, source: .shortcut)
+            send(command)
+        } else {
+            stash(session, edge: edge, displayID: nil, oneOff: oneOff)
+        }
+    }
+
+    fileprivate func stash(_ session: StashSession, edge: DisplayEdge?, displayID: String?, oneOff: Bool) {
+        guard FourStateSessionPolicy.transition(from: session.visualState, action: .stash) != nil,
+              session.isIdle, !session.ownsWindowPresentation, !session.busy, !session.awaitingWindowControl,
+              oneOff || settings.document.admitsAppShortcut(session.bundleID) else { return }
+        let captured = edge.map { session.captureCommand(edge: $0, displayID: displayID) } ?? session.captureNearestAllowed()
+        if captured {
+            if oneOff { session.markTemporary() }
+            inventory.remember(session)
+        } else { inventory.discardUncapturedOneOff(session) }
     }
 }
 

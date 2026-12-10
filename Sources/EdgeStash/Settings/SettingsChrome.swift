@@ -52,8 +52,12 @@ struct SettingsCard<Content: View>: View {
         .padding(SettingsTheme.Space.card)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
+            RoundedRectangle(cornerRadius: SettingsTheme.Radius.card, style: .continuous)
                 .fill(SettingsTheme.ColorToken.glass(for: colorScheme))
+                .overlay {
+                    RoundedRectangle(cornerRadius: SettingsTheme.Radius.card, style: .continuous)
+                        .strokeBorder(SettingsTheme.ColorToken.hairline.opacity(0.65), lineWidth: 0.5)
+                }
         )
     }
 }

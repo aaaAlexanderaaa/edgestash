@@ -5,7 +5,6 @@ struct SettingsView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.featureHost) private var featureHost
     @StateObject private var appCatalog = AppCatalog()
-    @ObservedObject private var preferences = Preferences.shared
     @State private var selectedTab: SettingsTab
     let access: AccessibilityGrant
 
@@ -14,29 +13,30 @@ struct SettingsView: View {
         _selectedTab = State(initialValue: initialTab)
     }
 
-    private let railTabs = SettingsTab.allCases
-
     @ViewBuilder
     private var detailContent: some View {
         switch selectedTab {
+        case .general:
+            GeneralSettingsView(access: access, chooseApps: { selectedTab = .apps })
         case .apps:
-            AppsPage(appCatalog: appCatalog, preferences: preferences, access: access,
-                     showAccess: { selectedTab = .system })
-        case .behavior:
-            BehaviorSettingsView(appCatalog: appCatalog, preferences: preferences)
-        case .system:
-            SystemSettingsView(preferences: preferences, access: access, chooseApps: { selectedTab = .apps })
+            AppsSettingsView(appCatalog: appCatalog, access: access,
+                             showAccess: { selectedTab = .general },
+                             showShortcuts: { selectedTab = .shortcuts })
+        case .displays:
+            DisplaysSettingsView()
+        case .shortcuts:
+            ShortcutsSettingsView(appCatalog: appCatalog, host: featureHost)
         case .labs:
             LabsSettingsView(host: featureHost)
         case .about:
-            AboutPage()
+            AboutSettingsView()
         }
     }
 
     var body: some View {
         HStack(spacing: 0) {
             SettingsRail(
-                tabs: railTabs,
+                tabs: SettingsTab.primary,
                 selectedTab: $selectedTab,
                 showsEmbeddedTitle: true
             )
@@ -51,11 +51,12 @@ struct SettingsView: View {
             HaloController.shared.settingsTabChanged(selectedTab)
         }
         .onChange(of: selectedTab) { tab in
-            if tab != .behavior { ChordRecorder.shared.end() }
+            if tab != .shortcuts { ChordRecorder.shared.end() }
             HaloController.shared.settingsTabChanged(tab)
         }
         .onDisappear {
-            appCatalog.promoteEnabledApps()
+            HaloController.shared.settingsVisibilityChanged(isVisible: false)
+            ChordRecorder.shared.end()
         }
     }
 

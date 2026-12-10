@@ -169,15 +169,10 @@ extension StashSession {
     func makeSnapshot() -> SessionSnapshot { makeSnapshot(includeMetadata: false) }
 
     func makeSnapshot(includeMetadata: Bool) -> SessionSnapshot {
-        let visualState: WindowVisualState
-        switch phase {
-        case .idle, .captured: visualState = .idle
-        case .collapsed: visualState = .stashed
-        case .expanded: visualState = isPinned ? .pinned : .peeking
-        }
+        let metadata = includeMetadata ? snapshotMetadata() : nil
         return SessionSnapshot(id: mergeID, pid: pid, bundleID: bundleID, appName: application.localizedName ?? bundleID,
-                               windowID: windowID, windowTitle: includeMetadata ? binding.readWindowTitle() : nil,
-                               documentName: includeMetadata ? binding.readDocumentName() : nil,
+                               windowID: windowID, windowTitle: metadata?.title,
+                               documentName: metadata?.document,
                                sessionAlias: sessionAlias, visualState: visualState, displayID: displayID, edge: edge,
                                presentation: presentation, restoreFrame: restoreFrame, markerFrame: chrome.markerFrame,
                                isTemporaryOneOff: isTemporary, isControllable: !awaitingWindowControl,

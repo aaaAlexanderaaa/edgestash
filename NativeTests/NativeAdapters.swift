@@ -11,7 +11,6 @@ import EdgeStashLogic
         func expect(_ condition: @autoclosure () -> Bool, _ message: String) {
             if !condition() { failures += 1; fputs("FAIL: \(message)\n", stderr) }
         }
-        checkFeatureLifecycle { expect($0, $1) }
         let ownAX = AXUIElementCreateApplication(getpid())
         expect(StashAX.isOwnProcess(ownAX), "identify our AX process without reading attributes")
         expect(!StashAX.raise(ownAX) && !StashAX.setBool(ownAX, kAXMinimizedAttribute as String, true),
@@ -54,6 +53,8 @@ import EdgeStashLogic
             fputs("Native preference checks require an isolated CFFIXED_USER_HOME.\n", stderr)
             exit(2)
         }
+        checkSettingsPages(at: store("settings-pages")) { expect($0, $1) }
+        checkGlobalShortcut(at: store("settings-shortcuts")) { expect($0, $1) }
         let appID = "test.synthetic"
         let retiredFlag = "mutedMultiWindowAdvice"
         let slot = StoredScreenSetSlot(windowNumber: 42, bundleID: appID, displayID: "display-a", edge: 0)
@@ -73,6 +74,7 @@ import EdgeStashLogic
         let liveURL = PreferenceStore.fileURL
         try write(legacy, to: liveURL)
         let preferences = Preferences.shared
+        checkFeatureLifecycle { expect($0, $1) }
         expect(preferences.gateSpanX == 0 && preferences.gateSpanY == 0,
                "zero hover buffers survive v3 hydration")
         let decodedLegacy = SettingsRepository.shared.document
@@ -200,7 +202,7 @@ import EdgeStashLogic
         try write(json, to: url)
         let damaged = SettingsRepository(at: url)
         let recovered = damaged.document
-        expect(recovered.partiallyDecoded && recovered.languageID == 1 && L10n.tabSystem == "System",
+        expect(recovered.partiallyDecoded && recovered.languageID == 1 && L10n.text("general.system") == "System",
                "partial corruption is marked without discarding legacy language metadata")
         expect(recovered.apps.count == 1 && recovered.apps[appID]?.chordScope == nil,
                "an unknown scope defaults independently; one malformed profile cannot erase valid apps")
@@ -301,7 +303,7 @@ import EdgeStashLogic
         preferences.setTransientChord(modifiers: 1 << 19, keyCode: 4)
         var savedChords: [AppChord] = []
         func assign(_ target: String, _ mods: UInt, _ key: UInt16) -> ChordComplaint? {
-            assignShortcut(modifiers: mods, keyCode: key, targetID: target, preferences: preferences,
+            assignShortcut(modifiers: mods, keyCode: key, targetID: target, document: SettingsRepository.shared.document,
                            appEntries: [], save: { savedChords.append(AppChord(mods: $0, key: $1)) })
         }
         expect(assign(transientChordTarget, 1 << 19, 5) == .taken(chordOwner)
@@ -518,6 +520,10 @@ private final class LifecycleFeature: EdgeStashFeature {
                 && host.resourceCount(for: .hotkey) == 1 && host.resourceCount(for: .timer) == 1
                 && host.resourceCount(for: .presentation) == 1 && surfaces.activeTokenCount == 1,
                    "all four resource types belong to the active generation")
+            let shortcutRows = host.activeLabShortcuts
+            expect(shortcutRows.count == 1 && shortcutRows.first?.id == spec.id
+                && shortcutRows.first?.chords == [AppChord(mods: NSEvent.ModifierFlags.option.rawValue, key: 7)],
+                   "Shortcuts lists only the chord registered by an active Lab")
             let before = commands
             if pair == 0 && turn == 0 { firstCallback = { context.send(.expandAll) } }
             else {
@@ -527,6 +533,7 @@ private final class LifecycleFeature: EdgeStashFeature {
             context.send(.expandAll)
             expect(commands == before + 1, "the current generation can send a command")
             host.reconcile(desired: [spec.id: false])
+            expect(host.activeLabShortcuts.isEmpty, "a revoked Lab disappears from Shortcuts")
             expect(!context.isCurrent && commands == before + 1,
                    "generation is invalid before the synchronous deactivation hook")
             expect(active == nil && host.activeFeatureCount == 0 && host.resourceCount(for: .input) == 0
@@ -564,4 +571,95 @@ private final class LifecycleFeature: EdgeStashFeature {
     firstCallback?()
     expect(commands == before && creations == 40 && shown == 40 && dismissed == shown,
            "twenty on-off-on-off cycles leave no active surface or callable stale generation")
+}
+
+
+@MainActor private func checkSettingsPages(at url: URL, expect: (Bool, String) -> Void) {
+    let repo = SettingsRepository(at: url)
+    let general = GeneralSettingsModel(repository: repo)
+    let apps = AppsSettingsModel(repository: repo)
+    let id = "test.synthetic.editor"
+    expect(SettingsTab.primary.map(\.displayName) == ["General", "Apps", "Displays", "Shortcuts", "Labs"],
+           "About stays in the footer, outside the five primary destinations")
+    expect(SettingsTab.allCases.filter(\.supportsEdgeHaloPreview) == [.displays],
+           "only Displays permits an edge preview")
+    for tab in SettingsTab.allCases {
+        expect(HaloPreviewPolicy.shouldForgetTarget(settingsTabIsBehavior: tab.supportsEdgeHaloPreview,
+                                                    settingsWindowVisible: true) == (tab != .displays)
+            && HaloPreviewPolicy.shouldForgetTarget(settingsTabIsBehavior: tab.supportsEdgeHaloPreview,
+                                                   settingsWindowVisible: false),
+               "leaving Displays or losing visibility clears the halo")
+    }
+    apps.setListed(true, for: id)
+    expect(general.captureScope == .selectedApps && apps.isListed(id) && apps.usesGlobalAppearance(for: id)
+        && repo.document.apps[id]?.appearance == nil && repo.document.apps[id]?.tint == nil,
+           "one click opts an app in without seeding appearance overrides")
+    general.setting(\.material).wrappedValue = .prism
+    general.setting(\.tint).wrappedValue = "amber"
+    general.setting(\.motion).wrappedValue = .fade
+    expect(apps.material(for: id) == .prism && apps.tint(for: id) == "amber" && apps.motion(for: id) == .fade,
+           "an enabled app inherits live global material, tint and motion")
+    general.captureScope = .allAppsExceptExcluded
+    expect(apps.scope == .allAppsExceptExcluded && !apps.isListed(id), "scope mode changes immediately in Apps")
+    apps.setListed(true, for: id)
+    let other = AppsSettingsModel(repository: SettingsRepository(at: url))
+    expect(other.scope == .allAppsExceptExcluded && other.isListed(id), "exclusions and mode survive reload")
+    general.captureScope = .selectedApps
+    expect(apps.isListed(id) && repo.document.excludedBundleIDs.contains(id),
+           "selected membership and exclusion list are independent across scope switches")
+    apps.setUsesGlobalAppearance(false, for: id)
+    general.setting(\.tint).wrappedValue = "moss"
+    expect(apps.tint(for: id) == "amber", "explicit appearance overrides stop following global defaults")
+    apps.setEdges("left", for: id)
+    apps.setUsesGlobalAppearance(true, for: id)
+    apps.setAppearance(for: id, tint: "rose")
+    expect(apps.tint(for: id) == "moss" && apps.edgeOverride(for: id) == "left",
+           "restoring inheritance drops stale editor changes without erasing other app settings")
+}
+
+@MainActor private func checkGlobalShortcut(at url: URL, expect: (Bool, String) -> Void) {
+    let settings = SettingsRepository(at: url)
+    let model = ShortcutsSettingsModel(settings: settings, host: nil)
+    let chord = AppChord(mods: NSEvent.ModifierFlags.option.rawValue, key: 28)
+    expect(settings.document.expandAllChord == nil, "Expand All ships with no shortcut")
+    model.setExpandAll(chord)
+    expect(SettingsRepository(at: url).document.expandAllChord == chord, "the optional global shortcut persists")
+    var didSave = false
+    let conflict = assignShortcut(modifiers: chord.mods, keyCode: chord.key, targetID: transientChordTarget,
+                                  document: settings.document, appEntries: [], save: { _, _ in didSave = true })
+    expect(!didSave && conflict == .taken(L10n.text("menu.expandAll")),
+           "an app or global shortcut cannot silently shadow Expand All")
+    model.setExpandAll(nil)
+    let lab = assignShortcut(modifiers: chord.mods, keyCode: chord.key, targetID: expandAllChordTarget,
+                             document: settings.document, appEntries: [],
+                             activeLabs: [(id: "synthetic", titleKey: "tab.labs", chords: [chord])],
+                             save: { _, _ in didSave = true })
+    expect(!didSave && lab == .taken(L10n.text("tab.labs")),
+           "an active Lab shortcut cannot be assigned to Expand All")
+    let listed = "test.selected", excepted = "test.unselected"
+    settings.update {
+        $0.apps[listed] = AppStashProfile(stashOn: true)
+        $0.apps[excepted] = AppStashProfile(stashOn: false)
+        $0.apps[listed]?.chord = chord
+        $0.apps[excepted]?.chord = chord
+        $0.excludedBundleIDs = [listed]
+        $0.captureScope = .allAppsExceptExcluded
+    }
+    expect(!settings.document.admitsAppShortcut(listed) && settings.document.admitsAppShortcut(excepted),
+           "keyboard routing admits all except exclusions, not the old selected list")
+    let spec = FeatureSpec(id: "test.chord", titleKey: "tab.labs", summaryKey: "tab.labs.summary",
+                           maturity: .lab, defaultEnabled: true)
+    let key = AppChord(mods: NSEvent.ModifierFlags.option.rawValue, key: 7)
+    let host = FeatureHost(specs: [spec], factories: [spec.id: { LifecycleFeature(spec) }],
+        input: InputMonitorService(), presentation: PresentationHost(presentSurface: { _ in {} }),
+        snapshots: { _ in [] }, perform: { _ in }, settings: settings)
+    host.reconcile(desired: [:])
+    model.setExpandAll(key)
+    expect(host.activeLabShortcuts.isEmpty, "a core-owned chord is not advertised as an active Lab shortcut")
+    model.setExpandAll(nil)
+    expect(host.activeLabShortcuts.first?.chords == [key], "a Lab chord returns when the core reservation clears")
+    host.shutdown()
+    settings.update { $0.captureScope = .selectedApps }
+    expect(settings.document.admitsAppShortcut(listed) && !settings.document.admitsAppShortcut(excepted)
+        && settings.document.apps[excepted]?.chord == chord, "switching scope preserves a dormant shortcut")
 }

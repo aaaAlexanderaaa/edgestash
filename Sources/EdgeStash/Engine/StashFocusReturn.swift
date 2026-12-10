@@ -57,13 +57,20 @@ final class StashFocusReturn {
             }
     }
 
+    func mayReturnFocus(frontmost: NSRunningApplication?, settingsIsKey: Bool) -> Bool {
+        guard !source.isTerminated, let frontmost, !frontmost.isTerminated else { return false }
+        return FocusReturnPolicy.shouldReturnFocus(settingsIsKey: settingsIsKey,
+            sourceIsFrontmost: frontmost.processIdentifier == getpid() || frontmost.isEqual(source))
+    }
+
     func release(settingsIsKey: Bool, collapsedManagedPIDs: Set<pid_t>) {
         guard Self.owner === self else { return }
         let preferred = target
         cancel()
-        guard FocusReturnPolicy.shouldReturnFocus(settingsIsKey: settingsIsKey,
-            sourceIsFrontmost: !source.isTerminated && NSWorkspace.shared.frontmostApplication?.isEqual(source) == true)
-        else { return }
+        func canStillReturn() -> Bool {
+            mayReturnFocus(frontmost: NSWorkspace.shared.frontmostApplication, settingsIsKey: settingsIsKey)
+        }
+        guard canStillReturn() else { return }
 
         func activate(_ app: NSRunningApplication) -> Bool {
             guard !app.isTerminated, !app.isHidden, app.activationPolicy == .regular,
@@ -71,7 +78,7 @@ final class StashFocusReturn {
                     selfBundleID: Bundle.main.bundleIdentifier, candidatePID: app.processIdentifier,
                     sourcePID: source.processIdentifier,
                     candidateIsCollapsedManaged: collapsedManagedPIDs.contains(app.processIdentifier)),
-                  NSWorkspace.shared.frontmostApplication?.isEqual(source) == true else { return false }
+                  canStillReturn() else { return false }
             return app.activate()
         }
 

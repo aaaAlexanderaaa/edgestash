@@ -8,8 +8,30 @@ import Foundation
 /// or the system locale selected another language.
 enum L10n {
     private static let en: [String: String] = [
-        "apps.edgesMixed": "Varies by app",
-        "apps.noEnabledApps": "No enabled apps",
+        "general.capture": "Capture scope",
+        "general.selected": "Selected apps",
+        "general.excluded": "All apps except excluded",
+        "general.selectedNote": "Only selected apps stash on an edge drag. Shift-drag to stash another window once.",
+        "general.excludedNote": "Edge dragging stashes windows unless you exclude their app. Shift-drag to stash a window once.",
+        "general.defaults": "Default appearance & interaction",
+        "general.hover": "On hover",
+        "general.roster": "Show window roster",
+        "general.expand": "Expand directly",
+        "general.system": "System",
+        "apps.exclude": "Exclude from edge stash",
+        "apps.excludeFor": "Exclude %@ from edge stash",
+        "apps.exclusions": "Excluded apps",
+        "apps.selected": "Selected apps",
+        "apps.exclusionNote": "Checked apps won’t stash when dragged to an edge.",
+        "apps.useGlobalAppearance": "Use global appearance",
+        "apps.useGlobalEdges": "Use global stash edges",
+        "apps.manageShortcut": "Edit app shortcuts…",
+        "apps.notSelected": "Edge dragging is off for this app.",
+        "apps.excludedHint": "Edge dragging is excluded for this app.",
+        "shortcuts.global": "Global actions",
+        "shortcuts.apps": "App shortcuts",
+        "shortcuts.labs": "Active Labs shortcuts",
+        "shortcuts.expandAll.note": "Show every stashed window without changing its edge.",
         "apps.behaviorDetails": "Stash edges & app switching",
         "apps.enable": "Enable edge stash",
         "apps.enableFor": "Enable edge stash for %@",
@@ -70,12 +92,14 @@ enum L10n {
         "tab.labs": "Labs",
         "tab.labs.summary": "Choose experimental features and adjust how they work.",
         "tab.apps": "Apps",
-        "tab.behavior": "Behavior",
-        "tab.system": "System",
+        "tab.general": "General",
+        "tab.displays": "Displays",
+        "tab.shortcuts": "Shortcuts",
         "tab.about": "About",
-        "tab.apps.summary": "Choose apps, then tune their stash behavior, signal style, and motion.",
-        "tab.behavior.summary": "When windows stash and expand, and which screen edges are allowed.",
-        "tab.system.summary": "Launch at login and Accessibility.",
+        "tab.apps.summary": "Choose which apps stash windows and adjust individual settings.",
+        "tab.general.summary": "Choose what to capture and how your windows return.",
+        "tab.displays.summary": "Choose the edges where windows can stash.",
+        "tab.shortcuts.summary": "Set keyboard shortcuts for your windows.",
         "tab.about.summary": "What EdgeStash does.",
 
         // Apps page
@@ -85,9 +109,6 @@ enum L10n {
         "apps.searchEmpty": "No apps match your search.",
         "apps.clearSearch": "Clear search",
         "apps.listNote": "Open apps appear here. Enabled apps stay on the list after you quit them.",
-        "apps.sharedSettings": "Shared settings",
-        "apps.bulkSides": "Stash sides",
-        "apps.bulkSidesScope": "Changes all currently enabled apps.",
         "apps.avoidDock": "Keep off the Dock",
         "apps.avoidDock.note": "Whichever side the Dock is on will not stash.",
         "apps.allStashedDock": "When every window is stashed, a Dock click",
@@ -114,15 +135,13 @@ enum L10n {
         "dock.atRight": "Dock on the right",
         "dock.atBottom": "Dock at the bottom",
 
-        // Behavior page
-        "behavior.cardGuard": "Accidental stash",
+        // Interaction
         "behavior.revealDelay": "Expand delay",
         "behavior.revealDelay.note": "The pointer has to rest on the edge this long before the window expands. Clicking during the wait cancels it.",
         "behavior.bufferX": "Horizontal buffer",
         "behavior.bufferX.note": "The pointer has to move this far sideways off the window before it stashes.",
         "behavior.bufferY": "Vertical buffer",
         "behavior.bufferY.note": "The pointer has to move this far up or down off the window before it stashes.",
-        "behavior.cardShortcuts": "Keyboard shortcuts",
         "behavior.shortcutsEmpty": "To add a shortcut for a specific app, enable it in Apps.",
         "hover.reset": "Reset",
         "hover.resetFor": "Reset %@ to default",
@@ -160,10 +179,10 @@ enum L10n {
         "map.previewRight": "Preview right edge",
 
         // Shortcuts
-        "shortcut.stashFront": "Stash or show one window",
-        "shortcut.stashFront.note": "Starts with the focused window. Press again to show or hide that same window, even from another app. Dialogs, full-screen windows, and minimized windows are skipped.",
-        "shortcut.scopeAll": "Toggle all stashed windows",
-        "shortcut.scopeAll.note": "When off, toggle the most recent stash. With no stash, the shortcut captures an ordinary window.",
+        "shortcut.stashFront": "Stash Window Once",
+        "shortcut.stashFront.note": "Stash the focused window at the nearest edge without adding its app to your list.",
+        "shortcut.scopeAll": "All stashed windows",
+        "shortcut.scopeAll.note": "Turn off to use the most recent stash.",
         "menu.expandAll": "Expand All Stashed Windows",
         "system.persistenceFailure": "Local settings or recovery information could not be fully read or saved. Windows stay visible when recovery information cannot be saved. Check available disk space and permissions for the EdgeStash settings directory.",
         "shortcut.record": "Record Shortcut",
@@ -178,8 +197,7 @@ enum L10n {
         "shortcut.heldByOffApp": "Clear the saved shortcut for %@ below to use it here.",
         "shortcut.systemClash": "Also used for %@.",
 
-        // System page
-        "system.cardGeneral": "General",
+        // System controls
         "system.launchAtLogin": "Launch at login",
         "system.loginItemUpdating": "Updating login item…",
         "system.loginItemFailed": "Couldn’t change the login item.",
@@ -187,7 +205,6 @@ enum L10n {
         "system.openLoginItems": "Open Login Items…",
         "system.menuBarIcon": "Keep the menu bar icon",
         "system.menuBarIcon.note": "If the icon is hidden, reopen EdgeStash in Finder to get this window back.",
-        "system.cardAccess": "Access",
         "system.ax": "Accessibility",
         "system.granted": "Granted",
         "system.grant": "Open System Settings…",
@@ -231,7 +248,6 @@ enum L10n {
         "pin.place": "Pin this window",
 
         // About
-        "about.tagline": "Stash windows at the screen edge.",
         "about.offlineLine": "No network. No screen capture.",
         "about.cardPrivacy": "Privacy",
         "about.privacy.body": "Your settings and saved window positions stay on this Mac.",
@@ -280,22 +296,12 @@ enum L10n {
 /// Named accessors so call sites read as prose and typos fail at compile time.
 extension L10n {
     static var tabApps: String { text("tab.apps") }
-    static var tabBehavior: String { text("tab.behavior") }
-    static var tabSystem: String { text("tab.system") }
-    static var tabAbout: String { text("tab.about") }
-    static var tabAppsSummary: String { text("tab.apps.summary") }
-    static var tabBehaviorSummary: String { text("tab.behavior.summary") }
-    static var tabSystemSummary: String { text("tab.system.summary") }
-    static var tabAboutSummary: String { text("tab.about.summary") }
 
     static var appsAutoColorNote: String { text("apps.autoColorNote") }
     static var appsEmptyHint: String { text("apps.emptyHint") }
     static var appsSearch: String { text("apps.search") }
     static var appsSearchEmpty: String { text("apps.searchEmpty") }
     static var appsListNote: String { text("apps.listNote") }
-    static var appsSharedSettings: String { text("apps.sharedSettings") }
-    static var appsBulkSides: String { text("apps.bulkSides") }
-    static var appsBulkSidesScope: String { text("apps.bulkSidesScope") }
     static var appsAvoidDock: String { text("apps.avoidDock") }
     static var appsAvoidDockNote: String { text("apps.avoidDock.note") }
     static var appsAllStashedDock: String { text("apps.allStashedDock") }
@@ -322,14 +328,12 @@ extension L10n {
     static var dockAtRight: String { text("dock.atRight") }
     static var dockAtBottom: String { text("dock.atBottom") }
 
-    static var behaviorCardGuard: String { text("behavior.cardGuard") }
     static var behaviorRevealDelay: String { text("behavior.revealDelay") }
     static var behaviorRevealDelayNote: String { text("behavior.revealDelay.note") }
     static var behaviorBufferX: String { text("behavior.bufferX") }
     static var behaviorBufferXNote: String { text("behavior.bufferX.note") }
     static var behaviorBufferY: String { text("behavior.bufferY") }
     static var behaviorBufferYNote: String { text("behavior.bufferY.note") }
-    static var behaviorCardShortcuts: String { text("behavior.cardShortcuts") }
     static var behaviorShortcutsEmpty: String { text("behavior.shortcutsEmpty") }
     static var hoverReset: String { text("hover.reset") }
     static func hoverResetLabel(_ title: String) -> String {
@@ -373,11 +377,9 @@ extension L10n {
         String(format: text("shortcut.systemClash"), note)
     }
 
-    static var systemCardGeneral: String { text("system.cardGeneral") }
     static var systemLaunchAtLogin: String { text("system.launchAtLogin") }
     static var systemMenuBarIcon: String { text("system.menuBarIcon") }
     static var systemMenuBarIconNote: String { text("system.menuBarIcon.note") }
-    static var systemCardAccess: String { text("system.cardAccess") }
     static var systemAx: String { text("system.ax") }
     static var systemGranted: String { text("system.granted") }
     static var systemGrant: String { text("system.grant") }
@@ -402,7 +404,6 @@ extension L10n {
     static var pinRelease: String { text("pin.release") }
     static var pinPlace: String { text("pin.place") }
 
-    static var aboutTagline: String { text("about.tagline") }
     static var aboutOfflineLine: String { text("about.offlineLine") }
     static var aboutCardPrivacy: String { text("about.cardPrivacy") }
     static var aboutPrivacyBody: String { text("about.privacy.body") }

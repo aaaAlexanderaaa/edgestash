@@ -52,6 +52,17 @@ final class FeatureHost {
     }
 
     var activeFeatureCount: Int { active.count }
+    func hasLabRegistration(_ chord: AppChord) -> Bool {
+        active.values.contains { $0.context.isCurrent && $0.context.registeredChords.contains(chord) }
+    }
+
+    var activeLabShortcuts: [(id: String, titleKey: String, chords: [AppChord])] {
+        order.compactMap { id in
+            guard let entry = active[id], entry.context.isCurrent, entry.feature.spec.maturity == .lab else { return nil }
+            let chords = entry.context.registeredChords.filter { !StashHotkeys.isCoreShortcut($0, in: settings.document) }
+            return chords.isEmpty ? nil : (id, entry.feature.spec.titleKey, chords)
+        }
+    }
 
     func isCurrent(_ id: String, _ generation: UInt64) -> Bool {
         active[id]?.context.activationGeneration == generation && generations[id] == generation
