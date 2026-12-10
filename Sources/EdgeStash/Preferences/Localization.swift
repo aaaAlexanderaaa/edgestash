@@ -200,12 +200,6 @@ enum L10n {
         "menu.settings": "EdgeStash Settings…",
         "menu.quit": "Quit EdgeStash",
 
-        // Multi-window tip
-        "multiwindow.title": "This app has more than one window stashed",
-        "multiwindow.body": "Click an edge marker to open that window. In Settings → Apps, choose what a Dock click does when all windows for “%@” are stashed.",
-        "multiwindow.later": "Later",
-        "multiwindow.mute": "Don't remind me",
-
         // Seam availability — first-time only; everyday words, no invented nouns.
         "seam.limitation.title": "This window will not open here",
         "seam.fullscreenDisabled": "Leave full screen, then click this marker to bring the window back.",
@@ -379,13 +373,6 @@ extension L10n {
     static var alertRescueLater: String { text("alert.rescue.later") }
     static var menuSettings: String { text("menu.settings") }
     static var menuQuit: String { text("menu.quit") }
-
-    static var multiwindowTitle: String { text("multiwindow.title") }
-    static func multiwindowBody(_ app: String) -> String {
-        String(format: text("multiwindow.body"), app)
-    }
-    static var multiwindowLater: String { text("multiwindow.later") }
-    static var multiwindowMute: String { text("multiwindow.mute") }
 
     static var seamLimitationTitle: String { text("seam.limitation.title") }
     static var seamFullscreenDisabled: String { text("seam.fullscreenDisabled") }

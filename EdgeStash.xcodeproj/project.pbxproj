@@ -56,7 +56,6 @@
 		E41000000000000000000024 /* StashPinWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = E42000000000000000000024 /* StashPinWindow.swift */; };
 		E41000000000000000000025 /* StashMergeStrip.swift in Sources */ = {isa = PBXBuildFile; fileRef = E42000000000000000000025 /* StashMergeStrip.swift */; };
 		E41000000000000000000026 /* StashMergeCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = E42000000000000000000026 /* StashMergeCoordinator.swift */; };
-		E41000000000000000000027 /* StashMultiWindowTip.swift in Sources */ = {isa = PBXBuildFile; fileRef = E42000000000000000000027 /* StashMultiWindowTip.swift */; };
 		E41000000000000000000028 /* StashAppearanceSurface.swift in Sources */ = {isa = PBXBuildFile; fileRef = E42000000000000000000028 /* StashAppearanceSurface.swift */; };
 		E41000000000000000000030 /* AppIcon.icns in Resources */ = {isa = PBXBuildFile; fileRef = E42000000000000000000030 /* AppIcon.icns */; };
 		E30000000000000000000003 /* EdgeStashLogic in Frameworks */ = {isa = PBXBuildFile; productRef = E30000000000000000000002 /* EdgeStashLogic */; };
@@ -128,7 +127,6 @@
 		E42000000000000000000024 /* StashPinWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StashPinWindow.swift; sourceTree = "<group>"; };
 		E42000000000000000000025 /* StashMergeStrip.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StashMergeStrip.swift; sourceTree = "<group>"; };
 		E42000000000000000000026 /* StashMergeCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StashMergeCoordinator.swift; sourceTree = "<group>"; };
-		E42000000000000000000027 /* StashMultiWindowTip.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StashMultiWindowTip.swift; sourceTree = "<group>"; };
 		E42000000000000000000028 /* StashAppearanceSurface.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StashAppearanceSurface.swift; sourceTree = "<group>"; };
 		E42000000000000000000030 /* AppIcon.icns */ = {isa = PBXFileReference; lastKnownFileType = image.icns; path = AppIcon.icns; sourceTree = "<group>"; };
 		E52000000000000000000001 /* StashMaterialPainter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StashMaterialPainter.swift; sourceTree = "<group>"; };
@@ -282,7 +280,6 @@
 				E42000000000000000000024 /* StashPinWindow.swift */,
 				E42000000000000000000025 /* StashMergeStrip.swift */,
 				E42000000000000000000026 /* StashMergeCoordinator.swift */,
-				E42000000000000000000027 /* StashMultiWindowTip.swift */,
 			);
 			path = Overlay;
 			sourceTree = "<group>";
@@ -424,7 +421,6 @@
 				E41000000000000000000024 /* StashPinWindow.swift in Sources */,
 				E41000000000000000000025 /* StashMergeStrip.swift in Sources */,
 				E41000000000000000000026 /* StashMergeCoordinator.swift in Sources */,
-				E41000000000000000000027 /* StashMultiWindowTip.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

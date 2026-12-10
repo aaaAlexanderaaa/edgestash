@@ -107,7 +107,11 @@ import UniformTypeIdentifiers
 
 final class PerformanceRecordingController: ObservableObject {
     static let shared = PerformanceRecordingController()
-    enum Phase { case idle, starting, recording, stopping, anotherCopy }
+    enum Phase {
+        case idle, starting, recording, stopping, anotherCopy
+
+        func showsControls(optedIn: Bool) -> Bool { optedIn || self != .idle }
+    }
     @Published private(set) var phase: Phase = .idle { didSet { changed?() } }
     @Published private(set) var latest: URL? { didSet { changed?() } }
     var changed: (() -> Void)?
@@ -153,7 +157,7 @@ final class PerformanceRecordingController: ObservableObject {
     }
 
     func start() {
-        guard phase == .idle else { return }
+        guard Preferences.shared.diagnosticsRecorderEnabled, phase == .idle else { return }
         phase = .starting
         let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/EdgeStashPerformanceRecorder")
         work.async { [self] in

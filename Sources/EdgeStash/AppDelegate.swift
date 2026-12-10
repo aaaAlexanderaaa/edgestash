@@ -27,6 +27,7 @@ enum EdgeAlert {
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelegate {
     private let recorder = PerformanceRecordingController.shared
+    private weak var recordingSeparator: NSMenuItem?
     private weak var recordItem: NSMenuItem?
     private weak var saveReportItem: NSMenuItem?
     private var statusItem: NSStatusItem?
@@ -42,7 +43,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         installTextEditingChords()
         recorder.changed = { [weak self] in self?.updateRecordingItems() }
         updateStatusBarVisibility()
-        recorder.refresh()
+        if showsRecordingControls { recorder.refresh() }
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(handleMenuBarVisibilityChange),
@@ -260,26 +261,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
     }
 
-    func menuWillOpen(_ menu: NSMenu) { recorder.refresh() }
+    private var showsRecordingControls: Bool {
+        recorder.phase.showsControls(optedIn: Preferences.shared.diagnosticsRecorderEnabled)
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) { updateRecordingItems() }
+
+    func menuWillOpen(_ menu: NSMenu) {
+        if showsRecordingControls { recorder.refresh() }
+    }
 
     @objc private func startPerformanceRecording() { recorder.start() }
     @objc private func stopPerformanceRecording() { recorder.stopAndSave() }
     @objc private func savePerformanceReport() { recorder.saveLast() }
 
     private func updateRecordingItems() {
+        let hidden = !showsRecordingControls
+        recordingSeparator?.isHidden = hidden
+        recordItem?.isHidden = hidden
         recordItem?.title = recorder.primaryTitle
         recordItem?.action = !recorder.primaryEnabled ? nil :
             (recorder.phase == .recording ? #selector(stopPerformanceRecording) : #selector(startPerformanceRecording))
         recordItem?.isEnabled = recorder.primaryEnabled
-        saveReportItem?.isHidden = recorder.latest == nil || recorder.phase != .idle
+        saveReportItem?.isHidden = hidden || recorder.latest == nil || recorder.phase != .idle
     }
 
-    private func makeStatusMenu() -> NSMenu {
+    func makeStatusMenu() -> NSMenu {
         let menu = NSMenu()
         menu.delegate = self
         menu.addItem(NSMenuItem(title: L10n.menuSettings, action: #selector(showSettings), keyEquivalent: ","))
         menu.addItem(NSMenuItem(title: L10n.text("menu.expandAll"), action: #selector(expandAllStashes), keyEquivalent: ""))
-        menu.addItem(NSMenuItem.separator())
+        let separator = NSMenuItem.separator()
+        menu.addItem(separator)
+        recordingSeparator = separator
         let record = NSMenuItem(title: "", action: nil, keyEquivalent: "")
         record.target = self; menu.addItem(record); recordItem = record
         let save = NSMenuItem(title: L10n.text("performance.saveLast"), action: #selector(savePerformanceReport), keyEquivalent: "")

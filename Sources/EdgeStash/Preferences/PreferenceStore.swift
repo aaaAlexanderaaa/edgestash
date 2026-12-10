@@ -28,7 +28,7 @@ struct StoredDocument: Codable {
     var mergesStrips: Bool?
     var advisedStripOverload: Bool?
     var advisedSeamRevealLimitation: Bool?
-    var mutedMultiWindowAdvice: Bool?
+    var diagnosticsRecorderEnabled: Bool?
     // Retained for decoding and preserving older settings; the interface is English.
     var languageID: Int?
     var dockClearance: String?
@@ -44,7 +44,7 @@ struct StoredDocument: Codable {
     private enum CodingKeys: String, CodingKey {
         case version, apps, approachWidth, approachHeight, revealWaitMS, transientMods, transientKey
         case launchAtLogin, showsMenuBarToggle, decoratesSlides, mergesStrips, advisedStripOverload
-        case advisedSeamRevealLimitation, mutedMultiWindowAdvice, languageID, dockClearance, edgeMap
+        case advisedSeamRevealLimitation, diagnosticsRecorderEnabled, languageID, dockClearance, edgeMap
         case ghosts, rescues, screenSets
     }
 
@@ -74,7 +74,7 @@ struct StoredDocument: Codable {
         mergesStrips = read(Bool.self, .mergesStrips)
         advisedStripOverload = read(Bool.self, .advisedStripOverload)
         advisedSeamRevealLimitation = read(Bool.self, .advisedSeamRevealLimitation)
-        mutedMultiWindowAdvice = read(Bool.self, .mutedMultiWindowAdvice)
+        diagnosticsRecorderEnabled = read(Bool.self, .diagnosticsRecorderEnabled)
         languageID = read(Int.self, .languageID)
         dockClearance = read(String.self, .dockClearance)
         edgeMap = read([String: DisplayEdgeSelection].self, .edgeMap)

@@ -9,8 +9,7 @@ updated: 2026-11-12
 
 # Behavior grammar and the expectation check
 
-The multi-window tip used to reappear every few seconds. This contract lists
-each effect, what triggers it, and how often it may appear.
+This contract lists each effect, what triggers it, and how often it may appear.
 
 ## The grammar
 
@@ -45,14 +44,13 @@ declared expectation (update this file):
 2. **Should not do, does** — an effect is produced that no production declares
    (a new popup/overlay/alert appears out of the grammar).
 3. **Does too much** — an effect fires more often than its declared cardinality
-   (the banner re-presenting on every Space change is this class).
+   (for example, an alert repeating on every Space change).
 4. **Does too little** — a declared effect is gated so it can never fire when it
    should.
 
 The checker looks for missing and undeclared presentations in every row (1–2).
 For `executable` rows, an additional test drives the event sequence and checks
-how often the effect fires (3–4). For example, the multi-window tip test
-repeats the event that originally made the banner reappear.
+how often the effect fires (3–4).
 
 ## The expectation check
 
@@ -60,7 +58,7 @@ repeats the event that originally made the banner reappear.
 
 1. Scans `Sources/EdgeStash/**` for every user-facing presentation primitive
    (`orderFront`, `orderFrontRegardless`, `makeKeyAndOrderFront`, `EdgeAlert.run`,
-   `runModal`, and `begin` or `beginSheetModal` on a locally constructed
+   `runModal`, popover `show(relativeTo:)`, and `begin` or `beginSheetModal` on a locally constructed
    `NSSavePanel`) and requires each call site's enclosing `file:symbol` to be
    a declared anchor in the manifest — catching deviation classes 1 and 2.
 2. Validates each row's verification status and confirms that every
@@ -81,14 +79,12 @@ the following check on macOS or Linux:
 When you add or change a user-facing effect: add or edit its production in the
 manifest. For a cardinality-bearing effect, move the decision into a headless
 coordinator/policy, add timeline tests, and replace `structural-only` with an
-`executable=FILE#MARKER` anchor. Changing the multi-window advice from
-once-per-launch to re-entry notification is a behavior change: update this
-contract, the coordinator transitions, and their tests together.
+`executable=FILE#MARKER` anchor.
 
-The multi-window advice is bound to the app it names. A different app with
-fewer than two collapsed windows cannot dismiss it. If the named app drops
-below two or disappears, hide the panel without rearming it. Each sync uses
-one complete snapshot, including an empty one.
+Performance controls are hidden in the menu and System settings unless the
+recorder is enabled or a recording is in progress. Diagnostic builds expose
+the opt-in in System settings. Turning it off never hides Stop and Save during
+a recording.
 
 Performance recording opens a save panel only when the user asks to export a
 readable report. One export panel may be open at a time. The recorder alerts
@@ -252,7 +248,6 @@ file and marker before it runs the headless suite.
 
 <!-- BEGIN grammar-manifest -->
 ```text
-multi_window_tip | popup | Sources/EdgeStash/Overlay/StashMultiWindowTip.swift | present | once-per-launch | MultiWindowTipCoordinator.quietUntilRelaunch + Preferences.mutedMultiWindowAdvice | syncSessions 5s tick and post-capture | executable=Tests/EdgeStashLogicTests.swift#multi_window_tip cardinality invariants
 seam_limitation_explanation | popup | Sources/EdgeStash/Overlay/StashMarkerWindow.swift | showDisabledExplanation | once-per-machine | Preferences.advisedSeamRevealLimitation | click a disabled seam beacon | structural-only
 rescue_needs_accessibility_alert | alert | Sources/EdgeStash/AppDelegate.swift | notifyPendingRescueNeedsAccessibility | once-per-launch | pending-dossier presence | launch with pending rescue and no Accessibility trust | structural-only
 modal_alert_engine | alert | Sources/EdgeStash/AppDelegate.swift | run | on-demand | caller-gated | EdgeAlert.run callers | structural-only
@@ -338,6 +333,4 @@ color_tint_picker | popup | Sources/EdgeStash/Settings/Controls/ColorMenus.swift
   now preserves its regular expression under both BSD awk and GNU awk, validates
   manifest shape and uniqueness, and checks explicit test markers. The manifest
   distinguishes rows with automated cardinality tests (`executable=...`) from
-  rows with anchor checks only (`structural-only`). The multi-window launch
-  boundary is process lifetime: Accessibility engine suspension hides the tip
-  but cannot rearm it.
+  rows with anchor checks only (`structural-only`).

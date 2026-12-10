@@ -25,9 +25,8 @@ Chinese-language exception.
 
 ## Purpose
 
-Define EdgeStash as an independent macOS product and lock the scope of its
-first version: preserve the implemented window-stashing behavior, include the
-logical display map, edge halo, and seam beacon, and defer later product ideas.
+Define EdgeStash as an independent macOS product, including its core
+window-stashing behavior, display map, edge halo, and seam beacon.
 
 ## Product identity and ownership
 
@@ -53,13 +52,13 @@ logical display map, edge halo, and seam beacon, and defer later product ideas.
 - Shared-edge seam beacon
 - Merged strips, pinning, focus return, launch-at-login, Spaces handling, and
   crash rescue
-- Four Settings pages: Apps, Behavior, System, and About
+- Settings for core behavior and opt-in experimental Labs
+- Modular core and Labs surfaces declared in the [behavior grammar](behavior-grammar.md)
 
 ### Out of scope
 
 - Network access, telemetry, update feeds, screen capture, or window snapshots
 - Rearranging displays from inside EdgeStash
-- Features beyond the implemented first-version surface
 - Importing external project scaffolding or policy checkers
 
 ## Architecture
@@ -95,8 +94,9 @@ logical display map, edge halo, and seam beacon, and defer later product ideas.
   `top.whatif.edgestash`.
 - **INV-2 — independent implementation.** Product source, tests, documentation,
   and visual assets in this repository are the EdgeStash implementation.
-- **INV-3 — version lock.** The first version contains the behavior already in
-  this repository plus the logical arrangement/halo and seam-beacon surfaces.
+- **INV-3 — modular scope.** Core surfaces remain available independently of
+  experimental Labs. Labs are opt-in; all user-facing effects, core or Labs,
+  must be declared in the [behavior grammar](behavior-grammar.md).
 - **INV-4 — local first.** The app does not use network, telemetry, screen
   capture, or window-content snapshot APIs.
 - **INV-5 — permission boundary.** Settings does not start Accessibility
@@ -247,9 +247,7 @@ logical display map, edge halo, and seam beacon, and defer later product ideas.
   keep the window stashed on that display and that side when the event
   says to keep it, and choose slide versus minimize from the current
   adjacency. Do not write a stale off-set frame.
-- If work expands past the first-version scope, stop and record a new owner
-  request before implementation. Screen-set memory and activation-versus-
-  stash are in first-version scope; their target is
+- Screen-set memory and activation-versus-stash follow
   `docs/contracts/screen-set-and-window-life.md`.
 
 ## Verification

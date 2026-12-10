@@ -14,6 +14,11 @@ enum StashAXRead<Value> {
 }
 
 enum StashAX {
+    static func isOwnProcess(_ element: AXUIElement) -> Bool {
+        var pid: pid_t = 0
+        return AXUIElementGetPid(element, &pid) == .success && pid == getpid()
+    }
+
     /// Bound synchronous cross-process AX IPCs so an unresponsive target app
     /// cannot freeze EdgeStash's main thread or disable the session event tap.
     static func configureDefaultTimeout(_ seconds: Float = 0.5) {
@@ -26,7 +31,8 @@ enum StashAX {
 
     @discardableResult
     static func raise(_ element: AXUIElement) -> Bool {
-        AXUIElementPerformAction(element, kAXRaiseAction as CFString) == .success
+        guard !isOwnProcess(element) else { return false }
+        return AXUIElementPerformAction(element, kAXRaiseAction as CFString) == .success
     }
 
     static func read(_ element: AXUIElement, _ attribute: String) -> StashAXRead<CFTypeRef> {
@@ -45,6 +51,7 @@ enum StashAX {
 
     @discardableResult
     static func set(_ element: AXUIElement, _ attribute: String, value: CFTypeRef) -> Bool {
+        guard !isOwnProcess(element) else { return false }
         let start = StashDiagnostics.isEnabled ? ProcessInfo.processInfo.systemUptime : nil
         let status = AXUIElementSetAttributeValue(element, attribute as CFString, value)
         diagnoseResult(status, element: element, operation: "write", attribute: attribute, started: start)
@@ -108,6 +115,7 @@ enum StashAX {
 
     @discardableResult
     static func setPositionStatus(_ element: AXUIElement, _ origin: CGPoint) -> AXError {
+        guard !isOwnProcess(element) else { return .cannotComplete }
         var point = origin
         guard let value = AXValueCreate(.cgPoint, &point) else { return .failure }
         let start = StashDiagnostics.isEnabled ? ProcessInfo.processInfo.systemUptime : nil
@@ -128,6 +136,7 @@ enum StashAX {
     /// when growing or crossing displays so AppKit does not clamp to the old
     /// display, and re-aligns position after resize.
     static func applyFrame(_ element: AXUIElement, _ frame: CGRect) -> (sized: Bool, moved: Bool) {
+        guard !isOwnProcess(element) else { return (false, false) }
         guard WindowRecoveryPolicy.isUsableFrame(frame) else { return (false, false) }
         var pid: pid_t = 0
         var enhancedApp: AXUIElement?
@@ -246,7 +255,7 @@ enum StashAX {
     /// Submission acknowledgement only. Callers must confirm asynchronously
     /// before committing a hide; a stale false read is not rejection.
     static func requestMinimized(_ element: AXUIElement, _ minimized: Bool) -> Bool {
-        guard canSetMinimized(element) else { return false }
+        guard !isOwnProcess(element), canSetMinimized(element) else { return false }
         return setBool(element, kAXMinimizedAttribute as String, minimized)
     }
 

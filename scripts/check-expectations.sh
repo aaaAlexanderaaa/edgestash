@@ -22,6 +22,7 @@ grammar="docs/contracts/behavior-grammar.md"
 src="Sources/EdgeStash"
 # The user-facing presentation primitives that make something appear on screen.
 primitives='orderFront\(|orderFrontRegardless\(|makeKeyAndOrderFront\(|EdgeAlert\.run\(|\.runModal\('
+popover_show='\.show[[:blank:]]*\('
 save_panel_init='NSSavePanel[[:blank:]]*\('
 
 fail=0
@@ -32,6 +33,7 @@ problem() { printf 'DEVIATION: %s\n' "$*" >&2; fail=1; }
 [ -d "$src" ] || { echo "missing source tree: $src" >&2; exit 2; }
 
 python3 scripts/check-project-language.py
+python3 scripts/check-pbxproj-sync.py
 
 # Reject banned network, capture, and distributed-notification APIs.
 forbidden='URLSession|SCStream|CGWindowListCreateImage|CGDisplayCreateImage|DistributedNotificationCenter|import (Network|ScreenCaptureKit)'
@@ -78,7 +80,7 @@ duplicate_anchors=$(printf '%s\n' "$manifest" | awk -F '\t' 'NF == 8 { print $3 
 [ -n "$declared" ] || { echo "no declared anchors parsed from $grammar" >&2; exit 2; }
 
 # --- Observed anchors: enclosing file:symbol of each primitive call site -----
-matching_files=$(grep -rlE "$primitives|$save_panel_init" "$src" 2>/dev/null || true)
+matching_files=$(grep -rlE "$primitives|$save_panel_init|$popover_show" "$src" 2>/dev/null || true)
 observed=$(
   # shellcheck disable=SC2016
   while IFS= read -r f; do
@@ -94,7 +96,7 @@ observed=$(
         if (match(line, /func +[A-Za-z_][A-Za-z0-9_]*/)) {
           fn=substr(line, RSTART+5, RLENGTH-5)
           for (panel in save_panels) delete save_panels[panel]
-          next
+          pending_show=0
         }
         if (match(line, /(let|var)[[:blank:]]+[A-Za-z_][A-Za-z0-9_]*[[:blank:]]*=[[:blank:]]*NSSavePanel[[:blank:]]*\(/)) {
           panel=substr(line, RSTART, RLENGTH)
@@ -102,7 +104,11 @@ observed=$(
           sub(/[[:blank:]]*=.*/, "", panel)
           save_panels[panel]=1
         }
-        presentation=(line ~ primitive)
+        presentation=(line ~ primitive || line ~ /\.show[[:blank:]]*\([[:blank:]]*relativeTo[[:blank:]]*:/)
+        if (line !~ /^[[:space:]]*$/) {
+          if (pending_show && line ~ /^[[:blank:]]*relativeTo[[:blank:]]*:/) presentation=1
+          pending_show=(line ~ /\.show[[:blank:]]*\([[:blank:]]*$/)
+        }
         # The generic begin methods also belong to unrelated types such as animators.
         for (panel in save_panels) {
           if (line ~ ("(^|[^[:alnum:]_])" panel "\\.(begin|beginSheetModal)[[:blank:]]*[({]")) presentation=1

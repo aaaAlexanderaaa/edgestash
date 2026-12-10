@@ -39,6 +39,21 @@ final class StashAnimator {
         }
     }
 
+    // Core Video owns the callback block; each run gets its own identity.
+    // Only the main queue reads the weak reference and the current run.
+    private final class LinkProxy {
+        weak var animator: StashAnimator?
+        init(_ animator: StashAnimator) { self.animator = animator }
+
+        func enqueue() {
+            DispatchQueue.main.async { [self] in
+                guard let animator, animator.linkProxy === self else { return }
+                animator.wake()
+            }
+        }
+    }
+
+    private var linkProxy: LinkProxy?
     private var link: CVDisplayLink?
     private var active: Slide?
     private var beganAt: CFAbsoluteTime = 0
@@ -50,6 +65,8 @@ final class StashAnimator {
     private var writes = 0
     private var settled: ((Bool) -> Void)?
     private var finalPlacementSucceeded = false
+
+    deinit { abort() }
 
     /// Starts a slide, replacing any run in flight. A zero span (reduced
     /// motion) places the window directly and settles immediately.
@@ -81,15 +98,17 @@ final class StashAnimator {
             return
         }
         link = created
-        let callback: CVDisplayLinkOutputCallback = { _, _, _, _, _, context in
-            let animator = Unmanaged<StashAnimator>.fromOpaque(context!).takeUnretainedValue()
-            DispatchQueue.main.async {
-                animator.wake()
-            }
+        let proxy = LinkProxy(self)
+        linkProxy = proxy
+        let installed = CVDisplayLinkSetOutputHandler(created) { _, _, _, _, _ in
+            proxy.enqueue()
             return kCVReturnSuccess
         }
-        CVDisplayLinkSetOutputCallback(created, callback, Unmanaged.passUnretained(self).toOpaque())
-        CVDisplayLinkStart(created)
+        guard installed == kCVReturnSuccess, CVDisplayLinkStart(created) == kCVReturnSuccess else {
+            finalPlacementSucceeded = perform(slide.plan.completion, slide: slide)
+            finish()
+            return
+        }
     }
 
     /// Drops the run in flight without settling: the completion belongs to a
@@ -189,8 +208,9 @@ final class StashAnimator {
     }
 
     private func haltLink() {
+        linkProxy = nil
         if let link {
-            CVDisplayLinkStop(link)
+            if CVDisplayLinkIsRunning(link) { CVDisplayLinkStop(link) }
             self.link = nil
         }
     }

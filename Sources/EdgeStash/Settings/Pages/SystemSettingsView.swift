@@ -57,27 +57,35 @@ struct SystemSettingsView: View {
                                 .foregroundStyle(SettingsTheme.ColorToken.rail)
                         }
                     }
-                }
-            }
-
-            SettingsCard(L10n.text("performance.title")) {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(L10n.text("performance.detail"))
-                        .font(SettingsTheme.TypeRole.job)
-                        .foregroundStyle(.secondary)
-                    HStack {
-                        if recorder.phase == .recording {
-                            Button(recorder.primaryTitle, action: recorder.stopAndSave)
-                        } else {
-                            Button(recorder.primaryTitle, action: recorder.start).disabled(!recorder.primaryEnabled)
-                        }
-                        if recorder.phase == .idle, recorder.latest != nil {
-                            Button(L10n.text("performance.saveLast"), action: recorder.saveLast)
-                        }
+                    if Bundle.main.object(forInfoDictionaryKey: "EdgeStashRuntimeDiagnostics") as? Bool == true
+                        || preferences.diagnosticsRecorderEnabled {
+                        Toggle(L10n.text("performance.title"), isOn: $preferences.diagnosticsRecorderEnabled)
+                            .controlSize(.small)
                     }
-                    .controlSize(.small)
+                    if recorder.phase.showsControls(optedIn: preferences.diagnosticsRecorderEnabled) {
+                        recordingControls
+                    }
                 }
             }
+        }
+    }
+
+    private var recordingControls: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(L10n.text("performance.detail"))
+                .font(SettingsTheme.TypeRole.job)
+                .foregroundStyle(.secondary)
+            HStack {
+                if recorder.phase == .recording {
+                    Button(recorder.primaryTitle, action: recorder.stopAndSave)
+                } else {
+                    Button(recorder.primaryTitle, action: recorder.start).disabled(!recorder.primaryEnabled)
+                }
+                if recorder.phase == .idle, recorder.latest != nil {
+                    Button(L10n.text("performance.saveLast"), action: recorder.saveLast)
+                }
+            }
+            .controlSize(.small)
         }
         .onAppear { recorder.refresh() }
     }

@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 import Combine
 import EdgeStashLogic
 
@@ -10,6 +11,35 @@ import EdgeStashLogic
         func expect(_ condition: @autoclosure () -> Bool, _ message: String) {
             if !condition() { failures += 1; fputs("FAIL: \(message)\n", stderr) }
         }
+        let ownAX = AXUIElementCreateApplication(getpid())
+        expect(StashAX.isOwnProcess(ownAX), "identify our AX process without reading attributes")
+        expect(!StashAX.raise(ownAX) && !StashAX.setBool(ownAX, kAXMinimizedAttribute as String, true),
+               "reject self-directed AX actions and attribute writes")
+        let frame = CGRect(x: 20, y: 20, width: 200, height: 160)
+        expect(StashAX.setPositionStatus(ownAX, frame.origin) == .cannotComplete
+            && !StashAX.setFrame(ownAX, frame) && !StashAX.requestMinimized(ownAX, true),
+               "reject self-directed position, frame and minimize requests")
+
+        let slide = StashAnimator.Slide(target: ownAX, span: 5, refundsClock: false,
+            plan: .init(motion: .slide, origin: .zero, destination: frame.origin, size: frame.size,
+                        collapsing: true, edge: .left, reduceMotion: false, canSetOpacity: false),
+            windowID: nil)
+        var lateSettles = 0
+        for cycle in 0..<16 {
+            var animator: StashAnimator? = StashAnimator()
+            weak var released = animator
+            var cancelled = false
+            animator?.begin(slide) { _ in if cancelled { lateSettles += 1 } }
+            // Let a display tick queue up without servicing the main queue.
+            if cycle % 4 == 0 { Thread.sleep(forTimeInterval: 0.025) }
+            cancelled = true
+            if cycle.isMultiple(of: 2) { animator?.cancel() }
+            animator = nil
+            expect(released == nil, "a queued tick must not retain a cancelled or abandoned animator")
+        }
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+        expect(lateSettles == 0, "no stale display tick settles a cancelled slide")
+
         func store(_ name: String) -> URL { root.appendingPathComponent(name).appendingPathComponent("store.json") }
         let record = RescueDossier(subject: .init(bundleID: "test.synthetic", processID: 42424, windowNumber: 42),
             placement: .init(edge: 0, frame: StoredGeometry(CGRect(x: 10, y: 10, width: 600, height: 400)),
@@ -32,6 +62,13 @@ import EdgeStashLogic
         }
         expect(PreferenceStore.save(document) && PreferenceStore.saveRescues([record]),
                "legacy preference fixture and rescue journal are isolated from user settings")
+        var legacy = try JSONSerialization.jsonObject(with: Data(contentsOf: PreferenceStore.fileURL)) as! [String: Any]
+        legacy["mutedMultiWindowAdvice"] = true
+        try JSONSerialization.data(withJSONObject: legacy).write(to: PreferenceStore.fileURL, options: .atomic)
+        let decodedLegacy = PreferenceStore.load()
+        expect(!decodedLegacy.partiallyDecoded && decodedLegacy.diagnosticsRecorderEnabled == nil,
+               "a retired tip preference is not damage or a recorder opt-in")
+
         let preferences = Preferences.shared
         expect(preferences.gateSpanX == 0 && preferences.gateSpanY == 0,
                "zero hover buffers survive a preferences save and fresh load")
@@ -190,6 +227,29 @@ import EdgeStashLogic
 
         // Own AppKit panels only.
         _ = NSApplication.shared
+        let delegate = AppDelegate()
+        let menu = delegate.makeStatusMenu()
+        func visibleRecordingItems() -> [String] {
+            menu.items.filter { !$0.isHidden && ($0.title == L10n.text("performance.start")
+                || $0.title == L10n.text("performance.saveLast")) }.map(\.title)
+        }
+        expect(!preferences.diagnosticsRecorderEnabled && visibleRecordingItems().isEmpty
+            && menu.items.filter { $0.isSeparatorItem && !$0.isHidden }.count == 1,
+               "a default menu has no recorder controls or recorder separator")
+        preferences.diagnosticsRecorderEnabled = true
+        delegate.menuNeedsUpdate(menu)
+        expect(PreferenceStore.load().diagnosticsRecorderEnabled == true
+            && visibleRecordingItems() == [L10n.text("performance.start")],
+               "opt-in survives a settings save and exposes Start")
+        preferences.diagnosticsRecorderEnabled = false
+        delegate.menuNeedsUpdate(menu)
+        let recorder = PerformanceRecordingController.shared
+        recorder.start()
+        expect(recorder.phase == .idle && visibleRecordingItems().isEmpty,
+               "a stale Start action cannot launch a recorder after opt-out")
+        expect(PerformanceRecordingController.Phase.recording.showsControls(optedIn: false)
+            && !PerformanceRecordingController.Phase.idle.showsControls(optedIn: false),
+               "turning off the opt-in hides idle controls but leaves Stop and Save reachable")
         let marker = StashMarkerWindow()
         var markerPresses = 0
         marker.onClicked = { markerPresses += 1 }

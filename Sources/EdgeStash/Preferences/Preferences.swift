@@ -78,7 +78,7 @@ final class Preferences: ObservableObject {
         didSet { persistUserChange() }
     }
 
-    @Published var mutedMultiWindowAdvice: Bool = false {
+    @Published var diagnosticsRecorderEnabled: Bool = false {
         didSet { persistUserChange() }
     }
 
@@ -156,9 +156,7 @@ final class Preferences: ObservableObject {
         if let advisedSeam = stored.advisedSeamRevealLimitation {
             self.advisedSeamRevealLimitation = advisedSeam
         }
-        if let muted = stored.mutedMultiWindowAdvice {
-            self.mutedMultiWindowAdvice = muted
-        }
+        diagnosticsRecorderEnabled = stored.diagnosticsRecorderEnabled ?? false
         if let rawMode = stored.dockClearance, DockClearanceMode(rawValue: rawMode) != nil {
             self.dockClearanceRawValue = rawMode
         }
@@ -199,7 +197,7 @@ final class Preferences: ObservableObject {
         stored.mergesStrips = mergesStrips
         stored.advisedStripOverload = legacyStripOverloadFlag
         stored.advisedSeamRevealLimitation = advisedSeamRevealLimitation
-        stored.mutedMultiWindowAdvice = mutedMultiWindowAdvice
+        stored.diagnosticsRecorderEnabled = diagnosticsRecorderEnabled
         stored.languageID = legacyLanguageID
         stored.dockClearance = dockClearanceRawValue
         stored.edgeMap = displayEdgePreferences

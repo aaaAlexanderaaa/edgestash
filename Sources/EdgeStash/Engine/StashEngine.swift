@@ -112,7 +112,6 @@ final class StashEngine {
     func suspendTrustLost() {
         guard isRunning else { return }
         StashDiagnostics.record("engine.trust-lost")
-        StashMultiWindowTip.shared.hideForEngineSuspension()
         stopObservingAppFocus()
         endAllSessions(.accessibilityLost)
         merged.tearDown()
@@ -183,7 +182,6 @@ final class StashEngine {
 
     @objc private func spaceDidChange() {
         guard isRunning else { return }
-        StashMultiWindowTip.shared.hideForSpaceChange()
         // Releasing merge suppression can show an individual marker immediately.
         for session in sessions where SpaceChangePolicy.shouldHideMarkerDuringSpaceTransition(
             presentation: session.presentation, isCollapsed: session.isCollapsed
@@ -574,7 +572,6 @@ final class StashEngine {
         if gesture.session.considerCapture(atQuartz: release, initialFrame: gesture.initialFrame) {
             captureGesture = nil
             remember(gesture.session)
-            considerMultiWindowTip(preferredBundleID: gesture.session.bundleID)
             return
         }
         let delays = StashSessionPolicy.captureRecheckDelays()
@@ -704,15 +701,6 @@ final class StashEngine {
         merged.reconcile(sessions: sessions)
         reevaluateSeamApproach()
         updatePollingCadence()
-        considerMultiWindowTip()
-    }
-
-    private func considerMultiWindowTip(preferredBundleID: String? = nil) {
-        StashMultiWindowTip.shared.consider(preferredBundleID: preferredBundleID) {
-            self.sessions.reduce(into: [String: Int]()) { counts, session in
-                if session.isCollapsed { counts[session.bundleID, default: 0] += 1 }
-            }
-        }
     }
 
     private func observesWindows(of app: NSRunningApplication, bundleID: String) -> Bool {
