@@ -35,6 +35,9 @@ final class InsetPocketFeature: EdgeStashFeature {
         var token: PresentationToken?
         var view: InsetPocketView?
         var panel = CGRect.zero
+        var shiftDrag = false
+        var verifiedMotion = false
+        var shakeEdge: DisplayEdge?
 
         init(_ drag: Drag, down: CGPoint) {
             self.drag = drag
@@ -49,6 +52,13 @@ final class InsetPocketFeature: EdgeStashFeature {
     private weak var context: EngineFeatureContext?
     private var buttons: InputSubscriptionToken?
     private var gesture: Gesture?
+    weak var shake: ShakePocketFeature?
+
+    func detachShake(_ feature: ShakePocketFeature) {
+        guard shake === feature else { return }
+        if gesture?.shiftDrag == false { cancel() }
+        shake = nil
+    }
 
     init(spec: FeatureSpec, modifierFlags: @escaping (EngineFeatureContext) -> UInt,
          lockDrag: @escaping (CGPoint) -> Drag?) {
@@ -89,19 +99,33 @@ final class InsetPocketFeature: EdgeStashFeature {
                 object: nil, queue: .main) { [weak self, weak next] _ in
                     MainActor.assumeIsolated { if let next, self?.gesture === next { self?.cancel() } }
                 }
-            if shift(in: modifierFlags(context)) { track(next, context) }
+            next.shiftDrag = shift(in: modifierFlags(context))
+            if !next.shiftDrag { shake?.begin(at: point) }
+            if next.shiftDrag || shake != nil { track(next, context) }
+        case .resync(_, _) where gesture?.shiftDrag == false && shake != nil:
+            cancel()
         case .flagsChanged(_, let flags, _), .resync(let flags, _):
             guard let current = gesture else { return }
-            if shift(in: flags) { track(current, context) }
-            else if current.pointer != nil { cancel() }
+            if shift(in: flags) {
+                guard current.shakeEdge == nil else { cancel(); return }
+                current.shiftDrag = true
+                shake?.end()
+                track(current, context)
+            } else if current.shiftDrag { cancel() }
         case .leftUp(let point, _):
             guard let current = gesture else { return }
             let held = shift(in: modifierFlags(context))
-            let frame = held && current.pointer != nil ? current.drag.currentFrame() : nil
+            let frame = current.pointer != nil && (held || current.shakeEdge != nil) ? current.drag.currentFrame() : nil
             guard gesture === current else { return }
-            let edge = frame.flatMap {
-                current.policy.mouseUp(pointer: point, windowFrame: $0,
-                    isDraggingWindow: moved(current, frame: $0, pointer: point), shiftHeld: held)
+            let edge: DisplayEdge? = frame.flatMap { frame in
+                if let fixed = current.shakeEdge {
+                    guard shake?.acceptsRelease == true, current.verifiedMotion,
+                          let target = current.policy.shakeTarget(pointer: point, windowFrame: frame, edge: fixed),
+                          target.frame.contains(point) else { return nil }
+                    return fixed
+                }
+                return current.policy.mouseUp(pointer: point, windowFrame: frame,
+                    isDraggingWindow: moved(current, frame: frame, pointer: point), shiftHeld: held)
             }
             cancel()
             if let edge, context.isCurrent { current.drag.commit(edge, context) }
@@ -127,13 +151,38 @@ final class InsetPocketFeature: EdgeStashFeature {
     }
 
     private func move(_ current: Gesture, point: CGPoint) {
-        guard let context, shift(in: modifierFlags(context)),
-              let frame = current.drag.currentFrame() else { cancel(); return }
-        guard gesture === current, moved(current, frame: frame, pointer: point) else { return }
-        guard let target = current.policy.update(pointer: point, windowFrame: frame,
-            isDraggingWindow: true, shiftHeld: true) else {
-            if current.token != nil { cancel() }
-            return
+        guard let context, let frame = current.drag.currentFrame() else { cancel(); return }
+        guard gesture === current else { return }
+        let moving = moved(current, frame: frame, pointer: point)
+        let target: InsetPocketPolicy.Target
+        if current.shiftDrag {
+            guard shift(in: modifierFlags(context)) else { cancel(); return }
+            guard moving else { return }
+            guard let next = current.policy.update(pointer: point, windowFrame: frame, isDraggingWindow: true,
+                                                   shiftHeld: true) else {
+                if current.token != nil { cancel() }
+                return
+            }
+            target = next
+        } else {
+            guard let shake else { cancel(); return }
+            current.verifiedMotion = current.verifiedMotion || moving
+            guard current.verifiedMotion else { return }
+            if let edge = current.shakeEdge {
+                guard let next = current.policy.shakeTarget(pointer: point, windowFrame: frame, edge: edge),
+                      shake.advance(point, toward: next.frame) else { cancel(); return }
+                target = next
+            } else {
+                guard shake.recognizes(point),
+                      let next = current.policy.shakeTarget(pointer: point, windowFrame: frame) else { return }
+                current.shakeEdge = next.edge
+                shake.didArm(at: point, target: next.frame) { [weak self, weak current] in
+                    guard let self, let current, self.gesture === current else { return }
+                    self.cancel()
+                }
+                guard gesture === current, context.isCurrent else { return }
+                target = next
+            }
         }
         let strip = current.drag.panelFrame(target.frame)
         let visible = current.drag.panelFrame(current.drag.display.visibleFrame)
@@ -160,6 +209,7 @@ final class InsetPocketFeature: EdgeStashFeature {
         guard let current = gesture else { return }
         gesture = nil
         current.policy.cancel()
+        shake?.end()
         if let observer = current.topology { NotificationCenter.default.removeObserver(observer) }
         if let pointer = current.pointer { context?.unsubscribe(pointer) }
         if let token = current.token { context?.dismiss(token) }
@@ -189,7 +239,7 @@ extension InsetPocketFeature {
             var lock: WindowInventoryService.LockedWindow?
             return Drag(display: display, enabledEdges: enabled, dockEdge: dockEdge, initialFrame: hit.frame,
                 currentFrame: {
-                    // Only the clicked window is sampled while Shift movement is leased.
+                    // Only the clicked window is sampled during a leased gesture.
                     guard !app.isTerminated, let frame = windowBounds(hit) else { return nil }
                     if lock == nil, StashSessionPolicy.isWindowDrag(from: hit.frame, to: frame) {
                         let control = PlatformServices.live.control

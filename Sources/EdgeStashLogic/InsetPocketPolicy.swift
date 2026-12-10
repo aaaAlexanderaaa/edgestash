@@ -55,7 +55,13 @@ public struct InsetPocketPolicy {
         cancelled = true
     }
 
-    private func candidate(pointer: CGPoint, windowFrame: CGRect) -> Target? {
+    /// A recognized shake can show the same pocket from farther away, without advancing Shift state.
+    public func shakeTarget(pointer: CGPoint, windowFrame: CGRect, edge: DisplayEdge? = nil) -> Target? {
+        candidate(pointer: pointer, windowFrame: windowFrame, fixedEdge: edge, nearbyOnly: false)
+    }
+
+    private func candidate(pointer: CGPoint, windowFrame: CGRect, fixedEdge: DisplayEdge? = nil,
+                           nearbyOnly: Bool = true) -> Target? {
         let usable = display.frame.intersection(display.visibleFrame)
         let top = max(usable.minY, windowFrame.minY)
         let bottom = min(usable.maxY, windowFrame.maxY)
@@ -63,12 +69,12 @@ public struct InsetPocketPolicy {
               top...bottom ~= pointer.y, usable.minX...usable.maxX ~= pointer.x else { return nil }
         var result: Target?
         var nearest = CGFloat.infinity
-        for edge in DisplayEdge.allCases where enabledEdges.isEnabled(edge) && edge != dockEdge {
+        for edge in DisplayEdge.allCases where enabledEdges.isEnabled(edge) && edge != dockEdge && (fixedEdge == nil || fixedEdge == edge) {
             let left = edge == .left
             let bezel = left ? display.frame.minX : display.frame.maxX
             let sideInset = left ? usable.minX - bezel : bezel - usable.maxX
             let distance = left ? pointer.x - bezel : bezel - pointer.x
-            guard sideInset <= 1, distance <= Self.approachThreshold, distance < nearest else { continue }
+            guard sideInset <= 1, (!nearbyOnly || distance <= Self.approachThreshold), distance < nearest else { continue }
             let x = left ? bezel + Self.bezelClearance : bezel - Self.bezelClearance - Self.pocketWidth
             let frame = CGRect(x: x, y: top, width: Self.pocketWidth, height: bottom - top)
             guard frame.minX >= usable.minX, frame.maxX <= usable.maxX else { continue }

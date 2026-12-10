@@ -5,6 +5,7 @@ import EdgeStashLogic
 final class ExpandedLeaveWatcher {
     typealias FrameSample = (observed: CGRect, placement: CGRect, readAt: Date)
     var leaveTimer: Timer?
+    var suspendsLeaveForBorrow = false { didSet { outsideSince = nil } }
     var outsideSince: Date?
     var lastSiblingInteractionAt: Date?
     var diagnosticLeaveReason: String?
@@ -42,14 +43,21 @@ final class ExpandedLeaveWatcher {
         lastSiblingInteractionAt = nil
     }
 
+    func updatePinForLeave(at mouse: CGPoint, needsRefresh: Bool, refresh: () -> Void) -> Bool {
+        if lastLeaveMouseLocation != mouse || needsRefresh { refresh() }
+        guard suspendsLeaveForBorrow else { return true }
+        lastLeaveMouseLocation = mouse
+        outsideSince = nil
+        return false
+    }
+
     private func checkLeaveToCollapse(_ session: StashSession) {
         guard !session.environmentGate.state.blocksUserGeometry else { session.diagnoseLeaveGate("environment-quiet"); return }
         guard !session.awaitingWindowControl, !session.recoveryEpochActive else { session.diagnoseLeaveGate("window-control-wait"); return }
         let mouse = NSEvent.mouseLocation
         let mouseMoved = lastLeaveMouseLocation != mouse
-        if mouseMoved || session.isPinned || session.pinWindow.isVisible {
-            session.refreshPinControl()
-        }
+        guard updatePinForLeave(at: mouse, needsRefresh: session.isPinned || session.pinWindow.isVisible,
+                                refresh: session.refreshPinControl) else { return }
         guard session.phase == .expanded, !session.busy else { session.diagnoseLeaveGate("phase-or-busy"); return }
         guard PinControlPolicy.shouldAutoCollapse(isPinned: session.isPinned) else { session.diagnoseLeaveGate("pinned"); return }
         if session.usingSharedMinimize { session.diagnoseLeaveGate("owned-minimize"); return }

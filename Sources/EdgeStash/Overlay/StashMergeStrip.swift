@@ -24,7 +24,7 @@ struct StashMergeStripModel: Equatable {
     var showsLabels: Bool
 }
 
-final class StashMergeStrip: NSPanel {
+final class StashMergeStrip: NSPanel, SpringPortalRail {
     var onHoverSegment: ((ObjectIdentifier?) -> Void)?
     var onClickSegment: ((ObjectIdentifier) -> Void)?
 
@@ -73,6 +73,7 @@ final class StashMergeStrip: NSPanel {
     override var canBecomeMain: Bool { false }
 
     override func orderOut(_ sender: Any?) {
+        content.endSpringHover()
         model = nil
         content.model = nil
         labels.model = nil
@@ -85,9 +86,10 @@ final class StashMergeStrip: NSPanel {
         // unchanged visible strip needs neither repainting nor window ordering.
         let labelsChanged = labelPanel.isVisible != model.showsLabels
             || (model.showsLabels && labelPanel.frame != model.labelWindowFrame)
-        guard self.model != model || !isVisible || frame != model.windowFrame || labelsChanged else { return }
+        guard self.model != model || !isVisible || (content.normalWindowFrame ?? frame) != model.windowFrame || labelsChanged else { return }
+        if self.model?.windowFrame != model.windowFrame || self.model?.segments != model.segments { content.endSpringHover() }
         self.model = model
-        if frame != model.windowFrame { setFrame(model.windowFrame, display: true) }
+        if (content.normalWindowFrame ?? frame) != model.windowFrame { setFrame(model.windowFrame, display: true) }
         content.model = model
         if !isVisible { orderFront(nil) }
         if model.showsLabels {
@@ -112,13 +114,33 @@ final class StashMergeStrip: NSPanel {
         onHoverSegment?(segmentAtPointer())
     }
 
+    func setSpringDragHandler(_ handler: ((CGPoint?, SpringPortalPolicy.Payload) -> Void)?) {
+        content.setSpringHandler(handler)
+    }
+
+    func springSegment(at point: CGPoint) -> ObjectIdentifier? {
+        guard let model else { return nil }
+        let local = CGPoint(x: point.x - model.windowFrame.minX, y: point.y - model.windowFrame.minY)
+        return model.segments.first { $0.slotRect.contains(local) }?.id
+    }
+
+    func showSpringCue(at point: CGPoint?) {
+        guard let point, let model, let id = springSegment(at: point),
+              let segment = model.segments.first(where: { $0.id == id }) else {
+            content.clearSpringCue()
+            return
+        }
+        content.showSpringCue(rail: segment.slotRect, edge: model.edge, color: segment.color,
+                              base: model.windowFrame, point: point)
+    }
+
     func segmentAtPointer() -> ObjectIdentifier? {
         let local = content.convert(convertPoint(fromScreen: NSEvent.mouseLocation), from: nil)
         return content.hit(at: local)
     }
 }
 
-private final class StashMergeStripView: NSView {
+private final class StashMergeStripView: SpringPortalRailView {
     var model: StashMergeStripModel? {
         didSet {
             needsDisplay = true

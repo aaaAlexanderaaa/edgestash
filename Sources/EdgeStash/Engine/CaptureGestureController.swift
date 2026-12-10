@@ -56,6 +56,11 @@ final class CaptureGestureController {
         gesture = nil
     }
 
+    func claimShakeDrag() {
+        guard gesture?.session?.isIdle == true else { return }
+        cancelGesture()
+    }
+
     private var shiftClaimsCapture: Bool {
         input.modifierFlags & NSEvent.ModifierFlags.shift.rawValue != 0 && pocketIsActive()
     }

@@ -46,6 +46,7 @@ final class CoreMergeFeature: EdgeStashFeature {
             if let session = sessions().first(where: { $0.mergeID == id }) {
                 coordinator.notePresentationRequest(session, request: request)
             }
+        case .focusChanged: break
         case .spaceWillChange:
             changingSpace = true
             reset()

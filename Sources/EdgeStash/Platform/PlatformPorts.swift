@@ -35,6 +35,8 @@ protocol WindowControlPort {
     func isFullScreen(_ element: AXUIElement) -> Bool?
     func isStandardWindow(_ element: AXUIElement) -> Bool
     func subrole(of element: AXUIElement) -> String?
+    func focusedTopLevelRole(in app: AXUIElement) -> String?
+    func attachedSheet(on window: AXUIElement) -> Bool?
     func readMetadata(_ element: AXUIElement, attribute: String) -> String?
     func registerNotifications(_ requests: [AXNotificationRegistration])
     func windowID(of element: AXUIElement) -> UInt32?
@@ -46,6 +48,8 @@ protocol WindowControlPort {
 }
 
 extension WindowControlPort {
+    func focusedTopLevelRole(in app: AXUIElement) -> String? { nil }
+    func attachedSheet(on window: AXUIElement) -> Bool? { nil }
     func registerNotifications(_ requests: [AXNotificationRegistration]) {}
     func readMetadata(_ element: AXUIElement, attribute: String) -> String? { nil }
 }
@@ -124,6 +128,47 @@ struct LiveWindowControlPort: WindowControlPort {
     func roleAlive(_ element: AXUIElement) -> AXError {
         lanes.access(element, priority: .discovery, unavailable: .cannotComplete) { StashAX.roleAlive(element) }
     }
+    func focusedTopLevelRole(in app: AXUIElement) -> String? {
+        lanes.access(app, priority: .discovery, unavailable: nil) {
+            func element(_ value: CFTypeRef?) -> AXUIElement? {
+                guard let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+                return (value as! AXUIElement)
+            }
+            guard let focused = element(StashAX.copy(app, kAXFocusedUIElementAttribute as String)) else { return nil }
+            return lanes.access(focused, priority: .discovery, unavailable: nil) {
+                guard let top = element(StashAX.copy(focused, kAXTopLevelUIElementAttribute as String)) else { return nil }
+                return lanes.access(top, priority: .discovery, unavailable: nil) {
+                    StashAX.string(top, kAXRoleAttribute as String)
+                }
+            }
+        }
+    }
+    func attachedSheet(on window: AXUIElement) -> Bool? {
+        lanes.access(window, priority: .discovery, unavailable: nil) {
+            var raw: CFArray?
+            let deadline = ProcessInfo.processInfo.systemUptime + 0.15
+            guard AXUIElementCopyAttributeValues(window, kAXChildrenAttribute as CFString, 0, 25, &raw) == .success,
+                  let children = raw as? [AXUIElement] else { return nil }
+            return Self.attachedSheet(in: children) { child in
+                guard ProcessInfo.processInfo.systemUptime < deadline else { return nil }
+                return lanes.access(child, priority: .interactive, unavailable: nil) {
+                    var value: CFTypeRef?
+                    guard AXUIElementCopyAttributeValue(child, kAXRoleAttribute as CFString, &value) == .success else { return nil }
+                    return value as? String
+                }
+            }
+        }
+    }
+
+    static func attachedSheet(in children: [AXUIElement], role: (AXUIElement) -> String?) -> Bool? {
+        guard children.count <= 24 else { return nil }
+        for child in children {
+            guard let role = role(child) else { return nil }
+            if role == kAXSheetRole as String { return true }
+        }
+        return false
+    }
+
     func subrole(of element: AXUIElement) -> String? {
         lanes.access(element, priority: .discovery, unavailable: nil) { StashAX.string(element, kAXSubroleAttribute as String) }
     }

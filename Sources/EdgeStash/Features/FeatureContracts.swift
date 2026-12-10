@@ -46,7 +46,7 @@ enum EngineEvent {
     case presentationRequested(String, StashPresentationRequest)
     case spaceWillChange, spaceDidSettle, screenSetSettled
     case preferencesChanged(Set<PreferenceChangeDomain>)
-    case reconcile
+    case reconcile, focusChanged
 }
 
 struct FeatureSettingsContext {
@@ -141,6 +141,20 @@ final class EngineFeatureContext {
         let token = InputSubscriptionToken(id: id)
         inputTokens.insert(token)
         return token
+    }
+
+    func watchKeyRelease(_ code: UInt16, modifiers: UInt, _ ended: @escaping () -> Void) -> InputSubscriptionToken? {
+        guard isCurrent, let input = host?.input else { return nil }
+        var token: InputSubscriptionToken?
+        guard let id = input.watchKeyRelease(code, modifiers: modifiers, { [weak self] in
+            guard let self, let token, self.isCurrent else { return }
+            self.unsubscribe(token)
+            ended()
+        }) else { return nil }
+        let registered = InputSubscriptionToken(id: id)
+        token = registered
+        inputTokens.insert(registered)
+        return registered
     }
 
     @discardableResult

@@ -80,6 +80,10 @@ import EdgeStashLogic
         checkRosterLabs { expect($0, $1) }
         checkMenuBarCenter { expect($0, $1) }
         checkQuickRecall(at: store("quick-recall")) { expect($0, $1) }
+        checkInteractionLabs(at: store("interaction-labs")) { expect($0, $1) }
+        checkSpringPortal(at: store("spring-portal")) { expect($0, $1) }
+        checkSpatialDecks(at: store("spatial-decks")) { expect($0, $1) }
+        checkShakePocket(at: store("shake-pocket")) { expect($0, $1) }
         expect(preferences.gateSpanX == 0 && preferences.gateSpanY == 0,
                "zero hover buffers survive v3 hydration")
         let decodedLegacy = SettingsRepository.shared.document
@@ -1259,4 +1263,511 @@ private final class RosterTestClock: ClockPort {
     old.action(.open); key(12)
     expect(actions.count == count && metadataReads == readsAtPause && host.resourceCount(for: .hotkey) == 2,
            "reactivation restores configured chords but neither a stale HUD nor an ephemeral slot target")
+}
+
+@MainActor private func checkInteractionLabs(at url: URL, expect: @escaping (Bool, String) -> Void) {
+    let peek = FeatureCatalog.momentaryPeek, guardSpec = FeatureCatalog.focusGuard, smart = FeatureCatalog.smartRestash
+    let settings = SettingsRepository(at: url), mods = NSEvent.ModifierFlags.command.rawValue, code: UInt16 = 12
+    settings.update {
+        $0.labConfigs[peek.id] = .object(["shortcut": .object(["key": .integer(Int64(code)), "mods": .integer(Int64(mods))])])
+    }
+    var sink: ((InputMonitorService.Signal) -> Void)?, flags: UInt = 0, secure = false, keyPressed = true
+    var releaseSink: ((UInt16, TimeInterval) -> Void)?, onPeek: ((String) -> Void)?
+    let input = InputMonitorService(sources: .init(tap: { receive in
+        sink = receive
+        return .init(enable: {}, remove: { sink = nil })
+    }, fallback: { _ in {} }, pointer: { _ in {} }, flags: { flags }, secure: { secure },
+        releases: { receive in releaseSink = receive; return { releaseSink = nil } }), keyIsDown: { _ in keyPressed })
+    func key(_ key: UInt16, _ modifiers: UInt) {
+        flags = modifiers
+        sink?(.input(.keyDown(key, modifiers, 1), modifiers))
+    }
+    let clock = RosterTestClock()
+    var states: [String: WindowVisualState] = ["A": .stashed, "B": .stashed]
+    var seamIDs = Set<String>(), preferred: String? = "A", highlighted: String? = nil
+    func snapshot(_ id: String, _ state: WindowVisualState) -> SessionSnapshot {
+        .init(id: id, pid: id == "A" ? 101 : 202, bundleID: "fixture.interactions", appName: "Fixture",
+              windowID: id == "A" ? 11 : 22, windowTitle: nil, documentName: nil, sessionAlias: nil,
+              visualState: state, displayID: "fixture", edge: .left,
+              presentation: seamIDs.contains(id) ? .systemMinimize : .slideOffscreen,
+              restoreFrame: CGRect(x: 20, y: 20, width: 300, height: 200), markerFrame: nil,
+              isTemporaryOneOff: false, isControllable: true, tint: .blue, material: .glass)
+    }
+    var focus: Bool? = true, blocking: Bool? = false, dragging = false, edited: String?
+    var focusReturnsDuringPanelRead = false
+    var commands: [String] = [], metadataReads = 0, immediateReveal = true
+    var protected: String?, focusedWindow: String? = "A"
+    weak var current: MomentaryPeekFeature?
+    let host = FeatureHost(specs: FeatureCatalog.specs, factories: [
+        peek.id: {
+            let feature = MomentaryPeekFeature(spec: peek, preferredTarget: { preferred }, markerTarget: { highlighted },
+                                             interactionInside: { id, _ in edited == id },
+                                             protectBorrow: { protected = $0 }, isFocused: { $0 == focusedWindow })
+            current = feature
+            return feature
+        },
+        guardSpec.id: { FocusGuardFeature(spec: guardSpec, momentary: { current }) },
+        smart.id: { SmartRestashFeature(spec: smart, focus: { $0.id == "A" ? focus : true }, hasBlockingPanel: { _ in
+                                           if focusReturnsDuringPanelRead { focus = true }
+                                           return blocking
+                                       },
+                                       mouseButtonPressed: { dragging }, heldSessionID: { current?.heldSessionID }, clock: clock) }
+    ], input: input, presentation: PresentationHost(presentSurface: { _ in {} }), snapshots: { enriched in
+        if enriched { metadataReads += 1 }
+        return states.map { snapshot($0.key, $0.value) }
+    }, perform: { command in
+        switch command {
+        case let .peek(id, _): commands.append("peek:" + id); onPeek?(id); if immediateReveal { states[id] = .peeking }
+        case let .collapse(id, _): commands.append("collapse:" + id); states[id] = .stashed
+        default: expect(false, "interaction Labs use only the named session")
+        }
+    }, settings: settings)
+    input.start()
+    defer { host.shutdown(); input.stop() }
+    host.reconcile(desired: [:])
+    expect(host.isActive(peek.id) && host.isActive(guardSpec.id) && !host.isActive(smart.id),
+           "momentary peek and its guard are active by default, smart restash is not")
+    onPeek = { [weak host] id in host?.handle(.presentationRequested(id, .init(expanded: true, source: .shortcut))) }
+    let idleInputs = host.resourceCount(for: .input)
+    let leave = ExpandedLeaveWatcher()
+    var pinRefreshes = 0
+    leave.suspendsLeaveForBorrow = true
+    leave.outsideSince = Date()
+    let countLeave = leave.updatePinForLeave(at: .zero, needsRefresh: false) { pinRefreshes += 1 }
+    expect(!countLeave && pinRefreshes == 1 && leave.outsideSince == nil,
+           "holding a borrow suppresses leave collapse but does not make the hover Pin control unreachable")
+    expect(releaseSink == nil, "idle interactions install no native key-up monitor")
+    key(code, mods); preferred = "B"
+    let retiredRelease = releaseSink
+    releaseSink?(55, 2)
+    expect(commands == ["peek:A"] && protected == "A", "an unrelated key release does not return the borrowed window")
+    releaseSink?(code, 3)
+    expect(commands == ["peek:A", "collapse:A"] && host.resourceCount(for: .input) == idleInputs && protected == nil && releaseSink == nil,
+           "release targets the original loan and drops its input leases even when preferred target changes")
+    commands.removeAll(); preferred = "A"; immediateReveal = false
+    key(code, mods); sink?(.keyReleased(code, 3.5)); immediateReveal = true
+    expect(commands == ["peek:A", "collapse:A"], "key release before outer reveal confirmation still returns the exact loan")
+    commands.removeAll(); immediateReveal = false
+    key(code, mods); retiredRelease?(code, 3.6)
+    expect(protected == "A", "a stale native key-up callback cannot end a later hold of the same key")
+    host.handle(.presentationRequested("A", .init(expanded: true, source: .explicit)))
+    releaseSink?(code, 3.7); immediateReveal = true
+    expect(commands == ["peek:A"] && protected == nil, "a newer explicit Pin supersedes an in-flight borrow before its visual state settles")
+    commands.removeAll(); preferred = "A"; edited = "A"
+    key(code, mods)
+    sink?(.input(.leftDown(CGPoint(x: 25, y: 25), 4), mods))
+    sink?(.keyReleased(code, 5))
+    expect(commands == ["peek:A"] && states["A"] == .peeking && protected == "A",
+           "guarded click inside the exact loan promotes it instead of collapsing mid-interaction")
+    host.handle(.focusChanged)
+    expect(protected == "A", "a promoted loan keeps its leave protection while its exact window owns focus")
+    focusedWindow = "B"; host.handle(.focusChanged)
+    expect(protected == nil && commands == ["peek:A"], "changing focused window ends promotion without forcing a collapse")
+    focusedWindow = "A"
+    states["A"] = .stashed; host.handle(.sessionCollapsed("A")); commands.removeAll()
+    key(code, mods); key(4, mods); sink?(.keyReleased(code, 6))
+    expect(commands == ["peek:A"], "typing in the borrowed window also promotes it")
+    states["A"] = .stashed; host.handle(.sessionCollapsed("A")); commands.removeAll(); edited = "B"
+    key(code, mods); key(4, mods); sink?(.keyReleased(code, 7))
+    expect(commands == ["peek:A", "collapse:A"], "typing in another window cannot promote this loan")
+    commands.removeAll(); edited = "A"
+    host.reconcile(desired: [guardSpec.id: false])
+    key(code, mods); key(4, mods); sink?(.keyReleased(code, 8))
+    expect(commands == ["peek:A", "collapse:A"], "disabling only Focus Guard restores normal release")
+    commands.removeAll(); host.reconcile(desired: [:])
+    seamIDs = ["A"]; key(code, mods); sink?(.keyReleased(code, 9))
+    expect(commands.isEmpty, "an unconfirmed seam stash is not borrowed as a fast outer-edge peek")
+    seamIDs.removeAll(); highlighted = nil
+    key(49, 0); sink?(.keyReleased(49, 10))
+    expect(commands.isEmpty, "Space away from a highlighted target never falls back to an unrelated recent window")
+    highlighted = "B"; key(49, 0); sink?(.keyReleased(49, 11))
+    expect(commands == ["peek:B", "collapse:B"], "unmodified Space borrows and returns the highlighted marker")
+    commands.removeAll(); key(code, mods)
+    secure = true; sink?(.refresh); secure = false; flags = 0; sink?(.refresh)
+    expect(commands == ["peek:A", "collapse:A"], "Secure Input loss of key-up terminates a hold")
+    commands.removeAll(); key(code, mods)
+    keyPressed = false; sink?(.refresh); keyPressed = true
+    expect(commands == ["peek:A", "collapse:A"] && protected == nil,
+           "resync recovers a lost physical key-up even when its modifier is still held")
+    commands.removeAll(); key(code, mods)
+    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.025))
+    keyPressed = false
+    let watchdogLimit = Date(timeIntervalSinceNow: 1)
+    while releaseSink != nil && Date() < watchdogLimit {
+        _ = RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.02))
+    }
+    keyPressed = true
+    expect(commands == ["peek:A", "collapse:A"] && releaseSink == nil,
+           "a lost physical key-up with no subsequent event is returned by the held-only watchdog")
+    commands.removeAll(); key(code, mods); states["A"] = .pinned; host.handle(.sessionChanged("A"))
+    sink?(.keyReleased(code, 12))
+    expect(commands == ["peek:A"] && states["A"] == .pinned, "release cannot collapse a newly pinned loan")
+
+    // Arm the real feature using a focus edge. A single virtual clock controls the entire debounce.
+    states = ["A": .peeking]; commands.removeAll(); focus = true
+    host.reconcile(desired: [peek.id: false, smart.id: true])
+    func focusEdge(_ value: Bool?) { focus = value; host.handle(.focusChanged) }
+    focusEdge(false); clock.advance(milliseconds: 150); focusEdge(true)
+    clock.advance(milliseconds: 350)
+    expect(commands.isEmpty, "a focus return after 150ms cancels the previous deadline")
+    focusEdge(false); clock.advance(milliseconds: 349)
+    expect(commands.isEmpty, "a continuously unfocused peek stays visible until the full 350ms")
+    clock.advance(milliseconds: 2)
+    expect(commands == ["collapse:A"], "a calm loss only restashes the named peeking window")
+    states["A"] = .peeking; commands.removeAll(); focusEdge(true); focusEdge(false)
+    focusReturnsDuringPanelRead = true; clock.advance(milliseconds: 351); focusReturnsDuringPanelRead = false
+    expect(commands.isEmpty, "a native focus return during the modal check at expiry cannot collapse the refocused window")
+    let child = AXUIElementCreateApplication(123456)
+    for role: String? in [kAXSheetRole as String, nil] {
+        states["A"] = .peeking; commands.removeAll(); focusEdge(true)
+        blocking = LiveWindowControlPort.attachedSheet(in: [child], role: { _ in role })
+        focusEdge(false); clock.advance(milliseconds: 351)
+        expect(commands.isEmpty, "focus in standard sibling B cannot restash A over its attached sheet or unreadable child")
+    }
+    expect(LiveWindowControlPort.attachedSheet(in: [child], role: { _ in kAXButtonRole as String }) == false &&
+        LiveWindowControlPort.attachedSheet(in: Array(repeating: child, count: 25), role: { _ in kAXButtonRole as String }) == nil,
+        "an ordinary child is not a sheet and an incomplete bounded child list fails closed")
+    for guardIndex in 0..<4 {
+        states["A"] = .peeking; commands.removeAll(); blocking = false; dragging = false
+        focusEdge(true); focusEdge(false)
+        switch guardIndex {
+        case 0: blocking = true
+        case 1: blocking = nil
+        case 2: dragging = true
+        default: states["A"] = .pinned
+        }
+        clock.advance(milliseconds: 351)
+        expect(commands.isEmpty, "a modal, unknown AX state, drag, or Pin at expiry blocks automatic restash")
+    }
+    states["A"] = .peeking; states["B"] = .stashed; blocking = false; dragging = false; preferred = "B"
+    host.reconcile(desired: [smart.id: true])
+    key(code, mods); focusEdge(true); focusEdge(false)
+    let oldDeadline = clock.lastDelivery
+    expect(host.activeFeatureCount == 3 && commands == ["peek:B"] && protected == "B" && oldDeadline != nil,
+           "the parent has three live children with a held peek and a separate pending focus deadline")
+    host.reconcile(desired: ["labs.interactions": false])
+    let afterDisable = commands
+    oldDeadline?(); clock.advance(milliseconds: 351); key(code, mods); sink?(.keyReleased(code, 13))
+    expect(commands == afterDisable && protected == nil && host.activeFeatureCount == 0 && host.resourceCount(for: .hotkey) == 0
+        && host.resourceCount(for: .input) == 0 && host.resourceCount(for: .timer) == 0 && metadataReads == 0,
+           "interactions OFF cancels the real pending restash and all held-input resources without metadata reads")
+}
+
+@MainActor private final class SyntheticSpringRail: SpringPortalRail {
+    private(set) var receive: ((CGPoint?, SpringPortalPolicy.Payload) -> Void)?
+    private(set) var cue: CGPoint?
+    func setSpringDragHandler(_ handler: ((CGPoint?, SpringPortalPolicy.Payload) -> Void)?) { receive = handler }
+    func showSpringCue(at point: CGPoint?) { cue = point }
+}
+
+@MainActor private func checkSpringPortal(at url: URL, expect: @escaping (Bool, String) -> Void) {
+    let spec = FeatureCatalog.springPortal, settings = SettingsRepository(at: url)
+    var signal: ((InputMonitorService.Signal) -> Void)?
+    let input = InputMonitorService(sources: .init(tap: { sink in
+        signal = sink
+        return .init(enable: {}, remove: { signal = nil })
+    }, fallback: { _ in {} }, pointer: { _ in {} }, flags: { 0 }, secure: { false }))
+    let rail = SyntheticSpringRail(), clock = RosterTestClock()
+    let markerFrame = CGRect(x: 120, y: 200, width: 11, height: 240)
+    let glass = StashGeometryPolicy.visibleRailRect(kind: .outerStrip, edge: .left, in: markerFrame)
+    expect(StashMarkerWindow.springHit(CGPoint(x: glass.midX, y: glass.midY), kind: .outerStrip, edge: .left, frame: markerFrame) &&
+        !StashMarkerWindow.springHit(CGPoint(x: glass.maxX + 1, y: glass.midY), kind: .outerStrip, edge: .left, frame: markerFrame) &&
+        !StashMarkerWindow.springHit(CGPoint(x: glass.midX, y: glass.minY - 1), kind: .outerStrip, edge: .left, frame: markerFrame),
+        "only the five-point glass rail, not original padding or an expanded cue, admits a payload")
+    let a = CGPoint(x: 2, y: 10), b = CGPoint(x: 2, y: 90)
+    var states: [String: WindowVisualState] = ["A": .stashed, "B": .stashed]
+    var inside = false, interacted: String?, protection: String?
+    var actions: [String] = [], haptics = 0, metadataReads = 0
+    let host = FeatureHost(specs: FeatureCatalog.specs, factories: [
+        spec.id: { SpringPortalFeature(spec: spec, rails: { [rail] },
+            target: { candidate, point in candidate === rail ? (point.y < 50 ? "A" : "B") : nil },
+            pointerInside: { _ in inside }, interactionInside: { id, _ in interacted == id },
+            protect: { protection = $0 }, haptic: { haptics += 1 }, clock: clock) }
+    ], input: input, presentation: PresentationHost(presentSurface: { _ in {} }), snapshots: { enriched in
+        if enriched { metadataReads += 1 }
+        return states.map { id, state in
+            SessionSnapshot(id: id, pid: 123, bundleID: "fixture.portal", appName: "Fixture",
+                windowID: id == "A" ? 1 : 2, windowTitle: nil, documentName: nil, sessionAlias: nil,
+                visualState: state, displayID: "fixture", edge: .left, presentation: .slideOffscreen,
+                restoreFrame: nil, markerFrame: nil, isTemporaryOneOff: false,
+                isControllable: true, tint: .blue, material: .glass)
+        }
+    }, perform: { command in
+        switch command {
+        case .peek(let id, _): actions.append("peek:" + id); states[id] = .peeking
+        case .collapse(let id, _): actions.append("collapse:" + id); states[id] = .stashed
+        default: expect(false, "spring portal uses exact-target peek and collapse only")
+        }
+    }, settings: settings)
+    let enabled = [spec.id: true], paused = [spec.id: true, "labs.interactions": false]
+    func emit(_ event: InputMonitorService.Event) { signal?(.input(event, 0)) }
+    input.start()
+    defer { host.shutdown(); input.stop() }
+    host.reconcile(desired: [:])
+    expect(!host.isActive(spec.id) && rail.receive == nil, "spring portal has no rail hook by default")
+    host.reconcile(desired: enabled)
+    guard let oldDrag = rail.receive else { expect(false, "enabling spring portal installs the existing rail hook"); return }
+    for denied: SpringPortalPolicy.Payload in [.window, .unsupported] {
+        oldDrag(a, denied); clock.advance(milliseconds: 451)
+        expect(rail.cue == nil && actions.isEmpty, "window/title-bar and unsupported drags never spring")
+    }
+    oldDrag(a, .text); clock.advance(milliseconds: 200); oldDrag(nil, .text)
+    clock.advance(milliseconds: 451)
+    expect(actions.isEmpty && rail.cue == nil, "leaving before dwell clears the existing-rail cue")
+    oldDrag(a, .image); clock.advance(milliseconds: 300); oldDrag(b, .image)
+    clock.advance(milliseconds: 449)
+    expect(actions.isEmpty && rail.cue != nil, "crossing a merge segment starts its own complete dwell")
+    oldDrag(b, .image); clock.advance(milliseconds: 2)
+    expect(actions == ["peek:B"] && haptics == 1, "a continuous hover springs only the current segment, once")
+    oldDrag(nil, .image); clock.advance(milliseconds: 2000)
+    expect(actions == ["peek:B"], "leaving the rail during a held drag cannot cut off the payload transfer")
+    emit(.leftUp(b, clock.uptime)); clock.advance(milliseconds: 1599)
+    expect(actions == ["peek:B"], "the target remains open during post-drop grace")
+    clock.advance(milliseconds: 2)
+    expect(actions == ["peek:B", "collapse:B"] && protection == nil, "only the sprung window returns after the grace period")
+
+    func springA() {
+        states["A"] = .stashed; actions.removeAll(); inside = false; interacted = nil
+        rail.receive?(a, .file); clock.advance(milliseconds: 451)
+        expect(actions == ["peek:A"], "a new file drag springs A")
+        rail.receive?(nil, .file); emit(.leftUp(a, clock.uptime))
+    }
+    for event in [InputMonitorService.Event.leftDown(a, 12), .keyDown(8, 0, 13)] {
+        springA()
+        interacted = "A"; emit(event); clock.advance(milliseconds: 1601)
+        expect(actions == ["peek:A"] && states["A"] == .peeking,
+               "clicking or typing into the sprung target cancels automatic return")
+    }
+    springA(); host.handle(.presentationRequested("A", .init(expanded: true, source: .explicit)))
+    clock.advance(milliseconds: 1601)
+    expect(actions == ["peek:A"] && protection == nil, "a newer explicit open revokes an earlier post-drop return")
+    springA(); interacted = "B"; emit(.leftDown(b, clock.uptime)); clock.advance(milliseconds: 1601)
+    expect(actions == ["peek:A", "collapse:A"], "an interaction with a different window does not promote A")
+    springA(); inside = true; clock.advance(milliseconds: 1601)
+    expect(actions == ["peek:A"], "the target is not collapsed under the pointer when drop processing is still possible")
+    springA(); emit(.keyDown(53, 0, clock.uptime)); clock.advance(milliseconds: 1601)
+    expect(actions == ["peek:A"], "Escape during the return grace abandons the pending action")
+    springA(); states["A"] = .pinned; host.handle(.sessionChanged("A")); clock.advance(milliseconds: 1601)
+    expect(actions == ["peek:A"] && states["A"] == .pinned, "pinning prevents automatic return")
+    springA(); host.handle(.spaceWillChange); clock.advance(milliseconds: 1601)
+    expect(actions == ["peek:A"], "a Space change abandons the loan without forcing a collapse")
+    host.handle(.spaceDidSettle)
+    states["A"] = .stashed; actions.removeAll()
+    rail.receive?(a, .file); let oldTimer = clock.lastDelivery
+    host.reconcile(desired: paused)
+    expect(rail.receive == nil && rail.cue == nil && protection == nil && !host.isActive(spec.id)
+        && host.resourceCount(for: .input) == 0 && host.resourceCount(for: .timer) == 0,
+        "parent OFF immediately removes the destination, cue, input and timers")
+    host.reconcile(desired: enabled)
+    oldDrag(a, .file); oldTimer?(); clock.advance(milliseconds: 2000)
+    expect(actions.isEmpty && rail.cue == nil && metadataReads == 0,
+           "retired rail events and timers stay inert after reactivation on the same rail, without reading metadata")
+}
+
+@MainActor private func checkSpatialDecks(at url: URL, expect: @escaping (Bool, String) -> Void) {
+    let spec = FeatureCatalog.spatialDecks, settings = SettingsRepository(at: url), clock = RosterTestClock()
+    let mods = NSEvent.ModifierFlags([.command, .option]).rawValue
+    let deck: RawJSONObject = .object(["id": .string("desk"), "name": .string("Desk"),
+        "bundleIDs": .array([]), "sessionIDs": .array([.string("A"), .string("B"), .string("gone")]),
+        "preferredScreenSetKey": .string("docked")])
+    settings.update { $0.labConfigs[spec.id] = .object(["decks": .array([deck]),
+        "chords": .object(["desk": .object(["key": .integer(29), "mods": .integer(Int64(mods))])])]) }
+    var key = "mobile", enrichedReads = 0, opens = 0, closes = 0
+    var actions: [String] = [], states: [String: WindowVisualState] = ["A": .stashed, "B": .pinned, "sibling": .stashed]
+    var banner: DeckSuggestionBannerView?, signal: ((InputMonitorService.Signal) -> Void)?
+    let input = InputMonitorService(sources: .init(tap: { sink in
+        signal = sink; return .init(enable: {}, remove: { signal = nil })
+    }, fallback: { _ in {} }, pointer: { _ in {} }, flags: { 0 }, secure: { false }))
+    let screen = CGRect(x: 0, y: 0, width: 900, height: 600)
+    let surfaces = PresentationHost(presentSurface: { intent in
+        if case let .panel(rect, _, acceptsKey) = intent.placement {
+            expect(intent.surfaceID == .deckSuggestion && !acceptsKey && screen.contains(rect),
+                   "a deck suggestion is a non-key panel on the matched screen")
+        } else { expect(false, "a deck suggestion is not a popover") }
+        banner = intent.content as? DeckSuggestionBannerView
+        opens += 1
+        return { closes += 1 }
+    })
+    weak var liveDecks: SpatialDecksFeature?
+    let host = FeatureHost(specs: FeatureCatalog.specs, factories: [
+        spec.id: {
+            let instance = SpatialDecksFeature(spec: spec, topology: { _ in key }, bannerScreen: { screen }, clock: clock)
+            liveDecks = instance
+            return instance
+        }
+    ], input: input, presentation: surfaces, snapshots: { enriched in
+        if enriched { enrichedReads += 1 }
+        return states.map { id, state in
+            .init(id: id, pid: 123, bundleID: "fixture.deck", appName: "Fixture", windowID: nil,
+                  windowTitle: nil, documentName: nil, sessionAlias: nil, visualState: state,
+                  displayID: "display", edge: .left, presentation: .slideOffscreen, restoreFrame: nil,
+                  markerFrame: nil, isTemporaryOneOff: false, isControllable: true, tint: .blue, material: .glass)
+        }
+    }, perform: { command in
+        switch command {
+        case .pin(let id, _): actions.append("pin:" + id); states[id] = .pinned
+        case .collapseAll(let ids):
+            for id in ids.sorted() { actions.append("collapse:" + id); states[id] = .stashed }
+        default: expect(false, "a deck may only pin or collapse its live members")
+        }
+    }, settings: settings)
+    input.start()
+    defer { host.shutdown(); input.stop() }
+    let on = ["labs.workspaces": true, spec.id: true]
+    host.reconcile(desired: on)
+    func settle(_ next: String) { key = next; host.handle(.screenSetSettled) }
+    settle("mobile"); settle("docked"); settle("docked")
+    expect(opens == 1 && surfaces.activeTokenCount == 1 && actions.isEmpty,
+           "matching topology only offers one banner and cannot move any window")
+    let dismissed = banner
+    dismissed?.dismiss(); dismissed?.apply(); settle("docked")
+    expect(actions.isEmpty && surfaces.activeTokenCount == 0 && opens == 1,
+           "a dismissed topology epoch and its retained Apply remain inert")
+    settle("mobile"); settle("docked")
+    let expired = banner
+    clock.advance(milliseconds: 7999)
+    expect(surfaces.activeTokenCount == 1, "the suggestion remains available during its eight-second interval")
+    clock.advance(milliseconds: 2); expired?.apply()
+    expect(surfaces.activeTokenCount == 0 && actions.isEmpty,
+           "the suggestion expires without a command, including a subsequently delivered stale Apply")
+    settle("mobile"); settle("docked"); states.removeValue(forKey: "B")
+    banner?.apply()
+    expect(actions == ["pin:A"] && surfaces.activeTokenCount == 0,
+           "only explicit Apply pins currently actionable saved members, not missing IDs or same-app siblings")
+    signal?(.input(.keyDown(29, mods, clock.uptime), mods))
+    expect(actions == ["pin:A", "collapse:A"], "the configured deck shortcut toggles only the remaining member")
+    settle("mobile"); settle("docked")
+    let reconfigured = banner
+    NotificationCenter.default.post(name: DisplayEnvironment.willChangeTopology, object: nil)
+    reconfigured?.apply()
+    expect(actions == ["pin:A", "collapse:A"] && surfaces.activeTokenCount == 0,
+           "a banner cannot apply after topology starts changing, even if enumeration still returns the old fingerprint")
+    settle("mobile"); settle("docked")
+    let outdated = banner
+    host.reconcile(desired: ["labs.workspaces": false, spec.id: true])
+    host.reconcile(desired: on)
+    outdated?.apply()
+    expect(actions == ["pin:A", "collapse:A"] && opens == closes && surfaces.activeTokenCount == 0 &&
+        enrichedReads == 0, "parent teardown revokes old suggestions and never enriches deck membership with window metadata")
+
+    let menu = NSMenu()
+    host.menuBarItems().forEach(menu.addItem)
+    let item = menu.items.first?.submenu?.items.first { $0.title == "Desk" }
+    func choose(_ row: NSMenuItem?) {
+        guard let row, let action = row.action, let target = row.target as? NSObject else { return }
+        _ = target.perform(action, with: row)
+    }
+    choose(item)
+    menu.removeAllItems(); choose(item)
+    expect(actions == ["pin:A", "collapse:A", "pin:A"],
+           "the explicit menu row toggles a deck, but its retained action does not survive menu removal")
+    liveDecks?.create(name: "  Selected  ", preferCurrentTopology: true, sessionIDs: ["sibling"])
+    guard let created = liveDecks?.storedDecks.first(where: { $0.name == "Selected" }) else {
+        expect(false, "explicitly selected stash is saved as a deck"); return
+    }
+    expect(created.sessionIDs == ["sibling"] && created.bundleIDs.isEmpty && created.preferredScreenSetKey == key,
+           "capturing one stash never silently adds its same-app sibling")
+    liveDecks?.rename(id: created.id, to: "Renamed")
+    expect(liveDecks?.storedDecks.first(where: { $0.id == created.id })?.name == "Renamed" &&
+        SettingsRepository(at: url).document.labConfigs[spec.id] == settings.document.labConfigs[spec.id],
+        "rename and selected IDs persist in the deck's local configuration")
+    liveDecks?.delete(id: created.id)
+    expect(liveDecks?.storedDecks.map(\.id) == ["desk"] && actions.count == 3,
+           "deck edits and removal never rearrange a window")
+}
+
+@MainActor private func checkShakePocket(at url: URL, expect: @escaping (Bool, String) -> Void) {
+    let inset = FeatureCatalog.insetPocket, shake = FeatureCatalog.shakePocket, settings = SettingsRepository(at: url)
+    settings.update { $0.enabledLabs[shake.id] = true }
+    let display = DisplayGeometry(id: "synthetic", frame: CGRect(x: 0, y: 0, width: 800, height: 600))
+    var signal: ((InputMonitorService.Signal) -> Void)?, motion: ((CGPoint) -> Void)?
+    let input = InputMonitorService(sources: .init(tap: { sink in
+        signal = sink; return .init(enable: {}, remove: { signal = nil })
+    }, fallback: { _ in {} }, pointer: { sink in motion = sink; return { motion = nil } },
+        flags: { 0 }, secure: { false }))
+    var now: TimeInterval = 10, frame = CGRect(x: 140, y: 80, width: 340, height: 280)
+    var claims = 0, opens = 0, closes = 0, committed: [DisplayEdge] = []
+    var lockedDrag = true
+    weak var mounted: InsetPocketFeature?
+    let surfaces = PresentationHost(presentSurface: { intent in
+        expect(intent.surfaceID == .insetPocket, "a shake uses the existing inset presentation surface")
+        opens += 1
+        return { closes += 1 }
+    })
+    let host = FeatureHost(specs: FeatureCatalog.specs, factories: [
+        inset.id: {
+            let feature = InsetPocketFeature(spec: inset, modifierFlags: { $0.modifierFlags }, lockDrag: { _ in
+                guard lockedDrag else { return nil }
+                return .init(display: display, enabledEdges: .init(leftEnabled: true, rightEnabled: true),
+                    initialFrame: frame, currentFrame: { frame }, panelFrame: { $0 }, commit: { edge, context in
+                        context.send(.stashSession(id: "clicked", edge: edge, displayID: display.id, oneOff: true))
+                    })
+            })
+            mounted = feature
+            return feature
+        },
+        shake.id: { ShakePocketFeature(spec: shake, inset: { mounted }, now: { now }, claimDrag: { claims += 1 }) }
+    ], input: input, presentation: surfaces, snapshots: { _ in [] }, perform: { command in
+        if case let .stashSession(id, edge, screen, true) = command, id == "clicked", screen == display.id {
+            committed.append(edge)
+        } else { expect(false, "a shake drop commits only its locked window on its original display") }
+    }, settings: settings)
+    input.start()
+    defer { host.shutdown(); input.stop() }
+    let desired = settings.document.enabledLabs
+    host.reconcile(desired: desired)
+    expect(host.isActive(shake.id) && motion == nil && surfaces.activeTokenCount == 0,
+           "an enabled shake feature does not request pointer motion before an eligible drag")
+    func point(_ x: CGFloat) -> CGPoint { CGPoint(x: x, y: 160) }
+    func begin() {
+        now += 2
+        frame.origin = CGPoint(x: 140, y: 80)
+        signal?(.input(.leftDown(point(200), now), 0))
+    }
+    func sample(_ x: CGFloat, moveWindow: Bool = true) {
+        now += 0.05
+        if moveWindow { frame.origin.x = x - 60 }
+        motion?(point(x))
+        var done = false
+        DispatchQueue.main.async { done = true }
+        while !done { _ = RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.02)) }
+    }
+    func release(_ x: CGFloat) {
+        now += 0.01
+        frame.origin.x = x - 60
+        signal?(.input(.leftUp(point(x), now), 0))
+    }
+    func pattern(moveWindow: Bool = true) {
+        [CGFloat(260), 220, 260, 220].forEach { sample($0, moveWindow: moveWindow) }
+    }
+    lockedDrag = false; begin()
+    expect(motion == nil, "a non-window drag cannot acquire the shake pointer lease")
+    release(20); lockedDrag = true
+    begin(); pattern(moveWindow: false); release(20)
+    begin(); [CGFloat(240), 280, 320, 360, 400].forEach { sample($0) }; release(20)
+    expect(claims == 0 && opens == 0 && committed.isEmpty && motion == nil,
+           "pointer movement without a moved window and smooth travel cannot claim a drop")
+    begin(); pattern()
+    expect(claims == 1 && surfaces.activeTokenCount == 1 && committed.isEmpty,
+           "a deliberate keyboard-free shake claims its drag once and only shows the existing pocket")
+    sample(20); release(20)
+    expect(committed == [.left] && opens == closes && motion == nil,
+           "the locked window commits exactly once on a deliberate release inside the left pocket")
+    begin(); pattern()
+    signal?(.input(.keyDown(53, 0, now), 0)); release(20)
+    begin(); pattern(); release(340)
+    begin(); pattern(); now += 2; release(20)
+    expect(claims == 4 && committed == [.left] && surfaces.activeTokenCount == 0 && motion == nil,
+           "Escape, an outside drop, and an expired shake each abandon without a capture")
+    begin(); pattern()
+    let retiredMotion = motion
+    var paused = desired; paused[inset.id] = false
+    host.reconcile(desired: paused)
+    retiredMotion?(point(20)); release(20)
+    expect(!host.isActive(shake.id) && !host.isActive(inset.id) && surfaces.activeTokenCount == 0 && motion == nil &&
+        committed == [.left] && settings.document.enabledLabs[shake.id] == true,
+        "disabling Inset Pocket revokes an armed shake without erasing its desired choice")
+    host.reconcile(desired: desired)
+    expect(host.isActive(shake.id) && host.resourceCount(for: .timer) == 0 && motion == nil && opens == closes,
+           "restoring the dependency leaves a clean idle shake generation")
 }

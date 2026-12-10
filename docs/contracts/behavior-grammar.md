@@ -266,7 +266,7 @@ color_tint_picker | popup | Sources/EdgeStash/Settings/Controls/ColorMenus.swift
 lab_inset_pocket | overlay | Sources/EdgeStash/Features/PresentationHost.swift | present | one active pocket | owning feature and presentation token | Shift-drag a standard window within 72pt of an enabled source edge; release in its inward band to stash, or cancel to dismiss | structural-only
 lab_hover_roster | overlay | Sources/EdgeStash/Features/PresentationHost.swift | present | one active roster or inline rename field | owning feature and presentation token | dwell on a rail in Roster First, or right-click the rail in Direct Expand; cancel on Escape, outside click, Space change, or disabling the Lab | structural-only
 lab_quick_recall_hud | overlay | Sources/EdgeStash/Features/PresentationHost.swift | present | one active HUD | owning feature and presentation token | open Quick Recall with its shortcut; dismiss on Escape, outside click, Space change or deactivation | structural-only
-lab_deck_suggestion | overlay | Sources/EdgeStash/Features/PresentationHost.swift | present | one active suggestion | owning feature and presentation token | saved deck matches the connected displays | structural-only
+lab_deck_suggestion | overlay | Sources/EdgeStash/Features/PresentationHost.swift | present | one active suggestion | owning feature and presentation token | settled display setup matches an actionable saved deck; only Apply moves windows, Dismiss or eight seconds closes the banner | structural-only
 ```
 <!-- END grammar-manifest -->
 

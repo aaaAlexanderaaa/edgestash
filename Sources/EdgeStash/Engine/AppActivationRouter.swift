@@ -11,6 +11,7 @@ final class AppActivationRouter {
     private var commandTabIntent = CommandTabIntent()
     private var hiddenPIDs = Set<pid_t>()
     private var unhiddenAt: [pid_t: TimeInterval] = [:]
+    var onFocusChanged: (() -> Void)?
     var onLaunch: ((NSRunningApplication) -> Void)?
     var onOpenGroup: (([StashSession]) -> Void)?
 
@@ -87,6 +88,7 @@ final class AppActivationRouter {
     }
 
     private func focusedWindowChanged(app: NSRunningApplication, discovery: WindowInventoryService.DiscoveredWindows) {
+        if NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier { onFocusChanged?() }
         // Exact focus identity handles duplicate titles without using a title as a window identity.
         guard subscription != nil, StashDock.hasRecentClick(), let title = StashDock.clickedWindowTitle(),
               NSWorkspace.shared.frontmostApplication?.isEqual(app) == true,
@@ -114,6 +116,7 @@ final class AppActivationRouter {
               let bundleID = app.bundleIdentifier else {
             return
         }
+        onFocusChanged?()
         let complete = inventory.observesWindows(of: app, bundleID: bundleID) && inventory.discover(app: app, bundleID: bundleID).complete
         handleAppActivated(app, bundleID: bundleID, inventoryComplete: complete)
     }

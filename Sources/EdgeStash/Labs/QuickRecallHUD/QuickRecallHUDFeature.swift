@@ -152,6 +152,7 @@ final class QuickRecallHUDFeature: EdgeStashFeature {
 
     func handle(_ event: EngineEvent) {
         switch event {
+        case .focusChanged: break
         case .spaceWillChange:
             betweenSpaces = true
             close(restore: false)

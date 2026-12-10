@@ -1,5 +1,6 @@
 import AppKit
 import EdgeStashLogic
+import UniformTypeIdentifiers
 
 /// Desktop placeholder for a collapsed stash. Outer strip and seam beacon share
 /// restore actions but draw as distinct presentations.
@@ -8,7 +9,7 @@ import EdgeStashLogic
 /// visible affordance. A pill-sized target is unhittable at a seam, where the
 /// pointer cannot be slammed into a bezel and a gentle approach crosses a
 /// two-point strip in a single event.
-final class StashMarkerWindow: NSPanel {
+final class StashMarkerWindow: NSPanel, SpringPortalRail {
     var onHoverEntered: (() -> Void)?
     var onHoverExited: (() -> Void)?
     var onClicked: (() -> Void)?
@@ -119,7 +120,8 @@ final class StashMarkerWindow: NSPanel {
             title: title, enabled: enabled, explanation: disabledExplanation
         )
         let arriving = !presented || !isVisible
-        guard presentation != next || arriving || self.frame != frame else { return }
+        guard presentation != next || arriving || (markView.normalWindowFrame ?? self.frame) != frame else { return }
+        if presentation?.frame != frame || !enabled { markView.endSpringHover() }
         presentation = next
         fadeState.present()
         ignoresMouseEvents = false
@@ -131,7 +133,7 @@ final class StashMarkerWindow: NSPanel {
         currentEdge = edge
         markView.apply(kind: kind, edge: edge, color: color, material: material, title: title, enabled: enabled,
                        help: enabled ? nil : disabledExplanation)
-        if self.frame != frame { setFrame(frame, display: true) }
+        if (markView.normalWindowFrame ?? self.frame) != frame { setFrame(frame, display: true) }
         if arriving {
             fade(visible: true, reduceMotion: reduceMotion)
             orderFront(nil)
@@ -142,6 +144,7 @@ final class StashMarkerWindow: NSPanel {
         pointerInside = false
         markView.highlight(at: nil)
         dismissExplanation()
+        markView.endSpringHover()
         guard let ticket = fadeState.dismiss() else { return }
         ignoresMouseEvents = true
         markView.setAccessibilityElement(false)
@@ -149,6 +152,29 @@ final class StashMarkerWindow: NSPanel {
             guard let self, self.fadeState.allowsDismissal(ticket) else { return }
             self.orderOut(nil)
         }
+    }
+
+    func setSpringDragHandler(_ handler: ((CGPoint?, SpringPortalPolicy.Payload) -> Void)?) {
+        markView.setSpringHandler(handler)
+    }
+
+    static func springHit(_ point: CGPoint, kind: StashOverlayKind, edge: DisplayEdge, frame: CGRect) -> Bool {
+        StashGeometryPolicy.visibleRailRect(kind: kind, edge: edge, in: frame).contains(point)
+    }
+
+    func springHit(_ point: CGPoint) -> Bool {
+        guard presented, interactionEnabled, let p = presentation else { return false }
+        return Self.springHit(point, kind: p.kind, edge: p.edge, frame: p.frame)
+    }
+
+    func showSpringCue(at point: CGPoint?) {
+        guard let point, let p = presentation, presented, interactionEnabled, p.frame.contains(point) else {
+            markView.clearSpringCue()
+            return
+        }
+        let rail = StashGeometryPolicy.visibleRailRect(kind: p.kind, edge: p.edge,
+                                                       in: CGRect(origin: .zero, size: p.frame.size))
+        markView.showSpringCue(rail: rail, edge: p.edge, color: p.color, base: p.frame, point: point)
     }
 
     override func mouseEntered(with event: NSEvent) { highlight(event); reconcilePointer(inside: true) }
@@ -290,7 +316,100 @@ private final class StashLimitationPlateView: NSView {
     }
 }
 
-private final class StashMarkerView: NSView {
+/// A registered rail observes a native drag; it never accepts the drop or requests its data.
+class SpringPortalRailView: NSView {
+    private var springHandler: ((CGPoint?, SpringPortalPolicy.Payload) -> Void)?
+    private var dragSequence: Int?
+    private var cue: CALayer?
+    private(set) var normalWindowFrame: CGRect?
+
+    func setSpringHandler(_ handler: ((CGPoint?, SpringPortalPolicy.Payload) -> Void)?) {
+        if handler == nil {
+            springHandler = nil
+            dragSequence = nil
+            clearSpringCue()
+            unregisterDraggedTypes()
+        } else {
+            if springHandler == nil {
+                registerForDraggedTypes([.fileURL, .string, .rtf, .rtfd, .png, .tiff,
+                                         .init(UTType.image.identifier), .init(UTType.jpeg.identifier),
+                                         .init(UTType.text.identifier)])
+            }
+            springHandler = handler
+        }
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { track(sender) }
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation { track(sender) }
+    override func draggingExited(_ sender: NSDraggingInfo?) {
+        if sender == nil || dragSequence == sender?.draggingSequenceNumber { endSpringHover() }
+    }
+    override func draggingEnded(_ sender: NSDraggingInfo) {
+        if dragSequence == sender.draggingSequenceNumber { endSpringHover() }
+    }
+    override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool { false }
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool { false }
+
+    private func track(_ sender: NSDraggingInfo) -> NSDragOperation {
+        guard let springHandler, let window, window.isVisible, !window.ignoresMouseEvents,
+              sender.draggingDestinationWindow === window else { return [] }
+        let point = window.convertPoint(toScreen: sender.draggingLocation)
+        guard (normalWindowFrame ?? window.frame).contains(point) else { endSpringHover(); return [] }
+        let types = sender.draggingPasteboard.types ?? []
+        let payload: SpringPortalPolicy.Payload
+        if types.contains(.fileURL) { payload = .file }
+        else if types.contains(where: { UTType($0.rawValue)?.conforms(to: .image) == true }) { payload = .image }
+        else if types.contains(.rtfd) || types.contains(where: { UTType($0.rawValue)?.conforms(to: .text) == true }) { payload = .text }
+        else { endSpringHover(); return [] }
+        if let dragSequence, dragSequence != sender.draggingSequenceNumber { endSpringHover() }
+        dragSequence = sender.draggingSequenceNumber
+        springHandler(point, payload)
+        return []
+    }
+
+    func endSpringHover() {
+        let wasTracking = dragSequence != nil
+        dragSequence = nil
+        clearSpringCue()
+        if wasTracking { springHandler?(nil, .unsupported) }
+    }
+
+    func showSpringCue(rail: CGRect, edge: DisplayEdge, color: NSColor, base: CGRect, point: CGPoint) {
+        guard springHandler != nil, let window, !rail.isEmpty, let layer else { return }
+        let width: CGFloat = 22
+        let height = min(rail.height, 76)
+        let y = min(max(point.y - base.minY - height / 2, rail.minY), rail.maxY - height)
+        let rect = CGRect(x: edge == .left ? rail.minX : rail.maxX - width,
+                          y: y, width: width, height: height)
+        let expanded = base.union(rect.offsetBy(dx: base.minX, dy: base.minY))
+        normalWindowFrame = base
+        if window.frame != expanded {
+            window.setFrame(expanded, display: true)
+            setBoundsOrigin(CGPoint(x: expanded.minX - base.minX, y: expanded.minY - base.minY))
+            needsLayout = true
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let highlight = cue ?? CALayer()
+        highlight.frame = rect
+        highlight.cornerRadius = min(8, height / 2)
+        highlight.backgroundColor = color.withAlphaComponent(0.3).cgColor
+        if cue == nil { cue = highlight; layer.addSublayer(highlight) }
+        CATransaction.commit()
+    }
+
+    func clearSpringCue() {
+        cue?.removeFromSuperlayer()
+        cue = nil
+        guard let base = normalWindowFrame else { return }
+        normalWindowFrame = nil
+        window?.setFrame(base, display: true)
+        setBoundsOrigin(.zero)
+        needsLayout = true
+    }
+}
+
+private final class StashMarkerView: SpringPortalRailView {
     var onPress: (() -> Bool)?
     private var kind: StashOverlayKind = .outerStrip
     private var edge: DisplayEdge = .left
@@ -314,7 +433,7 @@ private final class StashMarkerView: NSView {
 
     override func layout() {
         super.layout()
-        glass.frame = bounds
+        glass.frame = normalWindowFrame.map { CGRect(origin: .zero, size: $0.size) } ?? bounds
     }
 
     func apply(kind: StashOverlayKind, edge: DisplayEdge, color: NSColor, material: StashMaterial,

@@ -26,7 +26,7 @@ final class StashEngine {
     private(set) var isRunning = false
     var pinRevisions: [String: UInt] = [:]
     @MainActor lazy var featureHost = FeatureHost(
-        specs: FeatureCatalog.specs, factories: FeatureCatalog.factories(inventory: inventory, seam: seam, clock: services.clock),
+        specs: FeatureCatalog.specs, factories: FeatureCatalog.factories(inventory: inventory, seam: seam, clock: services.clock, claimShake: { [weak capture] in capture?.claimShakeDrag() }),
         input: input, presentation: PresentationHost(),
         snapshots: { [weak self] in self?.inventory.snapshots(includeMetadata: $0) ?? [] },
         perform: { [weak self] in self?.send($0) }, settings: settings, displays: displays,
@@ -88,8 +88,8 @@ final class StashEngine {
         inventory.syncSessions()
         updatePollingCadence()
     }
-
     private func wireServices() {
+        activation.onFocusChanged = { [weak self] in self?.featureEvent(.focusChanged) }
         seam.featureSegments = { [weak self] in MainActor.assumeIsolated { self?.featureHost.seamApproachSegments() ?? [] } }
         activation.onOpenGroup = { [weak self] in self?.applyPresentationCommand($0, expanded: true, source: .dock) }
         activation.onLaunch = { [weak self] in self?.recoverAfterLaunch($0) }

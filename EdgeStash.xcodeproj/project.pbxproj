@@ -104,8 +104,15 @@
 		D62000000000000000000003 /* SessionAliasFeature.swift in Sources */ = {isa = PBXBuildFile; fileRef = D62100000000000000000003 /* SessionAliasFeature.swift */; };
 		D63000000000000000000001 /* MenuBarCenterFeature.swift in Sources */ = {isa = PBXBuildFile; fileRef = D63100000000000000000001 /* MenuBarCenterFeature.swift */; };
 		D64000000000000000000001 /* QuickRecallHUDFeature.swift in Sources */ = {isa = PBXBuildFile; fileRef = D64100000000000000000001 /* QuickRecallHUDFeature.swift */; };
+		D65000000000000000000001 /* MomentaryPeekFeature.swift in Sources */ = {isa = PBXBuildFile; fileRef = D65100000000000000000001 /* MomentaryPeekFeature.swift */; };
+		D66000000000000000000001 /* SpringPortalFeature.swift in Sources */ = {isa = PBXBuildFile; fileRef = D66100000000000000000001 /* SpringPortalFeature.swift */; };
 		D64000000000000000000002 /* QuickRecallHUDView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D64100000000000000000002 /* QuickRecallHUDView.swift */; };
+		D65000000000000000000002 /* FocusGuardFeature.swift in Sources */ = {isa = PBXBuildFile; fileRef = D65100000000000000000002 /* FocusGuardFeature.swift */; };
 		D64000000000000000000003 /* TargetedPeekFeature.swift in Sources */ = {isa = PBXBuildFile; fileRef = D64100000000000000000003 /* TargetedPeekFeature.swift */; };
+		D65000000000000000000003 /* SmartRestashFeature.swift in Sources */ = {isa = PBXBuildFile; fileRef = D65100000000000000000003 /* SmartRestashFeature.swift */; };
+		D67000000000000000000001 /* SpatialDecksFeature.swift in Sources */ = {isa = PBXBuildFile; fileRef = D67100000000000000000001 /* SpatialDecksFeature.swift */; };
+		D67000000000000000000002 /* DeckSuggestionBannerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D67100000000000000000002 /* DeckSuggestionBannerView.swift */; };
+		D67000000000000000000003 /* ShakePocketFeature.swift in Sources */ = {isa = PBXBuildFile; fileRef = D67100000000000000000003 /* ShakePocketFeature.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -215,8 +222,15 @@
 		D62100000000000000000003 /* SessionAliasFeature.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionAliasFeature.swift; sourceTree = "<group>"; };
 		D63100000000000000000001 /* MenuBarCenterFeature.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MenuBarCenterFeature.swift; sourceTree = "<group>"; };
 		D64100000000000000000001 /* QuickRecallHUDFeature.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuickRecallHUDFeature.swift; sourceTree = "<group>"; };
+		D65100000000000000000001 /* MomentaryPeekFeature.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MomentaryPeekFeature.swift; sourceTree = "<group>"; };
+		D66100000000000000000001 /* SpringPortalFeature.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpringPortalFeature.swift; sourceTree = "<group>"; };
 		D64100000000000000000002 /* QuickRecallHUDView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuickRecallHUDView.swift; sourceTree = "<group>"; };
+		D65100000000000000000002 /* FocusGuardFeature.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FocusGuardFeature.swift; sourceTree = "<group>"; };
 		D64100000000000000000003 /* TargetedPeekFeature.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TargetedPeekFeature.swift; sourceTree = "<group>"; };
+		D65100000000000000000003 /* SmartRestashFeature.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SmartRestashFeature.swift; sourceTree = "<group>"; };
+		D67100000000000000000001 /* SpatialDecksFeature.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpatialDecksFeature.swift; sourceTree = "<group>"; };
+		D67100000000000000000002 /* DeckSuggestionBannerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeckSuggestionBannerView.swift; sourceTree = "<group>"; };
+		D67100000000000000000003 /* ShakePocketFeature.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShakePocketFeature.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -435,6 +449,10 @@
 				D62200000000000000000001 /* HoverRoster */,
 				D63200000000000000000001 /* MenuBarCenter */,
 				D64200000000000000000001 /* QuickRecallHUD */,
+				D65200000000000000000001 /* MomentaryPeek */,
+				D67200000000000000000001 /* SpatialDecks */,
+				D67200000000000000000002 /* ShakePocket */,
+				D66200000000000000000001 /* SpringPortal */,
 				D45200000000000000000002 /* PerfRecorder */,
 			);
 			path = Labs;
@@ -503,6 +521,39 @@
 				D64100000000000000000003 /* TargetedPeekFeature.swift */,
 			);
 			path = QuickRecallHUD;
+			sourceTree = "<group>";
+		};
+		D65200000000000000000001 /* MomentaryPeek */ = {
+			isa = PBXGroup;
+			children = (
+				D65100000000000000000001 /* MomentaryPeekFeature.swift */,
+				D65100000000000000000002 /* FocusGuardFeature.swift */,
+				D65100000000000000000003 /* SmartRestashFeature.swift */,
+			);
+			path = MomentaryPeek;
+			sourceTree = "<group>";
+		};
+		D66200000000000000000001 /* SpringPortal */ = {
+			isa = PBXGroup;
+			children = (D66100000000000000000001 /* SpringPortalFeature.swift */,);
+			path = SpringPortal;
+			sourceTree = "<group>";
+		};
+		D67200000000000000000001 /* SpatialDecks */ = {
+			isa = PBXGroup;
+			children = (
+				D67100000000000000000001 /* SpatialDecksFeature.swift */,
+				D67100000000000000000002 /* DeckSuggestionBannerView.swift */,
+			);
+			path = SpatialDecks;
+			sourceTree = "<group>";
+		};
+		D67200000000000000000002 /* ShakePocket */ = {
+			isa = PBXGroup;
+			children = (
+				D67100000000000000000003 /* ShakePocketFeature.swift */,
+			);
+			path = ShakePocket;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -634,8 +685,15 @@
 				D62000000000000000000003 /* SessionAliasFeature.swift in Sources */,
 				D63000000000000000000001 /* MenuBarCenterFeature.swift in Sources */,
 				D64000000000000000000001 /* QuickRecallHUDFeature.swift in Sources */,
+				D65000000000000000000001 /* MomentaryPeekFeature.swift in Sources */,
+				D67000000000000000000001 /* SpatialDecksFeature.swift in Sources */,
+				D67000000000000000000002 /* DeckSuggestionBannerView.swift in Sources */,
+				D67000000000000000000003 /* ShakePocketFeature.swift in Sources */,
+				D66000000000000000000001 /* SpringPortalFeature.swift in Sources */,
 				D64000000000000000000002 /* QuickRecallHUDView.swift in Sources */,
+				D65000000000000000000002 /* FocusGuardFeature.swift in Sources */,
 				D64000000000000000000003 /* TargetedPeekFeature.swift in Sources */,
+				D65000000000000000000003 /* SmartRestashFeature.swift in Sources */,
 				D45000000000000000000002 /* PerfRecorderFeature.swift in Sources */,
 				D45000000000000000000003 /* LabsSettingsModel.swift in Sources */,
 				D55000000000000000000007 /* ShortcutsSettingsModel.swift in Sources */,

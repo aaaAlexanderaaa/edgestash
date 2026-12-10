@@ -11,7 +11,7 @@ final class InputMonitorService {
     }
 
     enum Signal {
-        case input(Event, UInt), timeout, userDisabled, refresh
+        case input(Event, UInt), keyReleased(UInt16, TimeInterval), timeout, userDisabled, refresh
     }
 
     struct Tap {
@@ -26,11 +26,24 @@ final class InputMonitorService {
         let flags: () -> UInt
         let secure: () -> Bool
 
+        var releases: (@escaping (UInt16, TimeInterval) -> Void) -> () -> Void = { _ in {} }
+
         static let live = Sources(tap: installTap, fallback: installFallback, pointer: installPointer,
-                                  flags: { UInt(CGEventSource.flagsState(.combinedSessionState).rawValue) },
-                                  secure: { IsSecureEventInputEnabled() })
+            flags: { UInt(CGEventSource.flagsState(.combinedSessionState).rawValue) },
+            secure: { IsSecureEventInputEnabled() }, releases: { receive in
+                monitors(.keyUp) { receive($0.keyCode, $0.timestamp) }
+            })
     }
 
+    private var removeReleases: (() -> Void)?
+    private var releaseEpoch: UInt = 0
+    private struct HeldKey {
+        let code: UInt16
+        let modifiers: UInt
+        let ended: () -> Void
+    }
+    private var heldKeys: [UUID: HeldKey] = [:]
+    private let keyIsDown: (UInt16) -> Bool
     private let sources: Sources
     private var listeners: [(UUID, (Event) -> Void)] = []
     private var pointers: [(UUID, (CGPoint) -> Void)] = []
@@ -50,7 +63,11 @@ final class InputMonitorService {
     private(set) var modifierFlags: UInt = 0
     private static let gestureFlags = NSEvent.ModifierFlags([.shift, .command, .control, .option]).rawValue
 
-    init(sources: Sources = .live) { self.sources = sources }
+    init(sources: Sources = .live,
+         keyIsDown: @escaping (UInt16) -> Bool = { CGEventSource.keyState(.combinedSessionState, key: $0) }) {
+        self.sources = sources
+        self.keyIsDown = keyIsDown
+    }
     deinit { stop() }
 
     @discardableResult
@@ -58,6 +75,44 @@ final class InputMonitorService {
         let id = UUID()
         listeners.append((id, receive))
         return id
+    }
+
+    func watchKeyRelease(_ code: UInt16, modifiers: UInt, _ ended: @escaping () -> Void) -> UUID? {
+        guard running, !userDisabled, !sources.secure() else { return nil }
+        let id = UUID()
+        heldKeys[id] = HeldKey(code: code, modifiers: modifiers, ended: ended)
+        updateReleaseInterest()
+        // A quick physical up may have preceded dispatch of the queued down.
+        DispatchQueue.main.async { [weak self] in self?.checkHeldKey(id) }
+        return id
+    }
+
+    private func checkHeldKey(_ id: UUID) {
+        guard let held = heldKeys[id] else { return }
+        if sources.secure() || !keyIsDown(held.code) || modifierFlags & held.modifiers != held.modifiers {
+            endHold(id)
+        }
+    }
+
+    private func endHold(_ id: UUID) {
+        guard let held = heldKeys.removeValue(forKey: id) else { return }
+        updateReleaseInterest()
+        held.ended()
+    }
+
+    private func updateReleaseInterest() {
+        if heldKeys.isEmpty {
+            releaseEpoch &+= 1
+            removeReleases?()
+            removeReleases = nil
+        } else if removeReleases == nil {
+            let epoch = releaseEpoch
+            removeReleases = sources.releases { [weak self] code, time in
+                guard let self, self.releaseEpoch == epoch, self.heldKeys.values.contains(where: { $0.code == code }) else { return }
+                self.handle(.keyReleased(code, time))
+            }
+        }
+        updateModifierCheck()
     }
 
     @discardableResult
@@ -69,6 +124,7 @@ final class InputMonitorService {
     }
 
     func unsubscribe(_ id: UUID) {
+        if heldKeys.removeValue(forKey: id) != nil { updateReleaseInterest() }
         listeners.removeAll { $0.0 == id }
         pointers.removeAll { $0.0 == id }
         updatePointer()
@@ -99,6 +155,8 @@ final class InputMonitorService {
         pointers.removeAll()
         updatePointer()
         listeners.removeAll()
+        heldKeys.removeAll()
+        updateReleaseInterest()
         modifierCheck?.invalidate()
         modifierCheck = nil
         modifierFlags = 0
@@ -133,6 +191,8 @@ final class InputMonitorService {
     private func process(_ signal: Signal) {
         guard running, !userDisabled else { return }
         switch signal {
+        case let .keyReleased(code, _):
+            for id in heldKeys.compactMap({ $0.value.code == code ? $0.key : nil }) { endHold(id) }
         case .refresh:
             resync()
         case .timeout:
@@ -156,6 +216,7 @@ final class InputMonitorService {
             modifierCheck?.invalidate()
             modifierCheck = nil
             modifierFlags = 0
+            for id in Array(heldKeys.keys) { endHold(id) }
             deliver(.resync(0, ProcessInfo.processInfo.systemUptime))
         case .input(let event, let flags):
             timeouts = 0
@@ -168,6 +229,9 @@ final class InputMonitorService {
             let needsResync = wasSecure != secure || (!flagTransition && staleFlags)
             wasSecure = secure
             modifierFlags = effective
+            if secure || flagTransition || needsResync {
+                for (id, held) in heldKeys where secure || effective & held.modifiers != held.modifiers { endHold(id) }
+            }
             updateModifierCheck()
             if needsResync {
                 let generation = run
@@ -191,6 +255,7 @@ final class InputMonitorService {
     private func resync() {
         wasSecure = sources.secure()
         modifierFlags = wasSecure ? 0 : sources.flags()
+        for id in Array(heldKeys.keys) { checkHeldKey(id) }
         updateModifierCheck()
         deliver(.resync(modifierFlags, ProcessInfo.processInfo.systemUptime))
     }
@@ -198,7 +263,7 @@ final class InputMonitorService {
     private func updateModifierCheck() {
         // Secure Event Input can suppress a physical modifier release entirely.
         // A subsequent event resyncs after secure input; do not poll while idle.
-        if running, !userDisabled, !wasSecure, modifierFlags & Self.gestureFlags != 0 {
+        if running, !userDisabled, !wasSecure, (modifierFlags & Self.gestureFlags != 0 || !heldKeys.isEmpty) {
             guard modifierCheck == nil else { return }
             let timer = Timer(timeInterval: 0.2, repeats: true) { [weak self] _ in
                 guard let self else { return }
@@ -206,6 +271,8 @@ final class InputMonitorService {
                 let flags = secure ? 0 : self.sources.flags()
                 if secure != self.wasSecure || (flags ^ self.modifierFlags) & Self.gestureFlags != 0 {
                     self.handle(.refresh)
+                } else {
+                    for id in Array(self.heldKeys.keys) { self.checkHeldKey(id) }
                 }
             }
             modifierCheck = timer

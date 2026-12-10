@@ -19,6 +19,7 @@ final class HoverRosterFeature: EdgeStashFeature {
     private let pointer: () -> CGPoint
     private let metadata: ([String]) -> [SessionSnapshot]
     private let clock: ClockPort?
+    var momentarySpace: ((String) -> Bool)?
     private let allowsHover: () -> Bool
     private var leftDown = false
     private weak var context: EngineFeatureContext?
@@ -32,6 +33,11 @@ final class HoverRosterFeature: EdgeStashFeature {
     private var cancelTimer: (() -> Void)?
     private var timerRevision: UInt = 0
     private var card: Card?
+
+    var highlightedMomentaryID: String? {
+        guard let card, card.editing == nil, card.frame.contains(pointer()) else { return nil }
+        return card.hovering
+    }
 
     private final class Card {
         var target: HoverRosterTarget
@@ -213,6 +219,7 @@ final class HoverRosterFeature: EdgeStashFeature {
             guard flags & NSEvent.ModifierFlags([.command, .option, .control, .shift]).rawValue == 0,
                   let card, card.editing == nil, let id = card.hovering, card.frame.contains(pointer()),
                   card.rows.contains(where: { $0.id == id && $0.isControllable }) else { return }
+            if context?.isFeatureActive(FeatureCatalog.momentaryPeek.id) == true, momentarySpace?(id) == true { return }
             context?.send(.peek(id: id, source: .explicit))
         default: break
         }
