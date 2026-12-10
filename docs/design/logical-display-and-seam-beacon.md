@@ -5,7 +5,7 @@ status: current
 authority: normative
 implementation: implemented
 verification_status: partial
-last_reconciled: 2026-09-02
+updated: 2026-09-02
 supersedes: []
 ---
 
@@ -86,8 +86,8 @@ cross-process migration experiment before implementation.
 Context: owner perceptual review of the first repeated seam cycle. Read-only
 live inspection matched the vanished marker to a target session that had been
 released to `idle`, with no edge, presentation, display binding, or rescue
-record. The shortcut appeared to work because it recaptured an idle window;
-it did not prove the original seam session survived.
+record. The shortcut only recaptured an idle window; the original seam session
+had already dropped.
 
 ## Translated layer
 
@@ -210,11 +210,9 @@ and preview; it does not replace the persisted per-display edge preferences.
 
 - from: raw[1]
 
-This is not a web surface.
-
 ## Activated quality attributes
 
-| Concern | Normative owner | Boundary/failure policy | Surface evidence |
+| Concern | Normative owner | Boundary/failure policy | Check |
 |---|---|---|---|
 | Privacy | `docs/contracts/local-first.md` | halo is an overlay, not a screenshot | no capture APIs |
 | Version scope | `docs/contracts/edgestash.md` | only these two additions | plan review |
@@ -226,7 +224,7 @@ This is not a web surface.
 - abnormality[beacon-on-neighbor]: state=closed:2026-08-30; evidence=owner review raw[6] plus INV-6 rewrite; guard=shared segments always minimize, so no window ever slides toward a neighbor; description=Seam beacon must stay on the owning display and must not slide the real window onto the neighbor
 - abnormality[reveal-old-space]: state=pending-owner:2026-09-26; evidence=logic-tested plus Debug build and accepted cross-process trial; guard=keep minimized, resolve owning display current ordinary Space, move if needed, confirm membership and unchanged display destination, then deminimize/activate; description=A seam reveal must never navigate back to its capture Space
 - abnormality[first-reveal-consumes-session]: state=pending-live-e2e:2026-08-30; evidence=owner reproduction plus read-only live inspection; notification policy and 100-cycle logic guard passed with Debug/Release builds; guard=current AX value plus phase/ownership/in-flight classification; description=A successful seam reveal must not turn the managed session idle or remove its beacon before the next pointer reveal
-- abnormality[space-change-after-demini]: state=pending-live-e2e:2026-08-30; evidence=deterministic code-path proof plus exact logic regressions and Debug build; guard=phase/current-AX cancellation policy re-minimizes a deminiaturized collapsed target and clears all transaction gates; description=A Space change after deminimization but before expand commit must not strand busy/restoring state or leave a visible window in a collapsed session
+- abnormality[space-change-after-demini]: state=pending-live-e2e:2026-08-30; check=logic regressions and Debug build; guard=phase/current-AX cancellation policy re-minimizes a deminiaturized collapsed target and clears all transaction gates; description=A Space change after deminimization but before expand commit must not strand busy/restoring state or leave a visible window in a collapsed session
 
 ## Verification matrix
 
@@ -238,7 +236,7 @@ This is not a web surface.
 | `seam-beacon-fullscreen-disabled` | native full-screen / split-full-screen | type-4 refusal logic-tested + Debug build | beacon stays on owning display | accepted | pending | disabled state compile-tested | owner re-look: visible, no dwell, click explains |
 | `reduce-motion` | system setting on | pending | pending | pending | pending | pending | owner look |
 
-## Reconciliation log
+## Change log
 
 - **2026-09-02 — Dock app-icon is no longer an unconditional reveal:**
   named-stash activation is owned by
@@ -255,7 +253,7 @@ This is not a web surface.
   and interaction until that target is implemented. The 2pt / lower-contrast
   width row above is the present look, not the accepted future look.
 
-- **2026-08-30 — post-deminimize Space cancellation reopened:** review proved
+- **2026-08-30 — post-deminimize Space cancellation reopened:** review found
   an unguarded interval after AX deminimization and before the deferred expand
   commit. A Space change must cancel by transaction state, re-minimize if the
   collapsed window is already visible, and always remove the busy gate.
@@ -263,14 +261,14 @@ This is not a web surface.
   exact logic cases, and Debug build landed the same day; implementation is
   again `implemented`, with live AX and owner review still open.
 
-- **2026-08-30 — first repeated cycle failed:** raw[8] proves that one
-  successful reveal is insufficient acceptance. The seam session must survive
-  its own minimize/deminiaturize notifications and return to
-  `seam-beacon-ready` after each collapse. Implementation is reopened until the
-  notification guard, repeated-cycle logic tests, live AX E2E, and owner
+- **2026-08-30 — first repeated cycle failed:** raw[8] showed that a single
+  reveal can succeed while the subsequent cycle drops the session. The seam
+  session must survive its own minimize/deminiaturize notifications and return
+  to `seam-beacon-ready` after each collapse. Implementation is reopened until
+  the notification guard, repeated-cycle logic tests, live AX E2E, and owner
   perceptual re-look land. The code guard, 100-cycle logic regression, and
   Debug/Release builds landed the same day, so implementation is again
-  `implemented`; the live and perceptual evidence remains open.
+  `implemented`; live AX and perceptual review remain open.
 
 - **2026-08-30 — display anchoring accepted:** raw[7] supersedes the
   “minimized is spaceless” assumption. The display id remains the durable

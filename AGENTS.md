@@ -16,8 +16,7 @@ apply to human contributors and coding agents.
    effects (popups, overlays, alerts) and the expectation check that verifies
    code against it. Deviations from declared cardinality are defects.
 
-`docs/plans/2026-08-29-edgestash.md` is historical. It is not current
-execution authority.
+`docs/plans/2026-08-29-edgestash.md` is historical reference only.
 
 ## Product boundaries
 
@@ -43,25 +42,24 @@ owner-accepted contract.
 
 ## Verification
 
-When code is considered ready to commit, run the expectation check — not just
-the tests. It verifies the live app against the declared behavior grammar
-(`docs/contracts/behavior-grammar.md`): every in-scope presentation effect must
-be declared, and cardinalities marked with executable evidence are enforced by
-the headless suite. `structural-only` rows are explicit remaining coverage, not
-proof of their cardinality.
+Before committing, run the expectation check:
 
 ```bash
-./scripts/check-expectations.sh   # structural conformance + swift run EdgeStashLogicTests
+./scripts/check-expectations.sh   # presentation anchors + logic tests
 ```
 
-Passing tests alone is not sufficient: a green suite with an out-of-grammar
-popup, or an effect that fires more often than declared, is still a failure.
-When the check reports a deviation, resolve it deliberately — fix the code, or
-change the declared expectation in the grammar (and say which, and why).
+It checks every presentation call site in `Sources/EdgeStash` against the
+manifest in `docs/contracts/behavior-grammar.md`, enforces the local-first API
+and English-copy checks, and runs `swift run EdgeStashLogicTests`. Rows marked
+`executable=...` have automated cardinality tests; rows marked `structural-only`
+check anchor presence only.
 
-`swift run EdgeStashLogicTests` still runs the logic suite on its own. A Debug
-build of `EdgeStash.xcodeproj` is required for app-target changes. None of these
-commands is owner perceptual review.
+When the check reports a deviation, either fix the code or update the declared
+entry in `docs/contracts/behavior-grammar.md` and state why.
+
+Run `swift run EdgeStashLogicTests` for logic-only checks. App-target changes
+also require a Debug build of `EdgeStash.xcodeproj`; visual and multi-display
+changes require owner review on a Mac.
 
 ## Owner-runnable app
 

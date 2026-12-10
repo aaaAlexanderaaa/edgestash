@@ -21,7 +21,7 @@ func runStateMachineBoundaryTests(_ expect: (Bool, String) -> Void) {
             for: event, restorePositionSucceeded: false,
             restoreAlphaSucceeded: false, restoreUnminimizeSucceeded: false,
             ownsPresentation: true
-        ), "idle after a failed release is not proof that the window became visible")
+        ), "idle after a failed release keeps the rescue record until visibility is restored")
     }
     expect(!SessionLifecyclePolicy.shouldClearRescueRecords(
         for: .detachedFromEdge, restorePositionSucceeded: true,

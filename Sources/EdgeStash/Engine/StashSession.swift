@@ -1575,11 +1575,9 @@ final class StashSession {
             restoringShared = false
             lastOwnedMinimizeAt = Date()
             guard StashAX.requestMinimized(windowElement, true) else {
-                // A failed acknowledgement can still have minimized the
-                // window. Keep the visibility debt until a fresh read proves
-                // otherwise; shutdown must not clear its rescue prematurely.
-                // Transport failure is also uncertain: never erase ownership
-                // on a possibly stale false observation.
+                // A failed acknowledgement can still have minimized the window;
+                // keep the rescue record and ownership until a fresh read
+                // confirms visibility.
                 unconfirmedOwnedMinimize = true
                 markWindowControlUnavailable()
                 return false

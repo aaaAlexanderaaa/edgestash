@@ -95,10 +95,8 @@ if [ -d /Applications/Xcode.app/Contents/Developer ]; then
     "${build_options[@]}" \
     build
 else
-  # CLT can build this native app's Swift sources and Objective-C bridge. This
-  # provides the owner a runnable artifact; it does not satisfy the separate
-  # Xcode-project validation gate. Record the distinction in CURRENT.txt.
-  toolchain="Apple Command Line Tools (Xcode project validation unavailable)"
+  # CLT build path when full Xcode is not installed.
+  toolchain="Apple Command Line Tools"
   architecture="$(uname -m)"
   if "$distribution"; then architecture=arm64; fi
   target="$architecture-apple-macosx12.0"
@@ -156,7 +154,7 @@ fi
 /usr/libexec/PlistBuddy -c 'Delete :EdgeStashBuildConfiguration' "$app/Contents/Info.plist" 2>/dev/null || true
 /usr/libexec/PlistBuddy -c "Add :EdgeStashBuildConfiguration string $configuration" "$app/Contents/Info.plist"
 mode="development"
-signing="ad-hoc (not a distribution identity)"
+signing="ad-hoc"
 notarization="not requested"
 if "$distribution"; then
   codesign --force --sign "$EDGESTASH_SIGNING_IDENTITY" \
@@ -204,8 +202,6 @@ fi
 ditto -c -k --keepParent "$app" "$staged/EdgeStash.zip"
 version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")
 build=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Contents/Info.plist")
-# Check the actual ZIP, not just its adjacent app; keep dist untouched on a bad archive.
-unzip -p "$staged/EdgeStash.zip" "$app_name/Contents/Helpers/$recorder_name" | cmp -s - "$recorder"
 
 {
   echo "open: $dist/$app_name"

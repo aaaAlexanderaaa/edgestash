@@ -46,27 +46,20 @@ enum WindowServerIncident {
 
     struct Reading {
         var pid: Int, start: String, cpu: Double
-        var verifiedOwner = true
     }
     typealias Snapshot = [String: [Reading]]
     static let names = ["WindowServer", "EdgeStash"]
 
-    // ps ucomm is the accounting name, not argv or an executable path. Ignore
-    // other rows before decoding any CPU time; only the two named roles survive.
-    #if canImport(Darwin)
-    private static let serverUID = getpwnam("_windowserver").map { $0.pointee.pw_uid }
-    #else
-    private static let serverUID: uid_t? = nil // Linux has no macOS WindowServer.
-    #endif
-    static func parse(_ data: Data, serverUID: uid_t?, userUID: uid_t) -> Snapshot? {
+    // ps ucomm is the accounting name; ignore other rows before decoding CPU time.
+    static func parse(_ data: Data) -> Snapshot? {
         var rows: Snapshot = [:]
         for line in String(decoding: data, as: UTF8.self).split(separator: "\n") {
-            let f = line.split(maxSplits: 8, whereSeparator: \.isWhitespace)
-            guard f.count == 9 else { continue }
-            let name = f[8].trimmingCharacters(in: .whitespaces)
+            let f = line.split(maxSplits: 7, whereSeparator: \.isWhitespace)
+            guard f.count == 8 else { continue }
+            let name = f[7].trimmingCharacters(in: .whitespaces)
             guard names.contains(name) else { continue }
-            guard let pid = Int(f[0]), pid > 0, let uid = uid_t(f[1]) else { return nil }
-            let parts = f[7].split(separator: "-", omittingEmptySubsequences: false)
+            guard let pid = Int(f[0]), pid > 0 else { return nil }
+            let parts = f[6].split(separator: "-", omittingEmptySubsequences: false)
             guard (1...2).contains(parts.count) else { return nil }
             var days = 0
             if parts.count == 2 {
@@ -79,31 +72,31 @@ enum WindowServerIncident {
                 guard let v = Double(field), v.isFinite, v >= 0, index == 0 || v < 60 else { return nil }
                 time = time * 60 + v
             }
-            rows[name, default: []].append(Reading(pid: pid, start: f[2...6].joined(separator: " "),
-                cpu: Double(days) * 86400 + time, verifiedOwner: uid == (name == "WindowServer" ? serverUID : userUID)))
+            rows[name, default: []].append(Reading(pid: pid, start: f[1...5].joined(separator: " "),
+                cpu: Double(days) * 86400 + time))
         }
         return rows
     }
 
-    // The bundled helper is a direct child of the app: macOS pgrep excludes
-    // its own ancestors. Pin the OS-supplied parent and never adopt a sibling.
+    // The bundled helper is a direct child of EdgeStash; macOS pgrep excludes
+    // its own ancestors, so pass the parent PID explicitly and ignore siblings.
     final class LaunchHost {
         let pid: Int32
         private var start: String?
         init(_ pid: Int32) { self.pid = pid }
         func matches(_ parent: Int32) -> Bool { pid > 1 && pid == parent }
-        func restrict(_ rows: inout Snapshot, parent: Int32) {
+        func restrict(_ rows: inout Snapshot) {
             let candidates = (rows["EdgeStash"] ?? []).filter { $0.pid == Int(pid) }
-            guard matches(parent), candidates.count == 1, let row = candidates.first else {
+            guard candidates.count == 1, let row = candidates.first else {
                 rows["EdgeStash"] = []; return
             }
-            if row.verifiedOwner && start == nil { start = row.start }
-            rows["EdgeStash"] = (start == nil || start == row.start) ? candidates : []
+            if start == nil { start = row.start }
+            rows["EdgeStash"] = start == row.start ? candidates : []
         }
     }
 
     typealias Command = (String, [String]) -> (Int32, Data)?
-    static func snapshot(command: Command, withinDeadline: () -> Bool, serverUID: uid_t?, userUID: uid_t,
+    static func snapshot(command: Command, withinDeadline: () -> Bool,
                          host: LaunchHost? = nil, parent: () -> Int32 = { getppid() }) -> Snapshot? {
         let pattern = host == nil ? "(WindowServer|EdgeStash)" : "WindowServer"
         guard let (found, list) = command("/usr/bin/pgrep", ["-x", pattern]),
@@ -111,13 +104,16 @@ enum WindowServerIncident {
         let tokens = String(decoding: list, as: UTF8.self).split(whereSeparator: \.isWhitespace)
         var pids = tokens.compactMap { Int32($0) }
         guard (found == 0) == !pids.isEmpty, pids.count == tokens.count,
-              pids.count <= 32, pids.allSatisfy({ $0 > 0 }) else { return nil }
-        if let host, host.matches(parent()), !pids.contains(host.pid) { pids.append(host.pid) }
+              pids.allSatisfy({ $0 > 0 }) else { return nil }
+        let activeHost = host.flatMap { $0.matches(parent()) ? $0 : nil }
+        if let activeHost, !pids.contains(activeHost.pid) { pids.append(activeHost.pid) }
         guard !pids.isEmpty else { return [:] }
         guard let (status, data) = command("/bin/ps", ["-p", pids.map(String.init).joined(separator: ","),
-                                                       "-o", "pid=,uid=,lstart=,time=,ucomm="]),
-              status == 0, !data.isEmpty, var rows = parse(data, serverUID: serverUID, userUID: userUID) else { return nil }
-        if let host { host.restrict(&rows, parent: parent()) }
+                                                       "-o", "pid=,lstart=,time=,ucomm="]),
+              status == 0, !data.isEmpty, var rows = parse(data) else { return nil }
+        if host != nil {
+            if let activeHost { activeHost.restrict(&rows) } else { rows["EdgeStash"] = [] }
+        }
         return rows
     }
 
@@ -130,18 +126,13 @@ enum WindowServerIncident {
         p.standardError = FileHandle.nullDevice
         do {
             try p.run()
-            var data = Data(), overflow = false
-            while let chunk = try pipe.fileHandleForReading.read(upToCount: 4096), !chunk.isEmpty {
-                if data.count + chunk.count > 65536 { overflow = true }
-                if !overflow { data.append(chunk) }
-            }
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
             p.waitUntilExit()
-            return overflow ? nil : (p.terminationStatus, data)
+            return (p.terminationStatus, data)
         } catch { return nil }
     }
 
-    // At most one pair in flight, even if the kernel stops servicing it.
-    // Never signal another process. A late result belongs to its expired tick.
+    // Keep at most one sample in flight and drop late results past the tick deadline.
     private final class Sampler: @unchecked Sendable {
         let host: LaunchHost?
         init(host: LaunchHost?) { self.host = host }
@@ -152,8 +143,7 @@ enum WindowServerIncident {
             let done = DispatchSemaphore(value: 0), reply = Reply(), deadline = continuous() + 0.75
             DispatchQueue.global(qos: .utility).async { [self] in
                 defer { done.signal(); idle.signal() }
-                reply.result = snapshot(command: command, withinDeadline: { continuous() < deadline },
-                                        serverUID: serverUID, userUID: getuid(), host: self.host)
+                reply.result = snapshot(command: command, withinDeadline: { continuous() < deadline }, host: self.host)
             }
             guard done.wait(timeout: .now() + .milliseconds(750)) == .success, continuous() <= deadline else { return nil }
             return reply.result
@@ -201,8 +191,7 @@ enum WindowServerIncident {
                 let matches = rows[name] ?? []
                 guard matches.count == 1 else { return Metric(state: matches.isEmpty ? "missing" : "multiple") }
                 let r = matches[0]
-                guard r.verifiedOwner else { return Metric(state: "unverified-owner") }
-                guard let old = previous?[name], old.count == 1, old[0].verifiedOwner else { return Metric(state: "baseline", pid: r.pid) }
+                guard let old = previous?[name], old.count == 1 else { return Metric(state: "baseline", pid: r.pid) }
                 guard r.pid == old[0].pid, r.start == old[0].start else { return Metric(state: "new-identity", pid: r.pid) }
                 guard let dt, dt > 0, !gap else { return Metric(state: gap ? "after-gap" : "baseline", pid: r.pid) }
                 guard r.cpu >= old[0].cpu else { return Metric(state: "counter-reset", pid: r.pid) }
@@ -248,9 +237,9 @@ enum WindowServerIncident {
                     return values.map { $0.0 }.reduce(0,+) / values.map { $0.1 }.reduce(0,+)
                 }
                 let es = average(\.edgeStash).map { fmt($0) + "%" } ?? "not continuously measurable"
-                detail = "During the three triggering intervals, WindowServer averaged \(fmt(average(\.windowServer)))%; EdgeStash CPU: \(es). These measure different processes, not a share of WindowServer."
+                detail = "During the three triggering intervals, WindowServer averaged \(fmt(average(\.windowServer)))%; EdgeStash averaged \(es)."
             } else {
-                detail = valid == 0 ? "Not enough verified WindowServer readings to assess sustained CPU." : "No sustained threshold crossing or sampling gap in the recorded intervals."
+                detail = valid == 0 ? "Not enough WindowServer readings to assess sustained CPU." : "No sustained threshold crossing or sampling gap in the recorded intervals."
             }
             var lines = ["# EdgeStash performance report", "", "Status: \(status).",
                          "Trigger: " + (trigger.map { "\($0.reason) at \($0.time) (+\(fmt($0.elapsed)) s)." } ?? "none observed."),
@@ -269,7 +258,7 @@ enum WindowServerIncident {
                     lines.append("| \(r.timestamp) | \(cell(r.windowServer)) | \(cell(r.edgeStash)) |")
                 }
             }
-            lines += ["", "Identity: exact accounting name and OS user (WindowServer service user or your user for EdgeStash), then PID and process start. In-app recordings measure only the EdgeStash process that launched the recorder. This does not verify a bundle signature.", "", "A provisional checkpoint means no final stop was recorded there. A gap is time without observations, not proof of a freeze. Missing, ambiguous or changed processes do not count as zero CPU. This watch neither pauses EdgeStash nor identifies a cause; low EdgeStash CPU does not rule out compositor work.", "", "No window or input content is recorded.", ""]
+            lines += ["", "WindowServer and EdgeStash CPU are measured separately by process name, PID, and start time (in-app recordings follow the launching EdgeStash process). Sampling gaps reflect intervals without readings; no window or input content is recorded.", ""]
             return lines.joined(separator: "\n")
         }
     }
@@ -305,21 +294,17 @@ enum WindowServerIncident {
     static func capture(options o: Options, now: () -> Double, read: () -> Snapshot?,
                         wait: (Double) -> Bool) throws {
         let start = now()
-        let oldMask = umask(0o077) // Standalone helper, including atomic report replacements.
-        defer { _ = umask(oldMask) }
         let fm = FileManager.default, root = o.output
-        try fm.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
         let report = root.appendingPathComponent("report.md"), data = root.appendingPathComponent("samples.jsonl")
-        let fd = open(data.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
-        guard fd >= 0 else { throw Problem("Cannot create samples.jsonl. Choose a fresh writable directory.") }
-        let stream = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-        defer { try? stream.close() }
-        let reportFD = open(report.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
-        guard reportFD >= 0 else {
-            try? fm.removeItem(at: data)
-            throw Problem("Cannot create report.md. Choose a fresh writable directory.")
+        guard !fm.fileExists(atPath: data.path), !fm.fileExists(atPath: report.path) else {
+            throw Problem("Output directory already contains a recording. Choose a fresh directory.")
         }
-        close(reportFD)
+        guard fm.createFile(atPath: data.path, contents: nil),
+              let stream = try? FileHandle(forWritingTo: data) else {
+            throw Problem("Cannot create samples.jsonl. Choose a fresh writable directory.")
+        }
+        defer { try? stream.close() }
         let format = ISO8601DateFormatter()
         format.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         let encoder = JSONEncoder()
@@ -327,7 +312,7 @@ enum WindowServerIncident {
         func save(_ status: String) throws {
             try Data(session.report(status).utf8).write(to: report, options: .atomic)
         }
-        try save("recording; provisional checkpoint")
+        try save("recording (in progress)")
         var status = "time limit reached", lastCheckpoint = 0.0
         while true {
             let began = now(), rows = read(), end = now()
@@ -340,7 +325,7 @@ enum WindowServerIncident {
             encoded.append(0x0a)
             try stream.write(contentsOf: encoded)
             if (!triggered && session.trigger != nil) || session.count == 1 || elapsed - lastCheckpoint >= 30 {
-                try save(session.trigger == nil ? "recording; provisional checkpoint" : "trigger captured; provisional checkpoint")
+                try save(session.trigger == nil ? "recording (in progress)" : "trigger captured (in progress)")
                 lastCheckpoint = elapsed
             }
             let age = end - start

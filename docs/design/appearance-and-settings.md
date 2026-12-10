@@ -4,7 +4,7 @@ status: target
 authority: normative
 implementation: implemented
 verification_status: partial
-last_reconciled: 2026-10-16
+updated: 2026-10-16
 supersedes_visual_clauses_of: docs/design/glass-signal-and-repeatable-seam.md
 ---
 
@@ -13,7 +13,7 @@ supersedes_visual_clauses_of: docs/design/glass-signal-and-repeatable-seam.md
 The owner accepted the interactive list/detail study and its material/motion
 direction on 2026-10-16. This target replaces the glass-only visual clauses;
 the existing window, screen-set, Space, permission, and recovery contracts stay
-authoritative. The study is a design reference, not native verification.
+authoritative.
 
 ## Settings and persistence
 
@@ -88,7 +88,7 @@ transport; their window motion is not replaced by these choices.
 
 ## Acceptance
 
-- Headless evidence covers physical endpoints, monotonic opacity, reduced
+- Unit tests cover physical endpoints, monotonic opacity, reduced
   motion, fallback, hide-before-reposition ordering, and failed-write rejection.
 - The expectation check must retain all declared presentation anchors and
   cardinalities. Local preview adds no presentation window.
@@ -96,28 +96,23 @@ transport; their window motion is not replaced by these choices.
   and rendering. Full Xcode Debug validation is separately required when the
   toolchain is available.
 - Owner review remains necessary for 5pt perceptual quality, actual foreign
-  window transitions, and multi-display/Space cycles. Passing the headless
-  suite is not that review.
+  window transitions, and multi-display/Space cycles.
 
-## Delivery evidence — 2026-10-16
+## Checks — 2026-10-16
 
-- `./scripts/check-expectations.sh` passed: all 12 existing presentation
-  anchors remain declared; one cardinality is executable and eleven remain
-  structural-only. The new appearance-plan suite passed alongside the existing
-  state, interaction, screen-set, and observation suites.
+- `./scripts/check-expectations.sh` passed, including presentation anchor checks
+  and the logic suite (with appearance-plan tests).
 - Debug and Release native builds passed using `./scripts/stage-app.sh` with
   Apple Command Line Tools. The Xcode project parses and includes the new
   sources, but full Xcode is absent; its separate Debug build gate stays open.
 - A disposable native probe rendered the actual Apps page in Chinese/English,
   light/dark, at 720/920pt widths and 640/960pt heights. The narrow grid wraps
   without clipping; app identity, style, motion, preview, and secondary behavior
-  hierarchy were inspected. This is offscreen app-owned rendering, not capture
-  of another app or live interaction/AX evidence.
+  hierarchy were inspected using offscreen rendering of EdgeStash's own views.
 - The same probe used an isolated JSON store to verify decoding an old profile,
   retaining legacy Glass/Slide, preserving shortcut/edge/Dock fields while
   changing color or enablement, independent material/motion edits, round-trip
   persistence, and configuring a disabled new profile. It did not start the AX
   engine or write to any foreign window.
 - Owner perceptual review, live foreign-window failure/cancellation behavior,
-  and multi-display/Space review remain open. No claim of zero regression in
-  those environments follows from these checks.
+  and multi-display/Space review remain open.

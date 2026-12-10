@@ -1,6 +1,5 @@
-// Current session methods are inserted by check-session-recovery.py. Native
-// AX/UI, clock, coordinator guard and main-queue delivery are injected; this
-// verifies adapter ordering, not physical multi-display or native AX completion.
+// Current session methods are inserted by scripts/check-session-recovery.py
+// with injected AX/UI, clock, coordinator, and main-queue hooks.
 import Foundation
 import AppKit
 import EdgeStashLogic
@@ -389,10 +388,11 @@ final class EngineAdapter {
             if !value { failures.append(message) }
         }
         func report() {
-            let result: [String: Any] = ["assertions": assertions, "failures": failures,
-                "scope": "Current session method bodies with injected AX/UI, clock, coordinator guard, main queue, animation and observer hooks; no native completion or physical display claim"]
-            print(String(data: try! JSONSerialization.data(withJSONObject: result,
-                                                          options: [.prettyPrinted, .sortedKeys]), encoding: .utf8)!)
+            if !failures.isEmpty {
+                for failure in failures { fputs("FAIL: \(failure)\n", stderr) }
+            } else {
+                print("PASS: session recovery replay (\(assertions) assertions).")
+            }
         }
         do {
             let first = StashSession(), second = StashSession(), sibling = StashSession()

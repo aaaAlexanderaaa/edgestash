@@ -4,15 +4,15 @@ status: current
 authority: normative
 implementation: implemented
 verification_status: partial
-last_reconciled: 2026-11-12
+updated: 2026-11-12
 ---
 
 # Presentation ownership and operation priority
 
-The owner requested the five audited consistency defects be fixed together for
-0.1.12, with shared state, operation priority, regression evidence and local
-diagnostics. This contract clarifies the existing newest-target and named-window
-rules in `edgestash.md` and `screen-set-and-window-life.md`.
+The owner requested five consistency defects be fixed together for 0.1.12, with
+shared state, operation priority, regression tests, and local diagnostics. This
+contract clarifies the existing newest-target and named-window rules in
+`edgestash.md` and `screen-set-and-window-life.md`.
 
 ## One owner for a window's target
 
@@ -76,13 +76,12 @@ conservative repair. Unchanged segments and duplicate observations stay quiet;
 wake remains an explicit repair boundary. This does not change screen-set
 membership, memory selection, fallback placement or retry budgets.
 
-## Evidence and diagnostics
+## Testing and diagnostics
 
-Regression evidence must include the recovery-to-main-queue handoff, old merged
+Regression tests cover the recovery-to-main-queue handoff, old merged
 dwell versus newer explicit input, unavailable siblings, batch expansion through
 merge reconciliation, and partial-edge adjacency changes through the live
-coordinator. Injected boundaries do not prove physical AX completion or owner
-perceptual acceptance.
+coordinator. Physical AX timing and perceptual behavior require owner review on macOS.
 
 Diagnostic packages record source, target, request revision, admission or refusal,
 active/pending/deferred state, replay disposition, batch members and skipped

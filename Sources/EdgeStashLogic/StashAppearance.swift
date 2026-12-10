@@ -119,8 +119,7 @@ public struct StashPresentationPlan {
         return collapsing ? [.alpha(0), place] : [place, .alpha(1)]
     }
 
-    /// Shared by the native writer and failure-injection evidence. Stop on
-    /// the first rejection; elapsed animation time is never success evidence.
+    /// Shared by the native writer and unit tests. Stop on the first failed write.
     public static func perform(_ writes: [Write], using writer: (Write) -> Bool) -> Bool {
         for write in writes {
             guard writer(write) else { return false }

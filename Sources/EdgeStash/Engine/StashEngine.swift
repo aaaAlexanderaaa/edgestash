@@ -145,7 +145,7 @@ final class StashEngine {
         )
         guard decision != .doNotOpenStash else { return }
         // An exact focus notification can still identify a thumbnail after
-        // partial discovery; a title alone cannot prove uniqueness.
+        // partial discovery; a title alone is not unique.
         if decision == .openThumbnail && !inventoryComplete { return }
         applyActivation(decision, bundleID: bundleID, group: group)
     }
@@ -973,7 +973,7 @@ final class StashEngine {
         StashFocusReturn.noteFocusedWindow(focused, in: app)
         if let session = discovery.focusedSession, session.isExpanded { remember(session) }
         // The already-frontmost app need not send a workspace activation.
-        // Bind only after its exact AX focus change proves the named window.
+        // Bind only after its AX focus change matches the named window.
         if NSWorkspace.shared.frontmostApplication?.isEqual(app) == true,
            StashDock.hasRecentClick(), let title = StashDock.clickedWindowTitle(),
            let number = DockThumbnailPolicy.focusedWindow(

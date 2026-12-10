@@ -78,9 +78,7 @@ Ordinary `./scripts/stage-app.sh Release` disables diagnostics; Debug enables th
 
 Quit the running EdgeStash, then open `dist/EdgeStash.app`. Use
 `dist/EdgeStash.zip` on another machine; quit the old process before opening the
-extracted app. Replacing a disk file does not restart an old process.
-`app.start` records version, build, configuration, and the UUID of the actually
-loaded Mach-O image to distinguish these cases.
+extracted app. `app.start` records version, build, and configuration.
 
 1. Stash windows normally, then turn the display off or sleep and wake as usual.
    A display-layout change is unnecessary.
@@ -94,9 +92,9 @@ capped at 2 MiB, approximately 4 MiB total. They survive app launches. Each even
 includes wall time, uptime, EdgeStash PID, and the current run ID. Directory mode
 is 0700 and new files use 0600. A serial utility queue writes logs and drains on
 quit; Console need not be open. Disk failure is reported once to system logging.
-An absent log entry does not prove that an event never arrived.
+A missing log entry can also result from log rotation or write failure.
 
-## Paths the evidence distinguishes
+## Event reference
 
 | Event | Purpose |
 |---|---|
@@ -109,14 +107,14 @@ An absent log entry does not prove that an event never arrived.
 | `session.minimize-confirmation` / `session.minimize-release-confirmation` / `session.seam-deminimize-confirmation` | Delayed capture confirmation, async seam deminimize confirmation (`seamRevealPending`), and settled cancellation of an unconfirmed hide. |
 | `session.external-geometry` | Observed frame, minimized state and geometry decision. `ignore` prevents minimized bounds from overwriting the saved desktop location. |
 | `session.seam-prepare-failed` / `session.seam-reveal-failed` | Exact preparation refusal and resulting availability for a named reveal. |
-| `session.seam-commit-failed` / `session.seam-frame-rejected` | Commit stage, target display/Space, and expected versus observed frame. Separates deminimization failure, frame mismatch, changed destination, and failed compensation. Added after 0.1.10; old packages cannot emit these details. |
+| `session.seam-commit-failed` / `session.seam-frame-rejected` | Commit stage, target display/Space, and expected versus observed frame. Separates deminimization failure, frame mismatch, changed destination, and failed compensation. Added in 0.1.11. |
 | `session.restore-result` / `session.refresh-result` / `session.retry-result` | `succeeded`, `waitingForControl`, `waitingForPersistence`, `blockedSpace`, or `failed`; `remainingAttempts` is the remaining write budget and becomes -1 after successful queue removal. |
 | `session.scatter-fallback` / `session.fallback-waits-for-control` | Visible desktop fallback or deferral until a verified binding; intent is distinct from idle appearance. |
 | `session.recovery-exhausted` | Initial recovery plus three retries failed; automatic writes stop while the original target remains. Space/persistence refusal retains its existing presentation rather than forcing desktop fallback. |
 | `session.shutdown` / `session.shutdown-result` / `memory.forget` | Actual release reason, visibility restoration result, and whether memory was removed. |
 | `session.leave-gate` / `session.auto-collapse` | Changes in automatic-collapse guards and attempts; the 0.1-second observer does not log every tick. |
 | `shortcut.*` | Idle/collapsed/expanded counts at the gesture and whether an idle window was captured again. |
-| `engine.trust-lost` / `engine.start` / `app.start` / `app.stop` | Permission suspension/recovery and app restart; a missing stop event alone does not prove crash cause. |
+| `engine.trust-lost` / `engine.start` / `app.start` / `app.stop` | Permission suspension/recovery and app lifecycle events. |
 
 `ax.slow` records calls longer than 0.25 seconds; it changes logging, not the AX
 timeout. An identical target/operation/attribute/error is logged at most once per
@@ -133,8 +131,8 @@ An invalid AX reference no longer globally forgets a window. Uncertain identity
 retains intent and waits; a verified replacement binds to the same session rather
 than creating an idle duplicate. Death requires process death, changed ownership,
 or destruction corroborated by complete successful fresh enumeration and absent
-server ownership. Missing process metadata alone does not mean exit. Actual
-closure and disable still clean up memory.
+server ownership. Unavailable process metadata keeps the session pending
+rather than marking it closed. Actual closure and disable still clean up memory.
 
 Unchanged-layout wake observes healthy presentation before writing and resumes
 the leave watcher for expanded unpinned windows. Failure fallback preserves the
@@ -144,8 +142,6 @@ unlimited rewrites. A real drag or recapture cancels the old target. Pre-sleep o
 old-binding callbacks cannot overwrite new state.
 
 Real permission revocation still suspends the engine. Quit/crash follows the
-fresh-launch contract and does not revive membership. Start/run/UUID evidence
-helps distinguish these cases; similar symptoms alone cannot establish cause.
-Local CLT builds do not close the separate Xcode-project gate. Physical macOS 27
-multi-display sleep acceptance remains open. Historical recovery evidence is in
-`docs/reviews/2026-10-22-sleep-wake-recovery-research.md`.
+fresh-launch contract and does not revive membership. App-target changes still
+require an Xcode Debug build, and physical macOS 27 multi-display sleep
+acceptance remains open.

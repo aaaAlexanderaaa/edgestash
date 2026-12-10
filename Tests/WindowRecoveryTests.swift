@@ -33,9 +33,9 @@ func runWindowRecoveryTests(_ expect: (Bool, String) -> Void) {
     expect(binding(1, owner: .unavailable) == .wait && binding(1, owner: .absent) == .wait,
            "fresh AX alone cannot authorize a write to an unverified surface")
     expect(binding(owner: .absent) == .wait && binding(owner: .unavailable, destroyed: true) == .wait,
-           "WindowServer absence or unavailability alone does not prove window death")
+           "WindowServer absence or unavailability alone does not mark the window closed")
     expect(binding(owner: .absent, enumerated: false, destroyed: true) == .wait,
-           "failed or partially unreadable AX enumeration is not proof of window absence")
+           "failed or partially unreadable AX enumeration does not mark the window closed")
     expect(binding(owner: .absent, destroyed: true) == .confirmedGone,
            "a destruction notification corroborated by fresh AX and metadata absence confirms close")
     expect(binding(1, owner: .differentProcess) == .confirmedGone,
@@ -43,7 +43,7 @@ func runWindowRecoveryTests(_ expect: (Bool, String) -> Void) {
     expect(binding(1, sameLaunch: false) == .wait,
            "unknown or changed process lifetime cannot authorize number-only rebinding")
     expect(binding(1, destroyed: true) == .rebind,
-           "a premature destroyed notification loses to positive fresh same-window evidence")
+           "a premature destroyed notification loses to a live fresh same-window match")
     for (bindingGeneration, lifecycle, accepted) in [(4 as UInt, 7, true), (3, 7, false), (4, 6, false), (3, 6, false)] {
         expect(WindowRecoveryPolicy.acceptsCallback(binding: bindingGeneration, currentBinding: 4,
                     lifecycle: lifecycle, currentLifecycle: 7) == accepted,
@@ -55,7 +55,7 @@ func runWindowRecoveryTests(_ expect: (Bool, String) -> Void) {
     let neighbor = DisplayGeometry(id: "right", frame: display.frame.offsetBy(dx: 1440, dy: 0))
     let separated = DisplayGeometry(id: "right", frame: neighbor.frame.offsetBy(dx: 24, dy: 0))
     expect(!RescueDesktop([display, neighbor]).isOffscreenForShapeMatch(crossing),
-           "a fully visible window across two screens is not evidence for a shape-only rescue")
+           "a fully visible window across two screens does not trigger shape-only rescue")
     expect(RescueDesktop([display, display, separated]).isOffscreenForShapeMatch(crossing),
            "overlapping screen coverage cannot make up for a gap inside a window")
 
@@ -177,8 +177,7 @@ func runWindowRecoveryTests(_ expect: (Bool, String) -> Void) {
     let remembered = ScreenSetConfiguration(fingerprint: desktop.fingerprint, slots: seamSlots)
     var seamMemory = ScreenSetMemoryCoordinator(baseline: desktop)
     _ = seamMemory.settle(on: desktop, configurations: [remembered], live: seamSlots)
-    // Replays both a post-wake notification and one arriving after recovery
-    // has already settled. The coordinates are injected, not native AX proof.
+    // Replays both a post-wake notification and one arriving after recovery has settled.
     for recovering in [true, false] {
         for phase in [StashSessionPhase.collapsed, .expanded] {
             for minimized in [Optional(true), nil] {
@@ -220,7 +219,7 @@ func runWindowRecoveryTests(_ expect: (Bool, String) -> Void) {
     ]
     for frame in invalidFrames {
         expect(!WindowRecoveryPolicy.isUsableFrame(frame) && !WindowRecoveryPolicy.framesMatch(frame, frame),
-               "invalid AX geometry is neither a usable frame nor successful placement evidence")
+               "invalid AX geometry is rejected by both usability and placement checks")
         expect(StashSessionPolicy.externalGeometryAction(
             phase: .expanded, presentation: .slideOffscreen, frame: frame,
             displayID: display.id, edge: .left, displays: desktop.displays,

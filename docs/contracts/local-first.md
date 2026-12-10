@@ -4,7 +4,7 @@ status: current
 authority: normative
 implementation: implemented
 verification_status: partial
-last_reconciled: 2026-11-09
+updated: 2026-11-09
 ---
 
 # Local-first operation
@@ -45,29 +45,28 @@ This contract owns the capability ban.
 5. Accessibility is optional for opening Settings.
    The existing settings directory also contains the independent rescue journal
    and validated recovery copies. Failed writes never authorize new hides.
-   The expectation check continuously rejects the selected network, capture,
-   and distributed-notification API imports/calls; this is a static guard,
-   not a claim of exhaustive capability proof.
+   The expectation check rejects imports and calls to the banned network,
+   capture, and distributed-notification APIs.
 6. Owner-run Debug and explicitly marked diagnostic Release builds may keep bounded, machine-local runtime diagnostics
    for sleep/wake investigation: power/display observations, per-window stash
    state, process/window identifiers, geometry, and API failure codes. No
-   window titles, contents, keystrokes, screenshots, or automatic upload. The
-   ordinary Release disables the writer and snapshot evaluation; this is diagnostic
-   evidence, not usage telemetry. See `docs/runtime-diagnostics.md`.
+   window titles, contents, keystrokes, screenshots, or automatic upload.
+   Ordinary Release builds disable the writer and snapshot evaluation.
+   See `docs/runtime-diagnostics.md`.
 7. The separate [performance recording](../windowserver-diagnostic.md) runs only when explicitly started, including in ordinary Release; it records local process CPU, not window content.
 
 ## Failure, recovery, and intervention
 
 If a new file imports a network or capture API, revert it.
 
-## Acceptance evidence
+## Verification
 
-- Search under `Sources` finds no `URLSession`,
-  `CGWindowListCreateImage`, or `SCStream` (checked 2026-08-29).
+- `./scripts/check-expectations.sh` checks `Sources/EdgeStash` for `URLSession`,
+  `CGWindowListCreateImage`, `CGDisplayCreateImage`, `SCStream`,
+  `DistributedNotificationCenter`, and `Network` / `ScreenCaptureKit` imports.
 - `CGWindowListCopyWindowInfo` reads metadata for Dock measurement, pointer
   ownership, current-Space marker visibility, focus return, and rescue checks:
   bounds, window id, owner pid, layer, and alpha, never window content.
-  It is not a capture path.
 - With Accessibility missing, a new Settings window opens on System, with the
   access control first. Opening Settings never prompts. Returning to Settings
   refreshes permission without changing tabs. Apps can still be configured;
@@ -78,14 +77,14 @@ If a new file imports a network or capture API, revert it.
 
 None.
 
-## Reconciliation log
+## Change log
 
 - **2026-10-22:** owner accepted the recovery implementation and an optimized
   Release diagnostic package for the other physical Mac. The explicit package
   flag is applied before signing; ordinary Release keeps diagnostics off.
   Bounds, privacy and no-network/no-capture capabilities remain unchanged.
 
-- **2026-10-21:** documented Debug-only local runtime evidence in response to
+- **2026-10-21:** documented Debug-only local runtime diagnostics in response to
   the owner's sleep/wake failure and logging request. Two rotating files are
   capped at 2 MiB each, written on a serial utility queue; repeated identical
   AX failures are rate-limited. Release has no runtime diagnostic writer.
@@ -100,9 +99,8 @@ None.
   the System page. Launch at login still defaults off.
 - **2026-08-29 — live engine:** AX observers live in `StashEngine` /
   `StashSession` only after trust is already present. Settings still does
-  not start observers. Launch does not prompt. Halo is an overlay, not a
-  screenshot.
-- **2026-08-30 — lifecycle corrected:** capability bans were already in
-  force; `implementation` is `implemented`. Verification stays `partial`
-  because the forbidden-API search is a dated manual check, not a
-  continuous enforced gate.
+  not start observers. Launch does not prompt. Halo renders as an overlay
+  window.
+- **2026-08-30 — lifecycle corrected:** capability bans are in force;
+  `implementation` is `implemented` (the static check was later wired into
+  `scripts/check-expectations.sh`).

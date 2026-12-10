@@ -2,7 +2,7 @@
 doc_type: plan
 status: historical
 authority: planning
-last_reconciled: 2026-08-30
+updated: 2026-08-30
 ---
 
 # EdgeStash Implementation Plan
@@ -109,6 +109,6 @@ and an Xcode macOS app target.
 - `swift run EdgeStashLogicTests`
 - Debug build of `EdgeStash.xcodeproj`
 - Owner review on a multi-display Mac was still required when this plan's
-  tasks were checked off. Remaining presentation acceptance is the owner
-  re-review row in `docs/contracts/edgestash.md`. This document is the
-  first-version task record, not current execution authority.
+  tasks were checked off. Remaining presentation acceptance is tracked in
+  `docs/contracts/edgestash.md`. This document is the historical first-version
+  task record.

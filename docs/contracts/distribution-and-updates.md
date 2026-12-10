@@ -4,7 +4,7 @@ status: target
 authority: normative
 implementation: in_progress
 verification_status: partial
-last_reconciled: 2026-10-15
+updated: 2026-10-15
 ---
 
 # Distribution and updates
@@ -60,32 +60,31 @@ the app.
 
 ## Permission continuity and limits
 
-Developer ID signing establishes a stable code identity; notarization allows
+Developer ID signing gives successive releases a stable code identity; notarization allows
 Gatekeeper to assess the published package. Neither grants Accessibility.
 The first installation still requires the person's explicit authorization.
 Migration from an ad-hoc build may require authorization once more.
 
-Stable identity alone is not an end-to-end permission-continuity test.
 Homebrew documents that uninstall/reinstall upgrades can discard macOS
 permission metadata. On macOS Ventura and later, its in-place replacement
 strategy requires the terminal performing the upgrade to have App Management
 or Full Disk Access. Installation guidance recommends the narrower App
 Management permission when needed; no tool changes these settings.
 
-## Acceptance evidence
+## Verification
 
-| Outcome | Evidence required | Status |
+| Outcome | Check | Status |
 |---|---|---|
 | Local build still stages the same three outputs | CLT Release stage; extracted ZIP matches the app's files and passes native signature integrity verification | passed 2026-10-15 |
 | Missing distribution credentials fail without replacing existing outputs | native missing-credential and absent-identity checks against the real staged output | passed 2026-10-15 |
 | Cask cannot advertise a development archive | native codesign rejects the extracted ad-hoc package; generator emits no Cask text | passed 2026-10-15 |
-| Failure isolation and Cask consistency | seven tests in `scripts/check-distribution-tooling.py`; fake Apple tools, native requirement parser and ZIP handling, Ruby syntax and installed Homebrew DSL evaluation | passed 2026-10-15; orchestration evidence only |
+| Failure isolation and Cask consistency | `scripts/check-distribution-tooling.py` with simulated Apple tools, native requirement parser and ZIP handling, Ruby syntax, and installed Homebrew DSL evaluation | passed 2026-10-15 |
 | Formal package has the intended identity, runtime protections, and ticket | real Developer ID signing, notarization, stapler, codesign, and Gatekeeper verification | blocked on owner membership and credentials |
 | Updates preserve permissions and settings | authorize signed version A once, install signed version B through Homebrew at the same path, verify Accessibility, settings, and login-item state | owner machine review pending |
-| Window behavior stays within the declared grammar | `./scripts/check-expectations.sh`: 12 structural anchors and logic suite; cardinality coverage remains one executable and eleven structural-only | passed 2026-10-15 |
+| Window behavior stays within the declared grammar | `./scripts/check-expectations.sh`: presentation anchor checks and logic suite | passed 2026-10-15 |
 
-The formal-release path and signed A-to-B upgrade are not proved by mocked
-tools, an ad-hoc build, the logic suite, or an Xcode build.
+Formal signing and signed A-to-B upgrades require live verification with Apple
+Developer credentials on a Mac.
 
 ## Primary references
 

@@ -214,8 +214,8 @@ public struct ScreenSetMemoryCoordinator {
             memoryFingerprint = resolved
             event = known.contains(resolved) ? .returnConfigured : .recover
         } else if sameIDs {
-            // Neither a frontmost Settings app nor an origin change proves
-            // an intentional reset. Keep the memory key, update actual geometry.
+            // Keep the memory key across origin shifts even when System Settings
+            // is frontmost; update actual geometry only.
             event = scaleChanged ? .scale : .none
             if scaleChanged, let memoryFingerprint {
                 scaleAliases[current.fingerprint] = memoryFingerprint

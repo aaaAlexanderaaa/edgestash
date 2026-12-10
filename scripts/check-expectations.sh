@@ -9,7 +9,7 @@
 #      presentation primitive in Sources/EdgeStash must map to a declared effect
 #      anchor, and every declared anchor must exist in the code.
 #   2. Behavioral conformance (deviation classes 3 & 4): validates executable
-#      evidence anchors, then runs the AppKit-free timeline tests.
+#      test anchors, then runs the AppKit-free timeline tests.
 #
 # Runs on Linux; no macOS dependency. Perceptual review stays an owner step.
 
@@ -33,8 +33,7 @@ problem() { printf 'DEVIATION: %s\n' "$*" >&2; fail=1; }
 
 python3 scripts/check-project-language.py
 
-# Selected capability boundaries are continuous checks, independently of the
-# presentation manifest. This is not a substitute for source/privacy review.
+# Reject banned network, capture, and distributed-notification APIs.
 forbidden='URLSession|SCStream|CGWindowListCreateImage|CGDisplayCreateImage|DistributedNotificationCenter|import (Network|ScreenCaptureKit)'
 if grep -rnE --include='*.swift' --include='*.m' "$forbidden" Sources/EdgeStash; then
   problem "forbidden network, capture, or distributed-notification capability"
@@ -134,7 +133,7 @@ if [ "$fail" -eq 0 ]; then
   note "Structural conformance OK: $(printf '%s\n' "$observed" | grep -c . ) presentation anchors, all declared."
 fi
 
-# --- Cardinality evidence is explicit rather than implied for every row -----
+# --- Cardinality coverage is explicit for every row -------------------------
 executable_count=0
 structural_only_count=0
 coverage=$(printf '%s\n' "$manifest" | awk -F '\t' 'NF == 8 { print $1 "\t" $8 }')
@@ -143,14 +142,14 @@ while IFS=$'\t' read -r effect verification; do
   case "$verification" in
     executable=*)
       reference=${verification#executable=}
-      proof_file=${reference%%#*}
-      proof_marker=${reference#*#}
-      if [ "$proof_file" = "$reference" ] || [ -z "$proof_file" ] || [ -z "$proof_marker" ]; then
-        problem "$effect has malformed executable evidence '$verification'"
-      elif [ ! -f "$proof_file" ]; then
-        problem "$effect evidence file is missing: $proof_file"
-      elif ! grep -qF "$proof_marker" "$proof_file"; then
-        problem "$effect evidence marker is missing from $proof_file: $proof_marker"
+      test_file=${reference%%#*}
+      test_marker=${reference#*#}
+      if [ "$test_file" = "$reference" ] || [ -z "$test_file" ] || [ -z "$test_marker" ]; then
+        problem "$effect has malformed executable test anchor '$verification'"
+      elif [ ! -f "$test_file" ]; then
+        problem "$effect test file is missing: $test_file"
+      elif ! grep -qF "$test_marker" "$test_file"; then
+        problem "$effect test marker is missing from $test_file: $test_marker"
       fi
       executable_count=$((executable_count + 1))
       ;;
@@ -164,7 +163,7 @@ while IFS=$'\t' read -r effect verification; do
 done <<< "$coverage"
 note "Cardinality coverage: $executable_count executable, $structural_only_count structural-only."
 
-# --- Classes 3 & 4: run the declared executable timeline evidence -----------
+# --- Classes 3 & 4: run the declared executable timeline tests --------------
 note "Running behavioral property tests (swift run EdgeStashLogicTests)…"
 run_logic_tests() {
   if [ "$(uname -s)" = "Darwin" ] && [ -z "${DEVELOPER_DIR:-}" ] \

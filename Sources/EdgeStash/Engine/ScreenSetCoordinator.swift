@@ -40,17 +40,17 @@ final class ScreenSetCoordinator {
     private var lastObserved: ScreenSetObservation?
     private var power = ScreenSetPowerState()
     private var wakePass: Bool { power.isWaking }
-    private var preSleepFingerprint: ScreenSetFingerprint?
-    private var settleWork: DispatchWorkItem?
-    private var settleScheduledAt: Date?
-    private var settleSleepBaseline: TimeInterval?
-    private var settleDelay: TimeInterval = 0
-    private var wakeSubsetSince: Date?
+    var preSleepFingerprint: ScreenSetFingerprint?
+    var settleWork: DispatchWorkItem?
+    var settleScheduledAt: Date?
+    var settleSleepBaseline: TimeInterval?
+    var settleDelay: TimeInterval = 0
+    var wakeSubsetSince: Date?
     private var knownBuiltinID: String?
     private var sessionSource: (() -> [StashSession])?
-    private var restorationRetry = ScreenSetRestorationRetry()
+    var restorationRetry = ScreenSetRestorationRetry()
     private var fallbackLayout = ScreenSetFallbackLayout()
-    private var retryWork: DispatchWorkItem?
+    var retryWork: DispatchWorkItem?
     private var displayReconfigRegistered = false
     var onSettled: ((_ validateBindings: Bool) -> Void)?
 
@@ -264,7 +264,7 @@ final class ScreenSetCoordinator {
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
-    private func finishSettle() {
+    func finishSettle() {
         guard !power.screensSleeping else { return }
         let snapshot = Self.metrics()
         let elapsed = settleScheduledAt.map { Date().timeIntervalSince($0) } ?? 0
@@ -348,7 +348,7 @@ final class ScreenSetCoordinator {
         wakeSubsetSince = nil
     }
 
-    private func apply(snapshot: ScreenSetObservation, keepMissingDisplay: String? = nil, afterWake: Bool = false) {
+    func apply(snapshot: ScreenSetObservation, keepMissingDisplay: String? = nil, afterWake: Bool = false) {
         // An empty enumeration is not a desktop on which restoration can work.
         guard !snapshot.displays.isEmpty else { scheduleSettle(observing: snapshot); return }
         let sessions = sessionSource?() ?? []
@@ -489,7 +489,7 @@ final class ScreenSetCoordinator {
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
-    private func retryRestoration() {
+    func retryRestoration() {
         retryWork = nil
         guard !Self.blocksUserGeometry, !reconcileUnannouncedTopology(),
               let snapshot = memory?.observation else { return }
@@ -536,7 +536,7 @@ final class ScreenSetCoordinator {
         }
     }
 
-    private func scatterLeavingStash(_ sessions: [StashSession], on displays: [DisplayGeometry]) {
+    func scatterLeavingStash(_ sessions: [StashSession], on displays: [DisplayGeometry]) {
         let unique = sessions.reduce(into: [StashSession]()) { result, session in
             if !result.contains(where: { $0 === session }) {
                 result.append(session)
@@ -569,7 +569,7 @@ final class ScreenSetCoordinator {
 
     /// Exact kernel sleep time (continuous minus awake monotonic clock).
     /// Immune to main-thread stalls that used to cause false `sleptThrough`.
-    private static func kernelSleepSeconds() -> TimeInterval {
+    static func kernelSleepSeconds() -> TimeInterval {
         var info = mach_timebase_info_data_t()
         mach_timebase_info(&info)
         guard info.denom > 0 else { return 0 }
@@ -583,7 +583,7 @@ final class ScreenSetCoordinator {
         DisplayCatalog.adjacencyGeometries(screens: screens)
     }
 
-    private static func metrics(screens: [NSScreen] = NSScreen.screens) -> ScreenSetObservation {
+    static func metrics(screens: [NSScreen] = NSScreen.screens) -> ScreenSetObservation {
         var scales: [String: CGFloat] = [:]
         for screen in screens {
             scales[DisplayCatalog.identifier(for: screen, screens: screens)] = screen.backingScaleFactor

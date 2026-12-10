@@ -192,7 +192,7 @@ enum L10n {
         "performance.starting": "Starting Recording…",
         "performance.stopping": "Finishing Report…",
         "performance.inUse": "Another Recording Is in Progress",
-        "performance.detail": "Record WindowServer and EdgeStash CPU for up to an hour. Nothing is sent automatically.",
+        "performance.detail": "Record WindowServer and EdgeStash CPU for up to an hour. Saved only on this Mac.",
         "performance.startFailed": "Couldn’t start recording. Check that EdgeStash is installed in full and there’s space on this Mac.",
         "performance.noReport": "This recording didn’t produce a readable report.",
         "performance.saveFailed": "Couldn’t save to that location. Choose Save Last Performance Report to try another folder.",

@@ -17,12 +17,9 @@ struct PerformanceRecordingFiles {
 
     private func acquire(create: Bool, wait: Bool = false) throws -> FileHandle? {
         if create {
-            try files.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            try files.createDirectory(at: root, withIntermediateDirectories: true)
         }
-        var info = stat()
-        guard lstat(root.path, &info) == 0, (info.st_mode & mode_t(S_IFMT)) == mode_t(S_IFDIR),
-              info.st_uid == getuid(), info.st_mode & 0o077 == 0 else { throw CocoaError(.fileReadNoPermission) }
-        let fd = open(root.appendingPathComponent(".lock").path, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0o600)
+        let fd = open(root.appendingPathComponent(".lock").path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
         guard fd >= 0 else { throw CocoaError(.fileWriteNoPermission) }
         let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         guard flock(fd, wait ? LOCK_EX : LOCK_EX | LOCK_NB) == 0 else {
@@ -40,36 +37,30 @@ struct PerformanceRecordingFiles {
     }
 
     private func runs() throws -> [URL] {
-        try files.contentsOfDirectory(at: root, includingPropertiesForKeys: [.creationDateKey, .isDirectoryKey, .isSymbolicLinkKey],
+        try files.contentsOfDirectory(at: root, includingPropertiesForKeys: [.creationDateKey, .isDirectoryKey],
                                       options: [.skipsHiddenFiles]).compactMap { url -> (URL, Date)? in
             guard UUID(uuidString: url.lastPathComponent) != nil,
-                  let values = try? url.resourceValues(forKeys: [.creationDateKey, .isDirectoryKey, .isSymbolicLinkKey]),
-                  values.isDirectory == true, values.isSymbolicLink == false else { return nil }
+                  let values = try? url.resourceValues(forKeys: [.creationDateKey, .isDirectoryKey]),
+                  values.isDirectory == true else { return nil }
             return (url, values.creationDate ?? .distantPast)
         }.sorted { $0.1 > $1.1 }.map { $0.0 }
     }
 
     func report(in run: URL) -> URL? {
         let url = run.appendingPathComponent("report.md")
-        var info = stat()
-        guard lstat(url.path, &info) == 0, (info.st_mode & mode_t(S_IFMT)) == mode_t(S_IFREG),
-              info.st_uid == getuid(), info.st_size > 0, info.st_size <= 128 * 1024 else { return nil }
-        // An initial report without even one sample must not replace the last usable report.
-        guard lstat(run.appendingPathComponent("samples.jsonl").path, &info) == 0,
-              (info.st_mode & mode_t(S_IFMT)) == mode_t(S_IFREG), info.st_size > 0 else { return nil }
+        guard let reportValues = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+              reportValues.isRegularFile == true, let size = reportValues.fileSize,
+              size > 0, size <= 128 * 1024 else { return nil }
+        // Wait for at least one sample before replacing the last usable report.
+        let samples = run.appendingPathComponent("samples.jsonl")
+        guard let sampleValues = try? samples.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+              sampleValues.isRegularFile == true, (sampleValues.fileSize ?? 0) > 0 else { return nil }
         return url
     }
 
     func contents(of url: URL) -> Data? {
         guard report(in: url.deletingLastPathComponent()) == url else { return nil }
-        let fd = open(url.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
-        guard fd >= 0 else { return nil }
-        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-        defer { try? handle.close() }
-        var info = stat()
-        guard fstat(fd, &info) == 0, (info.st_mode & mode_t(S_IFMT)) == mode_t(S_IFREG),
-              info.st_uid == getuid(), info.st_size > 0, info.st_size <= 128 * 1024 else { return nil }
-        return try? handle.read(upToCount: 128 * 1024)
+        return try? Data(contentsOf: url)
     }
 
     func inspect() throws -> (busy: Bool, latest: URL?) {
@@ -79,15 +70,14 @@ struct PerformanceRecordingFiles {
         return (false, try runs().lazy.compactMap { report(in: $0) }.first)
     }
 
-    // One in-flight capture across app copies and relaunches. Use explicit
-    // stdout, not inherited random descriptors or a PID stored on disk.
+    // One in-flight capture across app copies and relaunches via an inherited flock fd.
     func launch(helper: URL, ended: @escaping @Sendable (Process) -> Void) throws -> Job? {
         guard files.isExecutableFile(atPath: helper.path) else { throw CocoaError(.fileNoSuchFile) }
         guard let lock = try acquire(create: true) else { return nil }
         defer { try? lock.close() }
         let existing = try runs()
         let directory = root.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try files.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        try files.createDirectory(at: directory, withIntermediateDirectories: false)
         let child = Process(), pipe = Pipe()
         child.executableURL = helper
         child.arguments = ["watch", "--output", directory.path, "--seconds", "3600"]
@@ -97,16 +87,14 @@ struct PerformanceRecordingFiles {
         child.terminationHandler = ended
         do { try child.run() }
         catch {
-            try? files.removeItem(at: directory) // just-created empty directory
+            try? files.removeItem(at: directory)
             throw error
         }
-        // Keep the preceding two usable reports even if this run fails to start.
+        // Keep the preceding two usable reports.
         var kept = 0
         for old in existing {
             if report(in: old) != nil, kept < 2 { kept += 1; continue }
-            for name in ["report.md", "samples.jsonl"] { _ = unlink(old.appendingPathComponent(name).path) }
-            _ = rmdir(old.path)  // Never recursively remove files someone added.
-
+            try? files.removeItem(at: old)
         }
         return Job(process: child, input: pipe.fileHandleForWriting, directory: directory)
     }

@@ -188,8 +188,7 @@ import EdgeStashLogic
                && assign(transientChordTarget, reserved.mods, reserved.key) == nil,
                "clearing the reserved chord releases it without changing the disabled profile")
 
-        // Own AppKit panels only: no foreign AX reads/writes, permission prompts,
-        // system preferences, window titles, screen capture, or actual app engine.
+        // Own AppKit panels only.
         _ = NSApplication.shared
         let marker = StashMarkerWindow()
         var markerPresses = 0

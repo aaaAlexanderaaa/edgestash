@@ -142,8 +142,8 @@ enum StashRescue {
         // WindowServer may be reconfiguring displays. Undo the hide above,
         // but keep the dossier until there is a usable landing to confirm.
         guard let display else { return Deferred.Match(app: app, windowID: windowID) }
-        // On-desktop geometry does not prove visibility: minimized seam
-        // windows retain that same frame, and alpha restoration can fail.
+        // Minimized seam windows keep their on-desktop frame and alpha can fail
+        // to restore, so check both before clearing the rescue record.
         let alreadyPlaced = scatterOrigin == nil && RescueMatching.hasUsablePlacement(frame, on: display.visibleFrame)
         let savedSize = dossier.placement.frame.rect?.size ?? frame.size
         let placement = RescueMatching.landingFrame(

@@ -1,5 +1,4 @@
 import Foundation
-import MachO
 
 /// A package-level diagnostic flag is independent of compiler optimization.
 /// Ordinary Release never evaluates snapshots or creates the log directory.
@@ -20,8 +19,7 @@ enum StashDiagnostics {
             "version": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown",
             "build": Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown",
             "os": ProcessInfo.processInfo.operatingSystemVersionString,
-            "configuration": Bundle.main.object(forInfoDictionaryKey: "EdgeStashBuildConfiguration") as? String ?? "unknown",
-            "executableUUID": executableUUID
+            "configuration": Bundle.main.object(forInfoDictionaryKey: "EdgeStashBuildConfiguration") as? String ?? "unknown"
         ])
     }
 
@@ -33,23 +31,6 @@ enum StashDiagnostics {
 
     static func flush() {
         writer?.flush()
-    }
-
-    /// Read the loaded Mach-O, so replacing the app on disk cannot make an
-    /// old process report the new executable's build identity.
-    private static var executableUUID: String {
-        guard let header = _dyld_get_image_header(0), header.pointee.magic == MH_MAGIC_64 else { return "unknown" }
-        let raw = UnsafeRawPointer(header)
-        var offset = MemoryLayout<mach_header_64>.size
-        for _ in 0..<header.pointee.ncmds {
-            let command = raw.advanced(by: offset).load(as: load_command.self)
-            guard command.cmdsize >= MemoryLayout<load_command>.size else { return "unknown" }
-            if command.cmd == LC_UUID {
-                return UUID(uuid: raw.advanced(by: offset).load(as: uuid_command.self).uuid).uuidString
-            }
-            offset += Int(command.cmdsize)
-        }
-        return "unknown"
     }
 }
 

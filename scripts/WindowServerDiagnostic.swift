@@ -98,8 +98,7 @@ private func snapshot() throws {
         guard let id = subject["windowNumber"] as? NSNumber,
               let pid = subject["processID"] as? NSNumber,
               let bundleID = subject["bundleID"] as? String else { return nil }
-        // A dossier is a recovery promise, not proof of a current session.
-        // Even an identity match below is deliberately only a candidate.
+        // Rescue dossiers identify candidate windows to inspect.
         let processMatches = NSRunningApplication(processIdentifier: pid.int32Value)?.bundleIdentifier == bundleID
         var result: [String: Any] = ["windowID": id, "pid": pid, "bundleID": bundleID,
                                    "processBundleMatches": processMatches, "metadataFound": false]
@@ -115,10 +114,7 @@ private func snapshot() throws {
     try emit(["schema": 1, "timestamp": ISO8601DateFormatter().string(from: Date()),
               "os": ProcessInfo.processInfo.operatingSystemVersionString,
               "displays": displays, "edgeStash": appInfo, "metadataQuerySucceeded": info != nil,
-              "edgeStashWindows": overlays, "rescueCandidates": subjects,
-              "limitations": ["On-screen metadata is not an occlusion, visibility, or rendering-cost measurement.",
-                              "A missing window may be minimized or unavailable; do not infer its state.",
-                              "On-disk version may differ from the running image; consult the sample header."]])
+              "edgeStashWindows": overlays, "rescueCandidates": subjects])
 }
 
 private func cpuSeconds(_ text: Substring) -> Double? {
@@ -231,8 +227,7 @@ private final class OcclusionProbe: NSObject, NSApplicationDelegate {
         guard index < stages.count else {
             window.orderOut(nil)
             window.close()
-            try? emit(["os": ProcessInfo.processInfo.operatingSystemVersionString, "stages": rows,
-                       "limitations": "Synthetic app-owned windows; neither foreign-app behavior nor CPU causality is proved."])
+            try? emit(["os": ProcessInfo.processInfo.operatingSystemVersionString, "stages": rows])
             NSApp.terminate(nil)
             return
         }

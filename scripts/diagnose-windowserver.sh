@@ -176,7 +176,7 @@ if "$pause_engine"; then
   pair_after="$(pair_lifetimes "$ws_pid" "$app_pid")" || pair_after=''
   comparison() {
     if [ -z "$pair_before" ] || [ "$pair_before" != "$pair_after" ]; then
-      printf '%s\n' '# WindowServer comparison' '' 'Incomplete: the same WindowServer and EdgeStash process lifetimes could not be verified across all three phases. No CPU trend was interpreted.'
+      printf '%s\n' '# WindowServer comparison' '' 'Incomplete: WindowServer or EdgeStash restarted during the three phases.'
     else
       "$helper" comparison-summary "$output" "$ws_pid" "$app_pid"
     fi
@@ -195,4 +195,4 @@ if "$probe"; then
   printf '%s\n' 'Run the own-window occlusion probe (about 9 seconds); other apps are not controlled.'
   "$helper" occlusion-probe > "$output/occlusion-probe.json"
 fi
-printf '%s\n' 'Done. No data was uploaded.'
+printf '%s\n' 'Done.'

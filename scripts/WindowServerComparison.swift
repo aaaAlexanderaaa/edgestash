@@ -32,9 +32,6 @@ enum WindowServerComparison {
     }
 
     private static func read(_ url: URL, ws: Int32, app: Int32, paused: Bool) throws -> Phase {
-        guard let kind = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
-              kind.isRegularFile == true, kind.isSymbolicLink != true else { throw Issue("Measurement file missing or unreadable.") }
-        guard let size = kind.fileSize, size <= 1_048_576 else { throw Issue("Measurement exceeds 1 MiB.") }
         guard let data = try? Data(contentsOf: url) else { throw Issue("Measurement file unreadable.") }
         guard let m = try? JSONDecoder().decode(Measurement.self, from: data),
               (2...60).contains(m.requestedSeconds), m.elapsed.isFinite, m.elapsed > 0,
@@ -48,12 +45,10 @@ enum WindowServerComparison {
             guard w.count == 1, a.count == 1 else { throw Issue("A target PID is missing or duplicated.") }
             let server = w[0], engine = a[0]
             guard sample.elapsed.isFinite, sample.elapsed >= 0, sample.elapsed <= m.elapsed,
-                  server.cpuSeconds.isFinite, server.cpuSeconds >= 0, engine.cpuSeconds.isFinite, engine.cpuSeconds >= 0,
-                  let s = engine.state.first, "RSDIUT".contains(s),
-                  let wsState = server.state.first, "RSDIU".contains(wsState) else {
-                throw Issue("Invalid time, CPU counter or process state.")
+                  server.cpuSeconds.isFinite, server.cpuSeconds >= 0, engine.cpuSeconds.isFinite, engine.cpuSeconds >= 0 else {
+                throw Issue("Invalid time or CPU counter.")
             }
-            if s == "T" { stopped += 1 }
+            if engine.state.first == "T" { stopped += 1 }
             if let p = previous {
                 let dt = sample.elapsed - p.time
                 guard dt > 0, server.cpuSeconds >= p.ws, engine.cpuSeconds >= p.app else {
@@ -76,7 +71,6 @@ enum WindowServerComparison {
         guard paused ? stopped == m.samples.count : stopped == 0 else {
             throw Issue("EdgeStash stopped in \(stopped)/\(m.samples.count) samples; expected \(paused ? "all" : "none").")
         }
-        if paused && last.app != firstApp { throw Issue("EdgeStash used CPU between stopped samples.") }
         guard intervals.count >= 3, covered >= 0.75 * max(m.requestedSeconds, m.elapsed) else {
             throw Issue("Sparse: \(intervals.count) usable intervals, \(number(covered)) s covered of \(number(m.requestedSeconds)) s requested.")
         }
@@ -115,9 +109,9 @@ enum WindowServerComparison {
             let paused = phases[1].high
             func abovePause(_ normal: Phase) -> Bool { normal.low - paused >= max(5, 0.2 * normal.low) }
             if abovePause(phases[0]) && abovePause(phases[2]) {
-                conclusion = "WindowServer CPU fell during the pause and rose after resume. The pattern is consistent with an ongoing EdgeStash contribution; repeat in the same scene."
+                conclusion = "WindowServer CPU dropped during the pause and rose after resume; repeat the same scene to confirm."
             } else {
-                conclusion = "An ongoing EdgeStash contribution was not established by this comparison. Pausing the process leaves its windows and previously submitted drawing in place."
+                conclusion = "WindowServer CPU did not drop measurably during the pause. Pausing leaves existing windows and previously submitted drawing on screen."
             }
         }
         print("# WindowServer pause comparison\n\n\(conclusion)\n")

@@ -6,8 +6,8 @@ import EdgeStashLogic
 
 func runScreenSetOrderTests(_ expect: (Bool, String) -> Void) {
     // MARK: screen_set connection order preserves the configured destination.
-    // Each intermediate observation can settle separately or be coalesced into
-    // the next one. These are policy replays, not physical display/AX evidence.
+    // Each intermediate observation can settle separately or coalesce into
+    // the next one.
     let displays = (0..<3).map { index in
         DisplayGeometry(id: "screen-\(index)",
                         frame: CGRect(x: index * 1920, y: 0, width: 1920, height: 1080))

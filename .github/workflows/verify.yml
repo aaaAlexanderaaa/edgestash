@@ -11,12 +11,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Behavior and capability contracts
         run: ./scripts/check-expectations.sh
-      - name: Native persistence and controls
+      - name: Native adapters, replays, and recorder checks
         run: ./scripts/check-native-adapters.sh
-      - name: Screen-set coordinator replay
-        run: python3 docs/reviews/evidence/2026-10-27-screen-set-order/run-adapter-replay.py
-      - name: Session recovery, command scope and merged interaction
-        run: python3 scripts/check-session-recovery.py
       - name: Distribution tooling
         run: python3 scripts/check-distribution-tooling.py
       - name: Xcode Debug target

@@ -12,7 +12,7 @@ The app itself still makes no network requests.
 
 ## On-demand performance recording
 
-The ordinary app includes its recorder. Start it from EdgeStash’s menu; installing or launching the app does not start a recording. Both Xcode and Command Line Tools builds embed the same watch-only executable. Staging signs it before the app and checks its bytes in the final ZIP. No separate diagnostic download is needed.
+The ordinary app includes its watch-only performance recorder; start it from EdgeStash’s menu or Settings → System. Both Xcode and Command Line Tools builds embed the same executable, and staging signs it before the app. No separate diagnostic download is needed.
 
 ## Diagnostic test releases
 
@@ -66,10 +66,7 @@ awaits review.
    old certificate fingerprint. Do not replace the default designated
    requirement with an executable hash.
 
-Xcode Command Line Tools can build the app and provide `notarytool` and
-`stapler`. A CLT build does not satisfy the repository's separate Xcode-project
-Debug validation gate. Before changing the app target, validate that gate on
-a Mac with full Xcode.
+Xcode Command Line Tools can build, sign, and notarize the app. App-target changes still require a Debug build of `EdgeStash.xcodeproj` with full Xcode.
 
 After changing release tools, run `python3 scripts/check-distribution-tooling.py`
 on macOS. It checks archive contents and failure handling with simulated signing
@@ -111,7 +108,7 @@ without installing it.
 
    `CURRENT.txt` must say `mode: distribution` and record an accepted,
    stapled notarization. Without `--distribution`, the same script produces
-   a local ad-hoc build; it is not a formal release.
+   a local ad-hoc build; pass `--distribution` for a signed release.
 
    If Apple times out or rejects the submission, the error includes the
    submission ID when available. Inspect it with `xcrun notarytool info ID`
@@ -139,8 +136,8 @@ without installing it.
 6. Publish that exact `EdgeStash.zip` under the matching new GitHub release
    tag. Verify the downloaded release asset's SHA-256 against the generated
    Cask. Only then place `edgestash.rb` in a top-level `Casks/` directory
-   and publish the Cask change. The tools do not commit, tag, create releases,
-   upload assets, or publish a tap for you.
+   and publish the Cask change. Commit, tag, upload the release asset, and
+   publish the tap manually.
 
 ## Homebrew installation after the first signed release
 

@@ -5,7 +5,7 @@ status: target
 authority: normative
 implementation: in_progress
 verification_status: pending
-last_reconciled: 2026-11-22
+updated: 2026-11-22
 supersedes_visual_clauses_of: docs/design/logical-display-and-seam-beacon.md
 ---
 
@@ -208,9 +208,9 @@ leave a visible `seam-rail` in `glass-painted` (or `glass-system` on the pin).
   Spaces, stationary.
 - Pin, halo, and merge consume the same host. The flourish stays a
   short-lived overlay and only paints a sheen.
-- Delivery is one plan with two tracks: INV-10 must be re-proved live
-  (the workspace classifier is not accepted evidence). Chrome work follows
-  so the surviving seam session has a 5pt rail to show.
+- Delivery is one plan with two tracks: INV-10 requires live multi-display
+  verification on macOS, and chrome work follows so the surviving seam session
+  has a 5pt rail to show.
 
 ## Failure, recovery, and intervention
 
@@ -223,9 +223,9 @@ leave a visible `seam-rail` in `glass-painted` (or `glass-system` on the pin).
 - Glass sampling is the system compositor. Product code must not call
   screen-capture or window-content snapshot APIs.
 
-## Acceptance evidence
+## Verification
 
-| Outcome | Verification | Durable evidence |
+| Outcome | Check | Scope / location |
 |---|---|---|
 | 5pt frames and seam inset | logic executable | `StashGeometryPolicy` / merge track cases |
 | Notification classification, poll settle, and 100-cycle model | logic executable | keep green; includes poll-then-late-minimize |
@@ -242,7 +242,7 @@ leave a visible `seam-rail` in `glass-painted` (or `glass-system` on the pin).
   5pt glass rail; outer rails use the same family at full wash; merge,
   pin, halo, and sheen match; system minimization still hides the window.
 
-## Reconciliation log
+## Change log
 
 - **2026-11-22 — zero-overlap offscreen parking for occlusion and WindowServer efficiency:**
   replaced the 2pt on-screen lip with zero-overlap offscreen parking
@@ -265,8 +265,7 @@ leave a visible `seam-rail` in `glass-painted` (or `glass-system` on the pin).
   The old 2% window alpha left content visible through the 2pt lip. Collapsed
   slide windows now use zero alpha, with checked hide/reveal writes. A disposable
   local WindowServer probe confirmed a zero-alpha window remains enumerable in
-  both all-window and on-screen metadata on this Mac. This is not a claim of
-  multi-display perceptual verification or older-macOS coverage.
+  both all-window and on-screen metadata on this Mac.
   A separate cross-process AX probe could not run its cycles because the
   diagnostic executable lacks Accessibility trust; live AX hide/reveal review
   remains open. Debug/Release CLT builds and the expectation check passed.

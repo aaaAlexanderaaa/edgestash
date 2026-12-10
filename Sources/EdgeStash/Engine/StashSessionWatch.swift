@@ -446,8 +446,8 @@ extension StashSession {
         guard isManaged, let frame = captureGestureFrame,
               StashSessionPolicy.isWindowDrag(from: initialFrame, to: frame) else { return }
         if awaitingWindowControl {
-            // Pointer ownership and fresh server geometry can prove a real
-            // drag even while the old AX wrapper is unreadable.
+            // Pointer ownership and fresh WindowServer geometry identify a drag
+            // even while the old AX wrapper is unreadable.
             restoreFrame = frame
             shutdown(event: .detachedFromEdge)
             return

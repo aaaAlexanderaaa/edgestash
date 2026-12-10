@@ -4,7 +4,7 @@ status: current
 authority: normative
 implementation: implemented
 verification_status: partial
-last_reconciled: 2026-11-22
+updated: 2026-11-22
 supersedes: []
 ---
 
@@ -211,8 +211,8 @@ logical display map, edge halo, and seam beacon, and defer later product ideas.
 
 ## Failure, recovery, and intervention
 
-- Animation time completing does not prove a window reached its destination.
-  Commit a slide transition only after the final size/position writes succeed.
+- Commit a slide transition only after the final size and position writes succeed,
+  not merely when animation time elapses.
   A failed collapse restores visibility; a failed expand restores the collapsed
   presentation or takes the visibility-restoring release path. A failed
   synchronous collapse of an expanded window resumes its leave watcher.
@@ -220,7 +220,8 @@ logical display map, edge halo, and seam beacon, and defer later product ideas.
   again after frame restoration, before activation. If the destination changed
   without a delivered notification, or the frame write failed, compensate by
   minimizing and clear the transaction; a failed compensation uses release.
-- An idle session and on-desktop frame geometry are not proof of visibility.
+- Clear a rescue record only after opacity and deminimization writes succeed,
+  even if the session is idle or on-desktop.
   Rescue records survive failed opacity or deminimization writes, including
   detach and subsequent quit. Exact numeric rescue matches require the same
   app/process lifetime; an untrusted alpha-only rescue also verifies current
@@ -251,9 +252,9 @@ logical display map, edge halo, and seam beacon, and defer later product ideas.
   stash are in first-version scope; their target is
   `docs/contracts/screen-set-and-window-life.md`.
 
-## Acceptance evidence
+## Verification
 
-| Outcome | Verification | Durable evidence |
+| Outcome | Check | Status / location |
 |---|---|---|
 | Independent EdgeStash identity | bundle and source review | `Sources/Info.plist`, this contract |
 | Local-only capability boundary | forbidden-API search | `docs/contracts/local-first.md` |
@@ -261,7 +262,7 @@ logical display map, edge halo, and seam beacon, and defer later product ideas.
 | Complete macOS target | Debug build | `EdgeStash.xcodeproj` |
 | Display-anchored reveal transaction | logic executable plus Debug build | move/confirm/commit, full-screen refusal, and post-deminimize Space-cancellation guards passed 2026-08-30; owner multi-display review pending |
 | Repeatable seam lifecycle | logic executable plus live AX E2E | notification classification and 100-cycle logic guard passed plus Debug/Release builds succeeded 2026-08-30; live AX E2E and owner re-review pending |
-| Multi-display presentation | owner review on real displays | failed 2026-08-30; code corrected the same day; owner re-review still pending. Logic tests and a Debug build do not close this row. |
+| Multi-display presentation | owner review on real displays | failed 2026-08-30; code corrected the same day; owner re-review still pending. |
 
 ## Promise register
 
@@ -276,7 +277,7 @@ logical display map, edge halo, and seam beacon, and defer later product ideas.
   owner=product-owner; description=See
   `docs/contracts/screen-set-and-window-life.md`.
 
-## Reconciliation log
+## Change log
 
 - **2026-11-22 — Route A multi-display consistency and WindowServer performance:**
   owner selected Route A (dual hide strategy with lazy seam-to-outer
@@ -299,22 +300,22 @@ logical display map, edge halo, and seam beacon, and defer later product ideas.
   independently replayed regressions. Every accepted named reveal now updates
   merged selection, while queued replay cannot reassert an older preference.
   Marker mouse-up and delayed hover callbacks reject owned transitions so a
-  second dwell cannot erase a queued shortcut collapse. Combined timeline
-  evidence is in `InteractionContinuityTests.swift`; native AX review stays open.
+  second dwell cannot erase a queued shortcut collapse. Covered by
+  `InteractionContinuityTests.swift`; native AX review stays open.
 
 - **2026-09-30 — interaction continuity repair:** the owner requested fixes
-  following the interaction audit. Continuous dwell, click cancellation,
+  following the interaction review. Continuous dwell, click cancellation,
   operation-owned focus return, one newest pending presentation target, and
-  visible sibling ownership now have shared policy evidence. Native timers,
+  visible sibling ownership now have shared policy tests. Native timers,
   marker/merge adapters, and resize bookkeeping use these rules. The existing
   hide and activation policies remain; real AX timing and owner review stay open.
 
-- **2026-09-23 — transition completion and recovery audit:** repaired unchecked
+- **2026-09-23 — transition completion and recovery fixes:** repaired unchecked
   animation/frame completion, final seam commit validation, failed-collapse
   watcher cleanup, premature rescue clearing, and recycled process/window
   identifiers. These implement INV-8/9 and the accepted window-life contract;
-  the audit distinguishes executable policy evidence from remaining live AX
-  and perceptual evidence.
+  policy rules are covered by unit tests while live AX and perceptual review
+  remain open.
 
 - **2026-09-02 — screen-set life accepted as target:** everyday plug,
   unplug, sleep, and app activation are first-version acceptance, not
@@ -338,7 +339,7 @@ logical display map, edge halo, and seam beacon, and defer later product ideas.
   change. The target surface is
   `docs/design/glass-signal-and-repeatable-seam.md`.
 
-- **2026-08-30 — Space-change cancellation race reopened:** code review proved
+- **2026-08-30 — Space-change cancellation race reopened:** code review found
   that a Space change between shared-window deminimization and the deferred
   expand commit invalidates the commit while the old cancellation guard can
   leave `busy` and `restoringShared` permanently set. INV-9 already requires a
@@ -440,7 +441,7 @@ logical display map, edge halo, and seam beacon, and defer later product ideas.
   Space-change settle before markers rebuild with per-Space visibility
   (slide-stash markers only on the owning Space; minimized seam beacons
   everywhere). Verified by `swift run EdgeStashLogicTests`, a Debug build,
-  and a Bugbot pass. Those checks do not replace owner perceptual review.
+  and a Bugbot pass. Owner perceptual review remains open.
 - **2026-08-30 — hover reveal activates; markers are permanent signals:** the
   owner's windows are always full-screen or edge-tiled, so a
   present-without-activate reveal would surface underneath the frontmost

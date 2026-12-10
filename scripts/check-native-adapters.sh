@@ -1,5 +1,6 @@
 #!/bin/bash
-# Actual persistence and AppKit controls; never starts the window-control engine.
+# Native macOS checks: isolated persistence & AppKit controls, screen-set
+# coordinator replay, session recovery replay, and performance recorder host attribution.
 set -euo pipefail
 root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 if [ "$(uname -s)" != Darwin ]; then echo "native adapter checks require macOS" >&2; exit 2; fi
@@ -16,12 +17,28 @@ while IFS= read -r -d '' source; do logic_sources+=("$source"); done \
   < <(find "$root/Sources/EdgeStashLogic" -name '*.swift' -print0)
 while IFS= read -r -d '' source; do app_sources+=("$source"); done \
   < <(find "$root/Sources/EdgeStash" -name '*.swift' ! -name main.swift -print0)
+
+# Build EdgeStashLogic once and reuse it across all native test binaries.
 xcrun swiftc "${flags[@]}" -parse-as-library -module-name EdgeStashLogic \
   -emit-module -emit-module-path "$work/EdgeStashLogic.swiftmodule" \
   -emit-library -static -o "$work/libEdgeStashLogic.a" "${logic_sources[@]}"
+
 xcrun clang -target "$(uname -m)-apple-macosx12.0" -fobjc-arc -c \
   "$root/Sources/EdgeStash/Engine/DisplaySpaceBridge.m" -o "$work/bridge.o"
 xcrun swiftc "${flags[@]}" -parse-as-library -module-name EdgeStashAdapterTests \
   -I "$work" -L "$work" -lEdgeStashLogic "${app_sources[@]}" "$work/bridge.o" \
   "$root/NativeTests/NativeAdapters.swift" -o "$work/native-adapters"
 CFFIXED_USER_HOME="$work/home" "$work/native-adapters" "$work/fixtures"
+
+xcrun swiftc "${flags[@]}" -parse-as-library -module-name ScreenSetCoordinatorReplay \
+  -I "$work" -L "$work" -lEdgeStashLogic \
+  "$root/Sources/EdgeStash/Engine/ScreenSetCoordinator.swift" \
+  "$root/NativeTests/ScreenSetCoordinatorReplay.swift" -o "$work/screen-set-replay"
+"$work/screen-set-replay"
+
+python3 "$root/scripts/check-session-recovery.py" --logic-dir "$work"
+
+xcrun swiftc "${flags[@]}" -parse-as-library \
+  "$root/scripts/WindowServerIncident.swift" \
+  "$root/NativeTests/CheckRecorderHost.swift" -o "$work/check-recorder-host"
+"$work/check-recorder-host"

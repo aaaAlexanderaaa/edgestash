@@ -1,9 +1,8 @@
-// Append this file to the unmodified live ScreenSetCoordinator.swift before
-// compiling. The same-file extension reaches its private application methods.
-// Only display enumeration, sessions/AX outcomes, preferences and diagnostics
-// are replaced. This executes the real adapter's selection/retry/cancellation
-// code, but does not claim physical display enumeration or native AX success.
+// Compiled alongside Sources/EdgeStash/Engine/ScreenSetCoordinator.swift by
+// scripts/check-native-adapters.sh with injected display, session, and preference stubs.
+import CoreGraphics
 import EdgeStashLogic
+import Foundation
 
 struct NSScreen {
     static var screens: [NSScreen] = []
@@ -333,9 +332,7 @@ struct AdapterReplay {
         failedCoordinator.invalidate()
 
 
-        // Reliability integration evidence: exercise the unmodified live
-        // coordinator's handling of the two new outcomes. Session/AX remains
-        // an injected boundary; no claim of native Space or storage completion.
+        // Exercise blockedSpace and waitingForPersistence outcomes through the coordinator.
         var reliabilityTimelines = 0
         for outcome in [ScreenSetApplicationResult.blockedSpace, .waitingForPersistence] {
             for retained in [false, true] {
@@ -528,18 +525,10 @@ struct AdapterReplay {
             incCoordinator.invalidate()
             reliabilityTimelines += 1
         }
-        let result: [String: Any] = [
-            "reliabilityTimelines": reliabilityTimelines,
-            "scope": "unmodified live ScreenSetCoordinator with injected display/session boundaries; no physical cable or native AX claim",
-            "roundTripTimelines": timelines,
-            "retryTimelines": retryTimelines,
-            "powerAndSettleTimelines": powerTimelines,
-            "partialEdgeTimelines": 2,
-            "assertions": assertions,
-            "failures": failures
-        ]
-        let data = try JSONSerialization.data(withJSONObject: result, options: [.prettyPrinted, .sortedKeys])
-        print(String(decoding: data, as: UTF8.self))
-        if !failures.isEmpty { exit(1) }
+        if !failures.isEmpty {
+            for failure in failures { fputs("FAIL: \(failure)\n", stderr) }
+            exit(1)
+        }
+        print("PASS: screen-set coordinator replay (\(assertions) assertions).")
     }
 }

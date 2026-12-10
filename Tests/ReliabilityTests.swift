@@ -144,7 +144,7 @@ func runReliabilityTests(_ expect: (Bool, String) -> Void) {
     expect(CommandTabIntent.matches(keyCode: 48, modifiers: 1 << 20)
         && CommandTabIntent.matches(keyCode: 48, modifiers: (1 << 20) | (1 << 17))
         && !CommandTabIntent.matches(keyCode: 125, modifiers: 1 << 18),
-           "forward/reverse Cmd-Tab are explicit; an arrow chord is not proof of system show-all")
+           "forward/reverse Cmd-Tab are explicit; an arrow chord does not trigger system show-all")
 
     func candidate(_ id: UInt32, title: String = "same", managed: Bool = true,
                    collapsed: Bool = true, seam: Bool = false) -> DockThumbnailCandidate {

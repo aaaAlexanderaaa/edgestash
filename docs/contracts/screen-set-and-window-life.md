@@ -4,7 +4,7 @@ status: target
 authority: normative
 implementation: implemented
 verification_status: partial
-last_reconciled: 2026-11-22
+updated: 2026-11-22
 supersedes_clauses_of: docs/contracts/edgestash.md
 ---
 
@@ -16,8 +16,8 @@ window-segment geometry refresh for 0.1.12.
 
 The owner-accepted 2026-11-09 [recovery and input contract](reliability-and-input-sources.md)
 clarifies shortcut precedence and limits automatic system show-all detection.
-The explicit EdgeStash menu command is supported; arbitrary Control-arrow
-chords and Space changes are not treated as proof of Mission Control.
+Use the explicit EdgeStash menu command; Control-arrow chords and Space changes
+do not trigger Mission Control expansion.
 
 ## Purpose
 
@@ -233,7 +233,7 @@ Lid-close-to-sleep is `sleep`, not `lid-awake`.
 | Click an on-desktop window of that app | That window | No |
 | Click that window’s own Dock thumbnail | That window | Yes, that one |
 | EdgeStash “Expand All Stashed Windows” menu command | Every managed application | Yes, every stash opens through its normal safe reveal path |
-| System Mission Control / App Exposé, including gestures, hot corners, hardware keys and Dock show-all | System-owned overview | Automatic expansion is not guaranteed: no verified observation currently maps these inputs. Use EdgeStash's explicit command. |
+| System Mission Control / App Exposé, including gestures, hot corners, hardware keys and Dock show-all | System-owned overview | Not triggered automatically; use EdgeStash's Expand All Stashed Windows menu command. |
 | Cmd-` | On-desktop windows of that app | No. Stashed windows are not stops |
 | Cmd-H, then show the app again | The application | No |
 | Yellow minimize or its Dock restore | That yellow-minimized window | Follows the system. Does not open stashes |
@@ -304,21 +304,21 @@ stash. Exiting full screen does not put it back on the edge.
   changed ownership, or a destruction notification corroborated by successful
   complete fresh enumeration and absent server ownership. Unavailable process
   metadata is not a changed launch identity; missing workspace membership needs
-  independent process-exit evidence. Missing/failed observations
+  independent process-exit confirmation. Missing/failed observations
   alone retain intent. Old binding and pre-environment callbacks cannot end a
   newer binding. No title/geometry matching or cross-launch membership reuse.
 - Same-layout wake inspects each retained window before rewriting it. A matching
   hidden/minimized/expanded presentation needs no placement write; an expanded
   unpinned member still resumes its leave watcher. During recovery, unsolicited
-  geometry cannot be interpreted as a user detach without gesture evidence.
+  geometry cannot be interpreted as a user detach without an observed drag gesture.
 - Visibility fallback and restoration intent are separate: preserve the target
   display/edge, expanded/collapsed appearance, pin, and original geometry across
   a failed environment write. A visible fallback is idle, not falsely collapsed.
   Keep its rescue record until the window reads back unminimized, opaque, and
   reachable on a current display. A landing on a vanished display stays
   pending for the next settled display set; a rejected write to a valid landing
-  keeps the rescue record without starting another write. The user’s own
-  yellow-button minimize is not a promise of visibility.
+  keeps the rescue record without starting another write. A user-initiated
+  yellow-button minimize does not count as visible restoration.
   Waiting for a verified control binding uses the existing discovery pass and
   spends no write attempts. Becoming controllable resumes the same initial plus
   three 1/2/4-second write budget; it cannot reset an exhausted budget. A drag of
@@ -377,8 +377,7 @@ stash. Exiting full screen does not put it back on the edge.
 - Display-only power-off pauses window reactions too. Every screens-did-wake
   reconciles the settled displays, even without system sleep notifications.
   An identical pre/post-wake layout still repairs every connected retained
-  stash's hidden or expanded presentation and resumes its leave watcher;
-  unchanged geometry alone is not proof that window presentation survived.
+  stash's hidden or expanded presentation and resumes its leave watcher.
   Periodic AX discovery/liveness checks pause with the unsettled environment.
   Only actual system sleep authorizes the closed-lid wake hold; display-only
   wake follows ordinary drop rules after enumeration. Empty enumeration does
@@ -406,8 +405,8 @@ stash. Exiting full screen does not put it back on the edge.
   A window still reported minimized has no authoritative desktop geometry:
   its AX bounds cannot change the saved display, edge, size, or visible frame.
   A move-to-display decision requires an observed non-minimized window and
-  usable bounds. A mouse button held over another window is not evidence that
-  a minimized stash was dragged. Unreadable minimized state waits for control.
+  usable bounds. Holding the mouse button over another window does not count as
+  dragging a minimized stash. Unreadable minimized state waits for control.
 - A resize of an expanded stash updates its saved size and its marker, merged
   rail, and pin geometry after the gesture settles, including while pinned.
   Accepted live geometry is not rewritten merely to refresh those signals;
@@ -438,9 +437,9 @@ stash. Exiting full screen does not put it back on the edge.
   record after a successful on-desktop placement. It must not
   re-stash a window after `fresh`.
 
-## Acceptance evidence
+## Verification
 
-| Outcome | Verification | Durable evidence |
+| Outcome | Check | Coverage / notes |
 |---|---|---|
 | Screen-set classification and complete round trips | logic executable (`ScreenSetMemoryTests.swift`) | increment, drop-configured, drop-unconfigured, return-configured, reflow, projection, scale, sleep, recover, settle/sleep-hold |
 | Activation does not open unnamed stashes | logic executable plus Debug build | Dock / Cmd-Tab with mixed on-desktop and stashed windows; default all-stashed setting |
@@ -449,9 +448,8 @@ stash. Exiting full screen does not put it back on the edge.
 | Sleep versus lid-awake | owner review on a clamshell Mac | lid-sleep does not move stashes; lid-awake follows drop/increment |
 | First-version topology-release and Dock-reveal rows | removed or pointed here | this contract |
 
-Owner perceptual review on a multi-display Mac closes the usable-when-
-gone and mixed-window activation rows. Logic tests and a Debug build
-do not.
+Closing the usable-when-gone and mixed-window activation rows requires owner
+review on a multi-display Mac.
 
 ## Promise register
 
@@ -462,7 +460,7 @@ do not.
   with mixed on-desktop and stashed windows does not open the stashes,
   and that lid-sleep does not move stashes.
 
-## Reconciliation log
+## Change log
 
 - **2026-11-22 — order-independent multi-display restoration, Route A lazy conversion, and performance:**
   investigated cross-version multi-display consistency failures and sustained
@@ -493,8 +491,7 @@ do not.
   geometry to replace saved placement; that guard remains, but the supplied
   logs do not show it causing this incident. These repairs enforce the existing
   anchoring, rescue, and scatter promises without relaxing Space or opacity
-  confirmation. Native verification of the repair remains open; see the
-  [investigation](../reviews/2026-11-11-minimized-window-position.md).
+  confirmation. Native verification of the repair remains open.
 
 - **2026-11-09 — owner accepted reliability and input repair:** rescue saves
   gate new hides; seam repair and seam-to-outer conversion share the verified
@@ -502,15 +499,12 @@ do not.
   open unnamed stashes. The explicit expand-all menu replaces the historical
   Control-arrow inference; automatic system overview expansion remains outside
   the verified input set. This supersedes raw[4]'s show-all promise and the
-  2026-09-02 key/title heuristics. Workspace verification is recorded in the
-  [reliability review](../reviews/2026-11-09-reliability-fixes.md); native owner
-  acceptance remains open.
+  2026-09-02 key/title heuristics. Native owner acceptance remains open.
 
 - **2026-10-22 — owner accepted recovery repair:** implements the researched
   identity/rebinding boundary, retained appearance intent, observed wake repair,
-  stale callback rejection, and Release-capable local diagnostics. This does not
-  authorize automatic permission grants, unlimited write retries, or membership
-  restoration after an EdgeStash restart. Native owner verification remains open.
+  stale callback rejection, and Release-capable local diagnostics. Native owner
+  verification remains open.
 
 - **2026-10-21 — unchanged-layout wake:** the owner reports losing automatic
   hiding after screen/system sleep, with shortcuts recovering windows one by
@@ -519,9 +513,9 @@ do not.
   wake now refreshes connected retained members even when geometry is equal;
   ordinary duplicate observations and quiet increments still skip unaffected
   writes. Periodic discovery pauses during sleep/enumeration. Debug-only local
-  event evidence is described in `docs/runtime-diagnostics.md`. The new logic
-  timeline proves repair selection, not the owner's native failure cause;
-  real sleep/wake and multi-display review remain open.
+  event logs are described in `docs/runtime-diagnostics.md`. The logic
+  timeline checks repair selection; real sleep/wake and multi-display review
+  remain open.
 
 - **2026-09-30 — live size and recent-window repair:** expanded resize
   notifications update accepted size, rescue, and overlay geometry after
@@ -529,13 +523,11 @@ do not.
   focused expanded-window use update recent-stash selection. The owner asked
   to repair these continuity gaps; multi-display and native-input review remain open.
 
-- **2026-09-23 — state-machine boundary audit:** fixed duplicate observations
+- **2026-09-23 — state-machine boundary fixes:** fixed duplicate observations
   resetting the retry budget, cross-launch window-number membership reuse,
   user/system geometry conflation, pinned-drag and opposite-edge handling,
   and unnecessary writes on quiet increments. The shared live geometry
   decision and failure/identity cases run in `StateMachineBoundaryTests.swift`.
-  The audit and remaining live-input/physical verification gaps are recorded
-  in `docs/reviews/2026-09-23-state-machine-audit.md`.
 
 - **2026-09-22 — power and restoration follow-through:** owner reports further
   display-switch, power-cycle, and unplug/return failures. Display-only wake
@@ -556,29 +548,26 @@ do not.
   coordinator across observations, with timeline regressions for repeated
   notifications, scale/reflow, and the later transitions that end it. A
   successful refresh of an unpinned expanded session restarts its leave
-  watcher after animation cancellation. The timer integration still requires
-  live macOS verification; the headless memory tests do not exercise AppKit.
+  watcher after animation cancellation. Timer integration requires live macOS
+  verification.
 
 - **2026-09-11 — verification:** the expectation check and full logic suite
   pass, including 100 desk/laptop round trips, failed-target preservation,
   mirror isolation, wake-after-unplug, and return at a changed resolution.
   The complete Swift app and Objective-C bridge compile and link with Debug
-  flags using Apple Command Line Tools. This machine has no full Xcode, so
-  the required `EdgeStash.xcodeproj` Debug build and `stage-app.sh` delivery
-  are still blocked; the direct compiler check does not close those gates.
-  Owner multi-display verification also remains open.
+  flags using Apple Command Line Tools. Full Xcode Debug build and owner
+  multi-display verification remain open.
 
 - **2026-09-10 — temporary environments preserve intent:** the owner requested
   fixes for the reviewed round-trip failures. Projection and arrangement
-  changes preserve remembered placements; a frontmost Settings app is not
-  evidence of an intentional reset. Scale-induced relation changes retain
+  changes preserve remembered placements; having System Settings in front does
+  not clear saved memory. Scale-induced relation changes retain
   their memory key. Configured switches reconcile the full member set, and
   appearance callbacks cannot snapshot a partial restore over memory.
   Wake still protects clamshell sleep, but a genuinely absent external
-  follows drop rules after the grace. Implementation verification includes
-  executable round-trip memory/placement timelines; owner multi-display
-  review remains open. Earlier reconciliation entries describe superseded
-  cancellation and unconditional wake-subset rules.
+  follows drop rules after the grace. Round-trip memory/placement timelines run
+  in the logic suite; owner multi-display review remains open. Earlier entries
+  describe superseded cancellation and unconditional wake-subset rules.
 
 
 - **2026-09-02 — wake, settle, and owned-reveal guard:** topology

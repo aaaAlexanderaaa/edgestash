@@ -4,8 +4,7 @@ import CoreGraphics
 #endif
 import EdgeStashLogic
 
-/// Exercises the same coordinator used by the live adapter. Window operations
-/// use an in-memory desktop, so this proves membership/memory, not AX success.
+/// Exercises the same coordinator used by the live adapter with an in-memory desktop.
 func runScreenSetMemoryTests(_ expect: (Bool, String) -> Void) {
     func display(_ id: String, _ x: CGFloat, _ y: CGFloat = 0, height: CGFloat = 1080) -> DisplayGeometry {
         DisplayGeometry(id: id, frame: CGRect(x: x, y: y, width: 1920, height: height))

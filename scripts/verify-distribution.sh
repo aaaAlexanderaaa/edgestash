@@ -1,6 +1,6 @@
 #!/bin/bash
-# Verify a distribution app without changing it. --signed-only is the check
-# before submitting to Apple; the default also requires notarization evidence.
+# Verify a distribution app. --signed-only checks signing before submission;
+# the default also validates the notarization ticket and Gatekeeper assessment.
 set -euo pipefail
 
 signed_only=false

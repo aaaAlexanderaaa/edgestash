@@ -4,7 +4,7 @@ status: current
 authority: normative
 implementation: implemented
 verification_status: partial
-last_reconciled: 2026-11-11
+updated: 2026-11-11
 ---
 
 # Recovery safety and input identity
@@ -60,8 +60,8 @@ Recovery uses the same window controls as ordinary stashing. The
   a known display reconfiguration, wait for the displays to settle before
   looking up or changing its windows for recovery. EdgeStash startup and
   restored Accessibility still retry all pending apps.
-- Acknowledgement protects recovery across process failure. It is not a claim
-  that arbitrary storage hardware failure or sudden power loss cannot lose data.
+- Acknowledgement protects recovery across app crashes and restarts within normal
+  filesystem durability.
 
 ## Capture and environment repair
 
@@ -129,8 +129,7 @@ Recovery uses the same window controls as ordinary stashing. The
 - An outer-edge reveal completes its visible position without taking focus
   back if another app became frontmost during its slide. An unconfirmed focus
   snapshot does not cancel a named reveal's final focus attempt.
-- Application activation alone does not prove Cmd-Tab or a stash-opening intent.
-  Unknown activation sources leave stashes closed. Cmd-Tab requires a recent
+- Unknown activation sources leave stashes closed. Cmd-Tab requires a recent
   observed matching key gesture and Command-release commit; Escape, a different
   key, pointer activity, and expiry cancel it. A Dock or Cmd-Tab switch targets
   the activated process, even when another copy of the same app is running.
@@ -147,21 +146,14 @@ Recovery uses the same window controls as ordinary stashing. The
 - A Dock title is not a window identity. A title fallback must be unique; system
   deminiaturization and verified focused-window observations address their exact
   managed window. Ambiguous title matches never open an additional stash.
-- The existing menu may expose an explicit command to expand all stashes.
-  System Mission Control/App Exposé inputs may only be mapped when a reliable
-  native observation proves that action; a Space change or an arbitrary arrow
-  chord is not such proof. Unsupported system inputs must be described honestly.
+- The existing menu exposes an explicit command to expand all stashes.
+  Map system Mission Control or App Exposé only when a native signal directly
+  identifies that action; do not infer it from Space changes or Control-arrow chords.
 
 ## Verification and presentation
 
-Keep AppKit-free decisions in EdgeStashLogic. Verify failure/late-callback paths
-through the adapters that execute them, as well as shared policy timelines.
-The existing System window, marker, merged strip, and pin carry status and
-accessibility actions; these changes add no presentation production. Native
-multi-display/macOS 27 acceptance remains separate from builds and simulations.
-
-Implementation and workspace verification are recorded in
-[the 2026-11-09 reliability review](../reviews/2026-11-09-reliability-fixes.md).
-Owner multi-display acceptance and native input-source acceptance remain open.
-The 2026-11-11 Stickies field evidence and asynchronous-write repairs are recorded
-in [the incident review](../reviews/2026-11-11-minimized-window-position.md).
+Keep AppKit-free decisions in `EdgeStashLogic` and test failure and
+late-callback paths through both the adapters and shared policy timelines.
+Status and accessibility actions reuse the existing System window, marker,
+merged strip, and pin. Owner multi-display, input-source, and macOS 27 review
+remain open.

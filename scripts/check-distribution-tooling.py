@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
-"""Exercise release failure handling and ZIP/Cask consistency with fake Apple tools.
+"""Exercise release failure handling and ZIP/Cask consistency with simulated Apple tools.
 
-Uses real ditto/ZIP/plist handling on macOS. These checks do not prove signing,
-notarization, Gatekeeper acceptance, or permission retention on a real Mac.
+Uses real ditto, ZIP, and plist handling on macOS.
 """
 
 import hashlib

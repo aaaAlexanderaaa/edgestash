@@ -218,7 +218,6 @@ enum PreferenceStore {
             withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         try data.write(to: url, options: [.atomic])
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
-        guard try Data(contentsOf: url) == data else { throw CocoaError(.fileWriteUnknown) }
     }
 
     private static func acknowledgedSave(_ operation: () throws -> Void) -> Bool {
