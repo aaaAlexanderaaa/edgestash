@@ -10,13 +10,9 @@ enum RescueTrigger {
 
 struct StashRescue {
     var services: PlatformServices = .live
-    var records: () -> [RescueDossier] = { Preferences.shared.rescueDossiers }
-    var remove: (pid_t, UInt32) -> Void = { Preferences.shared.removeRescueDossier(processID: $0, windowNumber: $1) }
-    var save: (RescueDossier) -> Bool = { dossier in
-        guard Preferences.shared.upsertRescueDossier(dossier) else { return false }
-        Preferences.shared.addGhostedWindowID(pid: dossier.subject.processID, windowID: dossier.subject.windowNumber)
-        return true
-    }
+    var records: () -> [RescueDossier] = { RescueJournalStore.shared.records }
+    var remove: (pid_t, UInt32) -> Void = { RescueJournalStore.shared.remove(processID: $0, windowNumber: $1) }
+    var save: (RescueDossier) -> Bool = { RescueJournalStore.shared.upsert($0) }
     var displays: () -> [DisplayGeometry] = { DisplayCatalog.adjacencyGeometries() }
     var isTrusted: () -> Bool = { AccessibilityGrant.isTrusted(prompt: false) }
     var runningApps: () -> [NSRunningApplication] = { NSWorkspace.shared.runningApplications }

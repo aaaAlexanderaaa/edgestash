@@ -45,14 +45,7 @@ import EdgeStashLogic
             placement: .init(edge: 0, frame: StoredGeometry(CGRect(x: 10, y: 10, width: 600, height: 400)),
                              display: StoredGeometry(CGRect(x: 0, y: 0, width: 1920, height: 1080))),
             landing: StoredGeometry(CGPoint(x: 100, y: 100)), recordedAt: Date(timeIntervalSince1970: 1000))
-        var document = StoredDocument()
-        document.approachWidth = 0
-        document.approachHeight = 0
-        document.transientMods = 1 << 20
-        document.transientKey = 0
-        document.languageID = 1 // Legacy selection remains readable and is ignored by copy.
-        document.apps["test.synthetic"] = AppStashProfile(stashOn: true, tint: "azure")
-        document.rescues = [record]
+
         guard let home = ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"],
               let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first,
               support.resolvingSymlinksInPath().path.hasPrefix(
@@ -60,137 +53,243 @@ import EdgeStashLogic
             fputs("Native preference checks require an isolated CFFIXED_USER_HOME.\n", stderr)
             exit(2)
         }
-        expect(PreferenceStore.save(document) && PreferenceStore.saveRescues([record]),
-               "legacy preference fixture and rescue journal are isolated from user settings")
-        var legacy = try JSONSerialization.jsonObject(with: Data(contentsOf: PreferenceStore.fileURL)) as! [String: Any]
-        legacy["mutedMultiWindowAdvice"] = true
-        try JSONSerialization.data(withJSONObject: legacy).write(to: PreferenceStore.fileURL, options: .atomic)
-        let decodedLegacy = PreferenceStore.load()
-        expect(!decodedLegacy.partiallyDecoded && decodedLegacy.diagnosticsRecorderEnabled == nil,
-               "a retired tip preference is not damage or a recorder opt-in")
-
+        let appID = "test.synthetic"
+        let retiredFlag = "mutedMultiWindowAdvice"
+        let slot = StoredScreenSetSlot(windowNumber: 42, bundleID: appID, displayID: "display-a", edge: 0)
+        let configuration = StoredScreenSet(fingerprint: .init(displayIDs: ["display-a"], relations: []),
+                                            slots: [slot])
+        let legacy: [String: Any] = [
+            "version": 3, "approachWidth": 0, "approachHeight": 0, "transientMods": 1 << 20, "transientKey": 0,
+            "languageID": 1, "apps": [appID: ["stashOn": true, "tint": "azure"]], retiredFlag: true,
+            "rescues": try JSONSerialization.jsonObject(with: JSONEncoder().encode([record])),
+            "screenSets": try JSONSerialization.jsonObject(with: JSONEncoder().encode([configuration]))
+        ]
+        func write(_ object: [String: Any], to url: URL) throws {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try JSONSerialization.data(withJSONObject: object).write(to: url, options: .atomic)
+        }
+        func sibling(_ url: URL, _ name: String) -> URL { url.deletingLastPathComponent().appendingPathComponent(name) }
+        let liveURL = PreferenceStore.fileURL
+        try write(legacy, to: liveURL)
         let preferences = Preferences.shared
         expect(preferences.gateSpanX == 0 && preferences.gateSpanY == 0,
-               "zero hover buffers survive a preferences save and fresh load")
+               "zero hover buffers survive v3 hydration")
+        let decodedLegacy = SettingsRepository.shared.document
+        expect(!decodedLegacy.partiallyDecoded && decodedLegacy.diagnosticsRecorderEnabled != true,
+               "a retired tip preference is not damage or a recorder opt-in")
+        expect(decodedLegacy.captureScope == .selectedApps && decodedLegacy.excludedBundleIDs.isEmpty,
+               "upgrading leaves passive drag opt-in, including for unconfigured apps")
+        expect(preferences.rescueDossiers == [record],
+               "a v3 rescue is recovered before ordinary settings are upgraded")
+        expect(ScreenSetStore.shared.storedScreenSets == ScreenSetMemoryCoordinator.startingFresh([configuration]),
+               "v3 configured screen sets survive hydration without reviving old window IDs")
+        var facadeChanges = 0
+        let facadeToken = preferences.objectWillChange.sink { facadeChanges += 1 }
         preferences.gateSpanX = 71
-        let savedPreferences = PreferenceStore.load()
-        expect(preferences.tintKey(for: "test.synthetic") == "azure" && savedPreferences.apps["test.synthetic"]?.tint == "azure",
-               "hydrating and saving ordinary settings preserves the chosen preset")
-        expect(savedPreferences.languageID == 1 && savedPreferences.rescues == [record]
-            && savedPreferences.approachWidth == 71 && L10n.tabApps == "Apps",
+        expect(facadeChanges == 1, "changing a setting repaints the observing Settings view once")
+        preferences.gateSpanX = 71
+        expect(facadeChanges == 1, "writing the same setting does not repaint Settings again")
+        facadeToken.cancel()
+        let savedPreferences = SettingsRepository(at: liveURL).document
+        expect(preferences.tintKey(for: appID) == "azure" && savedPreferences.apps[appID]?.tint == "azure"
+            && savedPreferences.apps[appID]?.stashOn == true, "hydrating and saving preserves an enabled app and custom tint")
+        expect(savedPreferences.languageID == 1 && RescueJournalStore(settingsURL: liveURL).records == [record]
+            && savedPreferences.globalDefaults.gateSpanX == 71 && L10n.tabApps == "Apps",
                "ordinary Preferences saves preserve legacy language metadata and rescues with English copy")
-        var chordChanges: [StoredDocument] = []
+        let migrated = try JSONSerialization.jsonObject(with: Data(contentsOf: liveURL)) as! [String: Any]
+        expect(migrated["version"] as? Int == 4 && migrated["rescues"] == nil && migrated["screenSets"] == nil,
+               "v4 ordinary settings contain neither runtime store")
+        var chordChanges: [StoredDocumentV4] = []
+        var changeDomains: [Set<PreferenceChangeDomain>] = []
         let token = NotificationCenter.default.publisher(for: PreferenceSignal.didChange)
-            .sink { _ in chordChanges.append(PreferenceStore.load()) }
+            .sink { note in
+                chordChanges.append(SettingsRepository(at: liveURL).document)
+                changeDomains.append(note.userInfo?["domains"] as? Set<PreferenceChangeDomain> ?? [])
+            }
         preferences.setTransientChord(modifiers: 1 << 19, keyCode: 11)
-        let backup = PreferenceStore.fileURL.deletingLastPathComponent().appendingPathComponent("store.previous.json")
-        let beforeEdit = try JSONDecoder().decode(StoredDocument.self, from: Data(contentsOf: backup))
+        let backup = sibling(liveURL, "store.previous.json")
+        let beforeEdit = try JSONDecoder().decode(StoredDocumentV4.self, from: Data(contentsOf: backup))
         preferences.clearTransientChord()
         token.cancel()
         expect(beforeEdit.transientMods == 1 << 20 && beforeEdit.transientKey == 0
-            && chordChanges.count == 2
+            && changeDomains == [[.shortcuts], [.shortcuts]] && chordChanges.count == 2
             && chordChanges[0].transientMods == 1 << 19 && chordChanges[0].transientKey == 11
             && chordChanges[1].transientMods == nil && chordChanges[1].transientKey == nil,
-               "replacing and clearing a shortcut each publish one complete pair; backup keeps the prior chord")
+               "changing a chord publishes one shortcuts edit with the complete pair; its backup keeps the prior chord")
 
-        expect(PreferenceStore.saveRescues([], replacing: [record]), "simulate a changed rescue journal")
+        let externalJournal = RescueJournalStore(settingsURL: liveURL)
+        expect(externalJournal.saveRescues([], replacing: [record]), "simulate an independently changed rescue journal")
         expect(!preferences.upsertRescueDossier(record) && preferences.persistenceFailed
             && preferences.rescueDossiers == [record], "a rejected rescue save keeps the record and shows the warning")
-        expect(PreferenceStore.saveRescues([record], replacing: []) && preferences.upsertRescueDossier(record)
-            && !preferences.persistenceFailed, "a successful retry clears the warning without a settings edit")
+        preferences.gateSpanX = 72
+        expect(preferences.persistenceFailed, "ordinary settings success cannot hide a failed rescue save")
+        expect(externalJournal.saveRescues([record], replacing: []) && preferences.upsertRescueDossier(record)
+            && !preferences.persistenceFailed, "a successful rescue retry clears the warning")
+
+        let damagedScope = store("damaged-capture-scope")
+        try write(["version": 4, "captureScope": "allAppsExceptExcluded", "excludedBundleIDs": [appID, 7] as [Any],
+                   "globalDefaults": ["material": "unknown", "gateSpanX": 321, "mergesStrips": false],
+                   "apps": [appID: ["stashOn": true, "tint": "azure", "alpha": "invalid"]]], to: damagedScope)
+        let partial = SettingsRepository(at: damagedScope).document
+        expect(partial.partiallyDecoded && partial.excludedBundleIDs.contains(appID),
+               "one malformed exclusion cannot enable capture for a known excluded app")
+        expect(partial.globalDefaults.gateSpanX == 321 && !partial.globalDefaults.mergesStrips,
+               "an unreadable default does not reset other appearance and interaction settings")
+        expect(partial.apps[appID]?.stashOn == true && partial.apps[appID]?.tint == "azure",
+               "one malformed optional profile setting cannot discard membership or tint")
+
+        let repairedSets = store("repaired-screen-sets")
+        try write([:], to: repairedSets)
+        let setsFile = sibling(repairedSets, "screen-sets.json")
+        try Data("invalid".utf8).write(to: setsFile)
+        let missedSets = ScreenSetStore(settingsURL: repairedSets)
+        try JSONEncoder().encode([configuration]).write(to: setsFile)
+        let nextSet = StoredScreenSet(fingerprint: .init(displayIDs: ["display-b"], relations: []), slots: [])
+        missedSets.storedScreenSets = [nextSet]
+        let retainedSets = try JSONDecoder().decode([StoredScreenSet].self, from: Data(contentsOf: setsFile))
+        expect(Set(retainedSets.map(\.fingerprint)) == [configuration.fingerprint, nextSet.fingerprint]
+            && !missedSets.saveFailed && retainedSets.allSatisfy { $0.slots.isEmpty },
+               "the first placement edit after a failed read preserves recovered configurations, not stale window IDs")
+
+        let repairedSettings = store("repaired-settings")
+        try write([:], to: repairedSettings)
+        try Data("invalid".utf8).write(to: repairedSettings)
+        let missedSettings = SettingsRepository(at: repairedSettings)
+        try write(["version": 4, "apps": [appID: ["stashOn": true, "tint": "azure"]]], to: repairedSettings)
+        expect(missedSettings.update { $0.languageID = 2 }
+            && SettingsRepository(at: repairedSettings).document.apps[appID]?.stashOn == true,
+               "a settings edit after an unreadable load preserves profiles that became readable")
 
         let url = store("independent")
-        expect(PreferenceStore.save(document, at: url), "initial settings save is acknowledged")
-        expect(PreferenceStore.saveRescues([record], at: url), "rescue has an independent acknowledged journal")
+        try write(legacy, to: url)
+        let settings = SettingsRepository(at: url)
+        let rescue = RescueJournalStore(settingsURL: url)
+        let screenStore = ScreenSetStore(settingsURL: url)
+        expect(rescue.records == [record] && screenStore.storedScreenSets.map(\.fingerprint) == [configuration.fingerprint],
+               "both independent runtime stores hydrate the original v3 snapshot")
+        expect(settings.update { $0.globalDefaults.gateSpanY = 44 }, "first ordinary edit upgrades the legacy document")
+        let storedBytes = try Data(contentsOf: url)
+        screenStore.storedScreenSets = [configuration]
+        let storedAfter = try Data(contentsOf: url)
+        let placements = try JSONDecoder().decode([StoredScreenSet].self,
+            from: Data(contentsOf: sibling(url, "screen-sets.json")))
+        expect(storedAfter == storedBytes && !screenStore.saveFailed && placements == [configuration],
+               "runtime placement writes land in screen-sets.json without rewriting store.json")
+        var labChanges: [Set<PreferenceChangeDomain>] = []
+        let labToken = NotificationCenter.default.publisher(for: PreferenceSignal.didChange)
+            .sink { note in
+                guard (note.object as? SettingsRepository) === settings else { return }
+                labChanges.append(note.userInfo?["domains"] as? Set<PreferenceChangeDomain> ?? [])
+            }
+        expect(settings.update { $0.enabledLabs["labs.example"] = true }
+            && settings.update { $0.labConfigs["labs.example"] = .object(["item": .string("value")]) },
+               "feature switches and payloads persist independently")
+        labToken.cancel()
+        expect(labChanges == [[.labs("labs.example")], [.labs("labs.example")]],
+               "editing one lab never announces an app or unrelated engine change")
+        let journal = sibling(url, "rescues.json")
+        expect(rescue.saveRescues([record], replacing: [record]), "independent rescue journal acknowledges a write")
+        let journalBytes = try Data(contentsOf: journal)
         var json = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as! [String: Any]
         var apps = json["apps"] as! [String: [String: Any]]
-        apps["test.synthetic"]!["chordScope"] = "future-value"
+        apps[appID]!["chordScope"] = "future-value"
         apps["invalid"] = ["stashOn": "not-a-bool"]
         json["apps"] = apps
-        try JSONSerialization.data(withJSONObject: json).write(to: url, options: .atomic)
-        let recovered = PreferenceStore.load(at: url)
-        expect(recovered.languageID == 1 && L10n.tabApps == "Apps" && L10n.tabSystem == "System",
-               "legacy language metadata survives while application copy remains English")
-        expect(recovered.apps.count == 1 && recovered.apps["test.synthetic"]?.chordScope == nil,
-               "unknown scope defaults independently and malformed profile cannot erase good profiles")
-        expect(recovered.rescues == [record], "ordinary profile decoding cannot discard rescue")
-        expect(PreferenceStore.save(recovered, at: url)
-            && FileManager.default.fileExists(atPath: url.deletingLastPathComponent().appendingPathComponent("store.damaged.json").path),
-               "partial input is preserved before a repaired document replaces it")
+        json["labConfigs"] = ["labs.healthy": ["values": [true, "s", NSNull()] as [Any]], "labs.broken": 1] as [String: Any]
+        try write(json, to: url)
+        let damaged = SettingsRepository(at: url)
+        let recovered = damaged.document
+        expect(recovered.partiallyDecoded && recovered.languageID == 1 && L10n.tabSystem == "System",
+               "partial corruption is marked without discarding legacy language metadata")
+        expect(recovered.apps.count == 1 && recovered.apps[appID]?.chordScope == nil,
+               "an unknown scope defaults independently; one malformed profile cannot erase valid apps")
+        expect(recovered.labConfigs == ["labs.healthy": .object(["values": .array([.bool(true), .string("s"), .null])])],
+               "a non-object lab namespace cannot erase another lab's nested JSON")
+        expect(RescueJournalStore(settingsURL: url).records == [record],
+               "partial settings decoding cannot discard rescue")
+        expect(damaged.update { $0.languageID = 2 }
+            && FileManager.default.fileExists(atPath: sibling(url, "store.damaged.json").path),
+               "the damaged bytes are preserved before repaired settings replace them")
+        let reloaded = SettingsRepository(at: url).document
+        let journalAfter = try Data(contentsOf: journal)
+        expect(reloaded.labConfigs == recovered.labConfigs && reloaded.apps == recovered.apps
+            && !reloaded.partiallyDecoded && journalBytes == journalAfter,
+               "a repaired settings round trip preserves healthy domains and never rewrites the rescue journal")
         try Data("broken JSON".utf8).write(to: url, options: .atomic)
-        expect(PreferenceStore.load(at: url).rescues == [record], "damaged main document still loads independent rescue")
-
-        let journal = url.deletingLastPathComponent().appendingPathComponent("rescues.json")
-        expect(PreferenceStore.saveRescues([record], at: url), "valid journal remains writable after damaged settings")
+        expect(RescueJournalStore(settingsURL: url).records == [record], "damaged settings cannot erase independent rescue")
+        expect(rescue.saveRescues([record], replacing: [record]), "a valid journal remains writable with damaged settings")
         try Data("broken journal".utf8).write(to: journal, options: .atomic)
-        expect(PreferenceStore.load(at: url).rescues == [record], "validated previous journal recovers damage")
-        expect(PreferenceStore.saveRescues([record], at: url), "valid recovery copy permits repair without losing records")
-        expect(PreferenceStore.saveRescues([], at: url), "completed recovery can durably clear the journal")
-        expect(PreferenceStore.load(at: url).rescues == [], "an acknowledged empty journal overrides stale settings records")
+        let journalRecovery = RescueJournalStore(settingsURL: url)
+        expect(journalRecovery.records == [record], "validated previous journal recovers damage")
+        expect(journalRecovery.saveRescues([record], replacing: [record]), "valid recovery copy permits repair")
+        expect(journalRecovery.saveRescues([], replacing: [record])
+            && RescueJournalStore(settingsURL: url).records.isEmpty, "acknowledged empty journal overrides stale records")
 
         let redundant = store("latest-complete-copy")
         var secondRecord = record
         secondRecord.subject.windowNumber = 43
-        expect(PreferenceStore.saveRescues([record], at: redundant)
-            && PreferenceStore.saveRescues([record, secondRecord], at: redundant),
-               "both first and second hidden windows have acknowledged rescue records")
-        try Data("corrupt current".utf8).write(to: redundant.deletingLastPathComponent().appendingPathComponent("rescues.json"))
-        expect(PreferenceStore.load(at: redundant).rescues == [record, secondRecord],
-               "recovery copy includes the newest hidden window, not only the preceding set")
-        expect(!PreferenceStore.saveRescues([secondRecord], replacing: [], at: redundant)
-            && PreferenceStore.load(at: redundant).rescues == [record, secondRecord],
-               "a process that failed its initial read cannot overwrite newly readable, unobserved rescue records")
+        let duplicate = RescueJournalStore(settingsURL: redundant)
+        expect(duplicate.saveRescues([record], replacing: [])
+            && duplicate.saveRescues([record, secondRecord], replacing: [record]),
+               "both hidden windows have acknowledged rescue records")
+        try Data("corrupt current".utf8).write(to: sibling(redundant, "rescues.json"))
+        let fromBackup = RescueJournalStore(settingsURL: redundant)
+        expect(fromBackup.records == [record, secondRecord], "recovery copy includes the newest hidden window")
+        expect(!fromBackup.saveRescues([secondRecord], replacing: [])
+            && RescueJournalStore(settingsURL: redundant).records == [record, secondRecord],
+               "a process that missed a read cannot overwrite unobserved rescue records")
         let concurrent = store("concurrent-compare-and-save")
-        expect(PreferenceStore.saveRescues([], at: concurrent), "concurrent fixture starts empty")
+        let writers = (0..<2).map { _ in RescueJournalStore(settingsURL: concurrent) }
+        let proposals = [record, secondRecord]
         let resultLock = NSLock()
-        var acknowledged = 0
+        var acknowledgements: [RescueDossier] = []
         DispatchQueue.concurrentPerform(iterations: 2) { index in
-            let saved = PreferenceStore.saveRescues([index == 0 ? record : secondRecord], replacing: [], at: concurrent)
-            resultLock.lock()
-            if saved { acknowledged += 1 }
-            resultLock.unlock()
+            if writers[index].saveRescues([proposals[index]], replacing: []) {
+                resultLock.lock(); acknowledgements.append(proposals[index]); resultLock.unlock()
+            }
         }
-        expect(acknowledged == 1 && PreferenceStore.load(at: concurrent).rescues?.count == 1,
-               "concurrent compare-and-save cannot acknowledge two hides while dropping one record")
+        expect(acknowledgements.count == 1 && RescueJournalStore(settingsURL: concurrent).records == acknowledgements,
+               "separate CAS writers acknowledge exactly one proposal; that complete record survives")
 
         let bad = store("unreadable-journal")
-        expect(PreferenceStore.save(document, at: bad), "bad-journal fixture settings saved")
-        try Data("bad".utf8).write(to: bad.deletingLastPathComponent().appendingPathComponent("rescues.json"))
-        expect(!PreferenceStore.saveRescues([record], at: bad), "unreadable journal without backup blocks a new hide")
-        expect(PreferenceStore.save(document, at: bad) && PreferenceStore.rescueSaveFailed,
-               "an ordinary settings save cannot clear an unresolved rescue failure")
-        let preserved = try Data(contentsOf: bad.deletingLastPathComponent().appendingPathComponent("rescues.json"))
-        expect(preserved == Data("bad".utf8),
-               "failed rescue read is not overwritten with assumed empty state")
+        try write(legacy, to: bad)
+        try Data("bad".utf8).write(to: sibling(bad, "rescues.json"))
+        let badJournal = RescueJournalStore(settingsURL: bad)
+        expect(!badJournal.saveRescues([record], replacing: []), "an unreadable journal without backup blocks a hide")
+        let unrelated = SettingsRepository(at: bad)
+        _ = unrelated.update { $0.languageID = 2 }
+        expect(badJournal.rescueSaveFailed, "an ordinary settings edit cannot erase an unresolved rescue failure")
+        let preserved = try Data(contentsOf: sibling(bad, "rescues.json"))
+        expect(preserved == Data("bad".utf8), "an unreadable rescue journal is not overwritten with assumed empty state")
 
         let legacyOnly = store("legacy-previous-only")
-        let legacyDir = legacyOnly.deletingLastPathComponent()
-        try FileManager.default.createDirectory(at: legacyDir, withIntermediateDirectories: true)
-        let previousSettings = legacyDir.appendingPathComponent("store.previous.json")
+        try FileManager.default.createDirectory(at: legacyOnly.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let previousSettings = sibling(legacyOnly, "store.previous.json")
         try Data("damaged former settings".utf8).write(to: previousSettings)
-        expect(!PreferenceStore.saveRescues([record], replacing: [], at: legacyOnly)
-            && !FileManager.default.fileExists(atPath: legacyDir.appendingPathComponent("rescues.json").path),
-               "an unreadable sole legacy copy cannot be treated as an empty rescue set")
-        try JSONEncoder().encode(document).write(to: previousSettings)
-        expect(!PreferenceStore.saveRescues([], replacing: [], at: legacyOnly)
-            && PreferenceStore.saveRescues([record, secondRecord], replacing: [record], at: legacyOnly),
-               "a readable legacy backup still migrates using its actual rescue set")
+        expect(!RescueJournalStore(settingsURL: legacyOnly).saveRescues([record], replacing: [])
+            && !FileManager.default.fileExists(atPath: sibling(legacyOnly, "rescues.json").path),
+               "an unreadable sole legacy copy is not an empty rescue set")
+        try write(legacy, to: previousSettings)
+        let previousOnly = RescueJournalStore(settingsURL: legacyOnly)
+        expect(!previousOnly.saveRescues([], replacing: [])
+            && previousOnly.saveRescues([record, secondRecord], replacing: [record]),
+               "a readable legacy backup migrates using its actual rescue set")
 
         let locked = store("read-only")
-        expect(PreferenceStore.save(document, at: locked), "read-only fixture starts with a valid rescue")
+        try write(legacy, to: locked)
         let directory = locked.deletingLastPathComponent()
         try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: directory.path)
-        expect(!PreferenceStore.saveRescues([record], at: locked), "filesystem rejection is a failed hide acknowledgement")
+        let readOnly = RescueJournalStore(settingsURL: locked)
+        expect(!readOnly.saveRescues([record], replacing: [record]), "filesystem rejection cannot acknowledge a hide")
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
-        expect(PreferenceStore.load(at: locked).rescues == [record], "failed migration preserves the original rescue")
+        expect(RescueJournalStore(settingsURL: locked).records == [record], "failed migration preserves the original rescue")
         let blockedMain = store("failed-settings")
         try FileManager.default.createDirectory(at: blockedMain, withIntermediateDirectories: true)
-        expect(!PreferenceStore.save(document, at: blockedMain), "an invalid main-document path fails explicitly")
-        // A valid independent rescue copy can still be saved; settings failure
-        // must remain visible rather than being cleared by that success.
-        try JSONEncoder().encode([record]).write(to: blockedMain.deletingLastPathComponent().appendingPathComponent("rescues.json"))
-        expect(PreferenceStore.saveRescues([record], at: blockedMain) && PreferenceStore.lastSaveFailed,
-               "rescue success cannot clear the independent main-settings failure")
+        let failedMain = SettingsRepository(at: blockedMain)
+        expect(!failedMain.update { $0.languageID = 2 }, "an invalid main-document path fails explicitly")
+        try JSONEncoder().encode([record]).write(to: sibling(blockedMain, "rescues.json"))
+        expect(RescueJournalStore(settingsURL: blockedMain).saveRescues([record], replacing: [record])
+            && failedMain.lastSaveFailed, "rescue success cannot clear independent settings failure")
         expect(KeyGlyphs.label(for: 4) == "H" && KeyGlyphs.label(for: 5) == "G" && KeyGlyphs.label(for: 11) == "B",
                "physical G/H/B shortcuts display the correct ANSI labels")
 
@@ -238,7 +337,7 @@ import EdgeStashLogic
                "a default menu has no recorder controls or recorder separator")
         preferences.diagnosticsRecorderEnabled = true
         delegate.menuNeedsUpdate(menu)
-        expect(PreferenceStore.load().diagnosticsRecorderEnabled == true
+        expect(SettingsRepository(at: liveURL).document.diagnosticsRecorderEnabled == true
             && visibleRecordingItems() == [L10n.text("performance.start")],
                "opt-in survives a settings save and exposes Start")
         preferences.diagnosticsRecorderEnabled = false

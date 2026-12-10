@@ -56,10 +56,9 @@ enum DisplayCatalog {
     static func show(_ displays: [DisplayGeometry]) { NSScreen.screens = displays.map { NSScreen(geometry: $0) } }
 }
 
-final class Preferences {
-    static let shared = Preferences()
+final class ScreenSetStore {
+    static let shared = ScreenSetStore()
     var storedScreenSets: [ScreenSetConfiguration] = []
-    func configuredFingerprints() -> Set<ScreenSetFingerprint> { Set(storedScreenSets.map(\.fingerprint)) }
 }
 
 enum StashDiagnostics {
@@ -245,17 +244,17 @@ struct AdapterReplay {
                         for waking in [false, true] {
                             timelines += 1
                             DisplayCatalog.show(displays)
-                            Preferences.shared.storedScreenSets = [full]
+                            ScreenSetStore.shared.storedScreenSets = [full]
                             let sessions = allSlots.map { StashSession($0, managed: true) } + [StashSession(extra, managed: false)]
                             let coordinator = ScreenSetCoordinator()
                             coordinator.captureReplayBaseline(sessions)
                             let pair = [displays[0], displays[order[0]]]
                             if configuredIntermediate {
                                 let relocated = ScreenSetPlacement(windowNumber: 2, bundleID: "adapter.test", displayID: "A", edge: 2)
-                                Preferences.shared.storedScreenSets += [ScreenSetConfiguration(
+                                ScreenSetStore.shared.storedScreenSets += [ScreenSetConfiguration(
                                     fingerprint: ScreenSetObservation(displays: pair).fingerprint, slots: [relocated, extra])]
                             }
-                            let memories = Preferences.shared.storedScreenSets
+                            let memories = ScreenSetStore.shared.storedScreenSets
                             coordinator.replayApply(displays.enumerated().filter { $0.offset != removal[0] }.map(\.element), afterWake: waking)
                             coordinator.replayApply([displays[0]], afterWake: waking)
                             sessions.forEach { $0.outcome = failure }
@@ -264,7 +263,7 @@ struct AdapterReplay {
                             coordinator.replayApply(displays.reversed(), afterWake: waking)
                             let live = Dictionary(uniqueKeysWithValues: sessions.compactMap(\.screenSetSlot).map { ($0.key, $0) })
                             check(live == Dictionary(uniqueKeysWithValues: allSlots.map { ($0.key, $0) }), "final membership case \(timelines)")
-                            check(Preferences.shared.storedScreenSets == memories, "memory changed case \(timelines)")
+                            check(ScreenSetStore.shared.storedScreenSets == memories, "memory changed case \(timelines)")
                             check(coordinator.replayPending.isEmpty, "stale intermediate retry case \(timelines)")
                             check(sessions.allSatisfy { $0.pendingScreenSetRecovery == nil }, "stale session recovery case \(timelines)")
                             coordinator.invalidate()
@@ -279,7 +278,7 @@ struct AdapterReplay {
         // and retry completion must not reapply successful sibling windows.
         for order in [[1, 2], [2, 1]] {
             DisplayCatalog.show([displays[0]])
-            Preferences.shared.storedScreenSets = [full]
+            ScreenSetStore.shared.storedScreenSets = [full]
             let sessions = allSlots.map { StashSession($0, managed: false) }
             let coordinator = ScreenSetCoordinator()
             coordinator.captureReplayBaseline(sessions)
@@ -310,7 +309,7 @@ struct AdapterReplay {
                 for slow in [false, true] {
                     powerTimelines += 1
                     DisplayCatalog.show(displays)
-                    Preferences.shared.storedScreenSets = [full]
+                    ScreenSetStore.shared.storedScreenSets = [full]
                     let sessions = allSlots.map { StashSession($0, managed: true) }
                     let coordinator = ScreenSetCoordinator()
                     coordinator.captureReplayBaseline(sessions)
@@ -339,7 +338,7 @@ struct AdapterReplay {
                     check(Dictionary(uniqueKeysWithValues: sessions.compactMap(\.screenSetSlot).map { ($0.key, $0) })
                         == Dictionary(uniqueKeysWithValues: allSlots.map { ($0.key, $0) }),
                           "power timeline restores the configured final membership case \(powerTimelines)")
-                    check(Preferences.shared.storedScreenSets == [full], "power timeline never overwrites memory")
+                    check(ScreenSetStore.shared.storedScreenSets == [full], "power timeline never overwrites memory")
                     check(!coordinator.environmentGate.state.isQuiet && !coordinator.replayHasWakeBaseline,
                           "complete final enumeration ends wake")
                     if !slow { check(sessions.allSatisfy { $0.scatters == 0 }, "rapid enumeration never releases a stash") }
@@ -350,7 +349,7 @@ struct AdapterReplay {
 
         for order in [[1, 2], [2, 1]] {
             DisplayCatalog.show(displays)
-            Preferences.shared.storedScreenSets = [full]
+            ScreenSetStore.shared.storedScreenSets = [full]
             let sessions = allSlots.map { StashSession($0, managed: true) }
             let coordinator = ScreenSetCoordinator()
             coordinator.captureReplayBaseline(sessions)
@@ -379,7 +378,7 @@ struct AdapterReplay {
         // Use real elapsed wall time for one failed-write budget: initial plus
         // the actual 1/2/4-second retries. No timestamp or retry state is patched.
         DisplayCatalog.show([displays[0]])
-        Preferences.shared.storedScreenSets = [full]
+        ScreenSetStore.shared.storedScreenSets = [full]
         let failedSessions = allSlots.map { StashSession($0, managed: false) }
         let failedCoordinator = ScreenSetCoordinator()
         failedCoordinator.captureReplayBaseline(failedSessions)
@@ -397,7 +396,7 @@ struct AdapterReplay {
               "exhausted write leaves a visible fallback and no additional retry")
         check(failedSessions[0].attempts == 1 && failedSessions[2].attempts == 1,
               "failed-write retries do not repeat successful sibling writes")
-        check(Preferences.shared.storedScreenSets == [full], "retry exhaustion preserves the complete memory")
+        check(ScreenSetStore.shared.storedScreenSets == [full], "retry exhaustion preserves the complete memory")
         failedSessions[1].outcome = .succeeded
         failedCoordinator.replayApply([displays[0]])
         failedCoordinator.replayApply(displays)
@@ -411,7 +410,7 @@ struct AdapterReplay {
         for outcome in [ScreenSetApplicationResult.blockedSpace, .waitingForPersistence] {
             for retained in [false, true] {
                 DisplayCatalog.show(retained ? displays : [displays[0]])
-                Preferences.shared.storedScreenSets = [full]
+                ScreenSetStore.shared.storedScreenSets = [full]
                 let sessions = allSlots.map { StashSession($0, managed: retained) }
                 let coordinator = ScreenSetCoordinator()
                 coordinator.captureReplayBaseline(sessions)
@@ -437,7 +436,7 @@ struct AdapterReplay {
                     check(sessions[1].attempts == 4 && coordinator.replayPending.isEmpty
                         && sessions[1].pendingScreenSetRecovery?.placement == allSlots[1],
                           "exhaustion retains intent with no extra scheduled retry")
-                    check(Preferences.shared.storedScreenSets == [full], "exhaustion keeps configured memory")
+                    check(ScreenSetStore.shared.storedScreenSets == [full], "exhaustion keeps configured memory")
                     sessions[1].outcome = .succeeded
                     coordinator.replayApply([displays[0]])
                     coordinator.replayApply(displays)
@@ -462,7 +461,7 @@ struct AdapterReplay {
         }
         for hasIntent in [false, true] {
             DisplayCatalog.show(displays)
-            Preferences.shared.storedScreenSets = [full]
+            ScreenSetStore.shared.storedScreenSets = [full]
             let session = StashSession(allSlots[0], managed: false)
             session.usingSharedMinimize = true
             if hasIntent { session.retainRecoveryIntent(ScreenSetRecoveryIntent(placement: allSlots[0])) }
@@ -510,7 +509,7 @@ struct AdapterReplay {
             DisplayCatalog.show(original)
             let lower = ScreenSetPlacement(windowNumber: 200, bundleID: "segments.test", displayID: "A", edge: 2)
             let upper = ScreenSetPlacement(windowNumber: 201, bundleID: "segments.test", displayID: "A", edge: 2)
-            Preferences.shared.storedScreenSets = [ScreenSetConfiguration(
+            ScreenSetStore.shared.storedScreenSets = [ScreenSetConfiguration(
                 fingerprint: ScreenSetObservation(displays: original).fingerprint, slots: [lower, upper])]
             let lowerSession = StashSession(lower, managed: true), upperSession = StashSession(upper, managed: true)
             lowerSession.restoreFrame = CGRect(x: 940, y: 550, width: 500, height: 300)
@@ -536,7 +535,7 @@ struct AdapterReplay {
             var intermediateMaps: [[ScreenSetWindowKey: ScreenSetPlacement]] = []
             for removalPath in [[[0, 1], [0]], [[0, 2], [0]], [[0]]] {
                 DisplayCatalog.show(displays)
-                Preferences.shared.storedScreenSets = [full]
+                ScreenSetStore.shared.storedScreenSets = [full]
                 let sessions = allSlots.map { StashSession($0, managed: true) }
                 let coordinator = ScreenSetCoordinator()
                 coordinator.captureReplayBaseline(sessions)
@@ -557,7 +556,7 @@ struct AdapterReplay {
 
             // Main-thread stall with zero kernel sleep delta must apply normally instead of triggering wake reconciliation.
             DisplayCatalog.show(displays)
-            Preferences.shared.storedScreenSets = [full]
+            ScreenSetStore.shared.storedScreenSets = [full]
             let stallSessions = allSlots.map { StashSession($0, managed: true) }
             let stallCoordinator = ScreenSetCoordinator()
             stallCoordinator.captureReplayBaseline(stallSessions)
@@ -570,7 +569,7 @@ struct AdapterReplay {
 
             // A briefly reconnected target can disappear again while AX is still unavailable.
             DisplayCatalog.show(displays)
-            Preferences.shared.storedScreenSets = [full]
+            ScreenSetStore.shared.storedScreenSets = [full]
             let waiting = StashSession(allSlots[1], managed: true)
             waiting.awaitingWindowControl = true
             waiting.outcome = .waitingForControl
@@ -587,7 +586,7 @@ struct AdapterReplay {
 
             // Quiet increment preserves surviving-display pending retries.
             DisplayCatalog.show([displays[0]])
-            Preferences.shared.storedScreenSets = []
+            ScreenSetStore.shared.storedScreenSets = []
             let retrySessions = [StashSession(allSlots[0], managed: true), StashSession(allSlots[1], managed: false)]
             let incCoordinator = ScreenSetCoordinator()
             incCoordinator.captureReplayBaseline(retrySessions)

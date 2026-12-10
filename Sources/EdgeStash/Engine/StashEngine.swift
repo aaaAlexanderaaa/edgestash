@@ -39,8 +39,9 @@ final class StashEngine {
     private var minimizeTimer: Timer?
     private var minimizeTimerInterval: TimeInterval = 0
     private var deferredRescues: [StashRescue.Deferred] = []
-    private var cachedDisplays: [DisplayGeometry] = []
-    private var cachedPrimaryHeight: CGFloat = 0
+    private var displayEnvironment: DisplayEnvironment { .shared }
+    private var cachedDisplays: [DisplayGeometry] { displayEnvironment.geometries }
+    private var cachedPrimaryHeight: CGFloat { displayEnvironment.primaryHeight }
     private let hotkeys = StashHotkeys()
     private let merged: StashMergeCoordinator
     private var preferenceSequence: UInt64 = 0
@@ -56,7 +57,6 @@ final class StashEngine {
         self.environmentGate = environmentGate
         self.screenSets = ScreenSetCoordinator(environmentGate: environmentGate)
     }
-    private var lastTopologyRevision: UInt = 0
     private var unhiddenAt: [pid_t: TimeInterval] = [:]
     private var hiddenPIDs = Set<pid_t>()
     private(set) var isRunning = false
@@ -71,7 +71,9 @@ final class StashEngine {
         deferredRescues = StashRescue.recoverPending(reason: recoveryReason)
         refreshDisplayCache()
         NotificationCenter.default.addObserver(self, selector: #selector(screenParametersWillChange),
-                                               name: PreferenceSignal.screenParametersWillChange, object: Preferences.shared)
+                                               name: DisplayEnvironment.willChangeTopology, object: displayEnvironment)
+        NotificationCenter.default.addObserver(self, selector: #selector(screenParametersDidChange),
+                                               name: DisplayEnvironment.didChangeTopology, object: displayEnvironment)
         screenSets.captureBaseline { [weak self] in self?.sessions ?? [] }
         screenSets.onSettled = { [weak self] validateBindings in
             guard let self else { return }
@@ -103,7 +105,6 @@ final class StashEngine {
             // The desktop returned between recovery and callback registration.
             screenSets.noteTopologyChanged { [weak self] in self?.sessions ?? [] }
         }
-        lastTopologyRevision = Preferences.shared.displayTopologyRevision
         observeWorkspace()
         observeMice()
         hotkeys.onAppShortcut = { [weak self] bundleID in self?.handleAppShortcut(bundleID) }
@@ -112,7 +113,7 @@ final class StashEngine {
         merged.onPointerActivity = { [weak self] in self?.reevaluateSeamApproach() }
         NotificationCenter.default.addObserver(
             self,
-            selector: #selector(preferencesChanged),
+            selector: #selector(preferencesChanged(_:)),
             name: PreferenceSignal.didChange,
             object: nil
         )
@@ -179,19 +180,21 @@ final class StashEngine {
 
     @objc private func screenParametersWillChange() { screenSets.beginQuiet() }
 
-    @objc private func preferencesChanged() {
+    @objc private func screenParametersDidChange() {
         guard isRunning else { return }
-        hotkeys.reload()
-        let revision = Preferences.shared.displayTopologyRevision
-        if revision != lastTopologyRevision {
-            lastTopologyRevision = revision
-            refreshDisplayCache()
-            screenSets.noteTopologyChanged { [weak self] in self?.sessions ?? [] }
+        screenSets.noteTopologyChanged { [weak self] in self?.sessions ?? [] }
+    }
+
+    @objc private func preferencesChanged(_ notification: Notification) {
+        guard isRunning, let domains = notification.userInfo?["domains"] as? Set<PreferenceChangeDomain> else { return }
+        if domains.contains(.shortcuts) || domains.contains(.apps) { hotkeys.reload() }
+        if domains.contains(.apps) {
+            syncSessions()
+        } else if domains.contains(.general) || domains.contains(.displays) {
+            merged.reconcile(sessions: sessions)
+            reevaluateSeamApproach()
+            updateSeamMouseMonitor()
         }
-        if SessionLifecyclePolicy.shouldRecoverOnPreferenceChange() {
-            StashRescue.recoverPending(reason: "topology")
-        }
-        syncSessions()
     }
 
     @objc private func spaceDidChange() {
@@ -318,9 +321,7 @@ final class StashEngine {
     }
 
     private func refreshDisplayCache() {
-        let screens = NSScreen.screens
-        cachedPrimaryHeight = DisplayCatalog.primaryHeight(screens: screens)
-        cachedDisplays = DisplayCatalog.adjacencyGeometries(screens: screens)
+        displayEnvironment.refreshCache()
     }
 
     private func updateSeamMouseMonitor(needed: Bool? = nil) {
@@ -1169,9 +1170,7 @@ final class StashEngine {
         minimizeTimer = nil
         syncTimerInterval = 0
         minimizeTimerInterval = 0
-        cachedDisplays = []
         deferredRescues = []
-        cachedPrimaryHeight = 0
         hotkeys.stop()
         NotificationCenter.default.removeObserver(self)
         NSWorkspace.shared.notificationCenter.removeObserver(self)

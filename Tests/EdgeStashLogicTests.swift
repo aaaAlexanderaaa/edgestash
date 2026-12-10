@@ -2942,6 +2942,7 @@ struct EdgeStashLogicTests {
             "wake onto the pre-sleep IDs is the same set"
         )
 
+        runCaptureScopeTests { condition, message in expect(condition, message) }
         runScreenSetMemoryTests { condition, message in expect(condition, message) }
         runScreenSetOrderTests { condition, message in expect(condition, message) }
         runStateMachineBoundaryTests { condition, message in expect(condition, message) }

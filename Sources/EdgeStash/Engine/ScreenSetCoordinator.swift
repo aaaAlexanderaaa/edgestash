@@ -49,7 +49,10 @@ private final class DisplayReconfigurationHook {
 final class ScreenSetCoordinator {
     let environmentGate: EnvironmentGate
 
-    init(environmentGate: EnvironmentGate = EnvironmentGate()) {
+    private let store: ScreenSetStore
+
+    init(environmentGate: EnvironmentGate = EnvironmentGate(), store: ScreenSetStore = .shared) {
+        self.store = store
         self.environmentGate = environmentGate
     }
 
@@ -192,11 +195,10 @@ final class ScreenSetCoordinator {
         guard !reconcileUnannouncedTopology() else { return }
         restorationRetry.remove(slot.key)
         fallbackLayout.remove(slot.key)
-        let preferences = Preferences.shared
         guard let next = memory?.recording(slot, live: sessions.compactMap(\.screenSetSlot),
-                                          configurations: preferences.storedScreenSets),
-              next != preferences.storedScreenSets else { return }
-        preferences.storedScreenSets = next
+                                          configurations: store.storedScreenSets),
+              next != store.storedScreenSets else { return }
+        store.storedScreenSets = next
     }
 
     func waitForControl(of session: StashSession) {
@@ -242,14 +244,13 @@ final class ScreenSetCoordinator {
 
     func forgetPlacement(windowNumber: UInt32, bundleID: String, everywhere: Bool) {
         StashDiagnostics.record("memory.forget", ["window": windowNumber, "app": bundleID, "everywhere": everywhere])
-        let preferences = Preferences.shared
         let key = ScreenSetWindowKey(windowNumber: windowNumber, bundleID: bundleID)
         restorationRetry.remove(key)
         fallbackLayout.remove(key)
         guard let next = memory?.forgetting(key, everywhere: everywhere,
-                                           configurations: preferences.storedScreenSets),
-              next != preferences.storedScreenSets else { return }
-        preferences.storedScreenSets = next
+                                           configurations: store.storedScreenSets),
+              next != store.storedScreenSets else { return }
+        store.storedScreenSets = next
     }
 
     private func enterSleep() {
@@ -337,12 +338,12 @@ final class ScreenSetCoordinator {
         let subsetHold = wakeSubsetSince.map { Date().timeIntervalSince($0) } ?? 0
         let resolvedFingerprint = memory?.resolveConfiguredFingerprint(
             for: snapshot,
-            configurations: Preferences.shared.storedScreenSets
+            configurations: store.storedScreenSets
         ) ?? snapshot.fingerprint
         let decision = ScreenSetSettlePolicy.wakeDecision(
             preSleepIDs: preIDs,
             currentIDs: currentIDs,
-            currentIsConfigured: Preferences.shared.configuredFingerprints().contains(resolvedFingerprint),
+            currentIsConfigured: store.storedScreenSets.contains { $0.fingerprint == resolvedFingerprint },
             onlyBuiltinMissing: power.preservesClosedLid && ScreenSetSettlePolicy.onlyBuiltinMissing(
                 preSleepIDs: preIDs ?? [],
                 currentIDs: currentIDs,
@@ -378,7 +379,7 @@ final class ScreenSetCoordinator {
         let previousObservation = memory?.observation
         guard let plan = memory?.settle(
             on: snapshot,
-            configurations: Preferences.shared.storedScreenSets,
+            configurations: store.storedScreenSets,
             live: sessions.compactMap(\.screenSetSlot),
             keepMissingDisplay: keepMissingDisplay,
             afterWake: afterWake,

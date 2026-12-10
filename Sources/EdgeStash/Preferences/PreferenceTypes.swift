@@ -11,7 +11,7 @@ struct AppChord: Codable, Equatable {
 /// document format; there is no compatibility reader for other layouts.
 struct AppStashProfile: Codable, Equatable {
     var stashOn: Bool
-    var tint: String
+    var tint: String?
     var alpha: Double?
     var sides: String?
     var chord: AppChord?
@@ -26,27 +26,31 @@ struct AppStashProfile: Codable, Equatable {
     }
 
     init(from decoder: Decoder) throws {
+        try self.init(from: decoder, onDamage: {})
+    }
+
+    init(from decoder: Decoder, onDamage: () -> Void) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         stashOn = try values.decode(Bool.self, forKey: .stashOn)
-        tint = StashTintPreset.restoredToken(try values.decode(String.self, forKey: .tint))
-        alpha = try? values.decodeIfPresent(Double.self, forKey: .alpha)
-        sides = try? values.decodeIfPresent(String.self, forKey: .sides)
-        chord = try? values.decodeIfPresent(AppChord.self, forKey: .chord)
-        let rawScope = try? values.decodeIfPresent(String.self, forKey: .chordScope)
+        tint = values.optional(String.self, forKey: .tint, onDamage: onDamage).map(StashTintPreset.restoredToken)
+        alpha = values.optional(Double.self, forKey: .alpha, onDamage: onDamage)
+        sides = values.optional(String.self, forKey: .sides, onDamage: onDamage)
+        chord = values.optional(AppChord.self, forKey: .chord, onDamage: onDamage)
+        let rawScope = values.optional(String.self, forKey: .chordScope, onDamage: onDamage)
         chordScope = rawScope.flatMap(AppShortcutWindowScope.init(rawValue:))
-        allStashedDock = try? values.decodeIfPresent(String.self, forKey: .allStashedDock)
-        appearance = try? values.decodeIfPresent(StashAppearance.self, forKey: .appearance)
+        allStashedDock = values.optional(String.self, forKey: .allStashedDock, onDamage: onDamage)
+        appearance = values.optional(StashAppearance.self, forKey: .appearance, onDamage: onDamage)
     }
 
     init(
         stashOn: Bool,
-        tint: String,
+        tint: String? = nil,
         alpha: Double? = nil,
         sides: String? = nil,
         chord: AppChord? = nil,
         chordScope: AppShortcutWindowScope? = nil,
         allStashedDock: String? = nil,
-        appearance: StashAppearance? = .newProfile
+        appearance: StashAppearance? = nil
     ) {
         self.stashOn = stashOn
         self.tint = tint
