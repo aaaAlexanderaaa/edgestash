@@ -1,7 +1,33 @@
 import AppKit
 import EdgeStashLogic
 
+protocol StashMergeStripPort: AnyObject {
+    var onHoverSegment: ((ObjectIdentifier?) -> Void)? { get set }
+    var onClickSegment: ((ObjectIdentifier) -> Void)? { get set }
+    func orderOut(_ sender: Any?)
+    func present(_ model: StashMergeStripModel)
+    func updateHover(_ id: ObjectIdentifier?)
+    func segmentAtPointer() -> ObjectIdentifier?
+    func rearmHoverAfterMouseUp()
+}
+
+extension StashMergeStrip: StashMergeStripPort {}
+
 final class StashMergeCoordinator {
+    private let clock: ClockPort
+    private let makeStrip: () -> StashMergeStripPort
+    private let buttonPressed: () -> Bool
+    private let primaryHeight: () -> CGFloat
+
+    init(clock: ClockPort = LiveClock(), makeStrip: @escaping () -> StashMergeStripPort = { StashMergeStrip() },
+         buttonPressed: @escaping () -> Bool = { NSEvent.pressedMouseButtons != 0 },
+         primaryHeight: @escaping () -> CGFloat = { DisplayCatalog.primaryHeight(screens: NSScreen.screens) }) {
+        self.clock = clock
+        self.makeStrip = makeStrip
+        self.buttonPressed = buttonPressed
+        self.primaryHeight = primaryHeight
+    }
+
     /// Capsule labels size to their text: 12pt semibold measure, 8pt of pad
     /// per side, clamped to a 64–144pt band so short names stay tappable and
     /// long ones truncate instead of stretching the strip.
@@ -12,8 +38,8 @@ final class StashMergeCoordinator {
         return min(max(ceil(size.width) + 16, 64), 144)
     }
 
-    private var overlays: [String: StashMergeStrip] = [:]
-    private var hoverTimers: [String: Timer] = [:]
+    private var overlays: [String: StashMergeStripPort] = [:]
+    private var hoverTimers: [String: DispatchWorkItem] = [:]
     private var interactions: [String: HoverRevealCoordinator] = [:]
     private var selections: [String: MergeRevealSelection] = [:]
     private var approachSegments: [String: [SeamApproachSegment]] = [:]
@@ -41,8 +67,7 @@ final class StashMergeCoordinator {
         for stale in Set(overlays.keys).subtracting(desiredKeys) {
             overlays[stale]?.orderOut(nil)
             overlays.removeValue(forKey: stale)
-            hoverTimers[stale]?.invalidate()
-            hoverTimers.removeValue(forKey: stale)
+            hoverTimers.removeValue(forKey: stale)?.cancel()
             interactions.removeValue(forKey: stale)
             selections.removeValue(forKey: stale)
             approachSegments.removeValue(forKey: stale)
@@ -54,7 +79,7 @@ final class StashMergeCoordinator {
         let lookup = Dictionary(uniqueKeysWithValues: sessions.map { ($0.mergeID, $0) })
         for group in groups {
             let key = groupKey(group)
-            let overlay = overlays[key] ?? StashMergeStrip()
+            let overlay = overlays[key] ?? makeStrip()
             overlays[key] = overlay
             let widths = group.members.map { member -> CGFloat in
                 StashMergeCoordinator.measuredLabelWidth(for: member.title)
@@ -90,7 +115,7 @@ final class StashMergeCoordinator {
             } else {
                 approachGroups.remove(key)
             }
-            let primaryHeight = DisplayCatalog.primaryHeight(screens: NSScreen.screens)
+            let primaryHeight = primaryHeight()
             approachSegments[key] = presented.segments.enumerated().compactMap { index, slot in
                 // Cache geometry, not momentary button/busy admission. Mouse-up
                 // must not need a five-second reconcile to recover this band.
@@ -145,7 +170,7 @@ final class StashMergeCoordinator {
     }
 
     func tearDown() {
-        hoverTimers.values.forEach { $0.invalidate() }
+        hoverTimers.values.forEach { $0.cancel() }
         hoverTimers.removeAll()
         overlays.values.forEach { $0.orderOut(nil) }
         overlays.removeAll()
@@ -187,7 +212,7 @@ final class StashMergeCoordinator {
             if request.expanded { selections[key, default: MergeRevealSelection()].request(id) }
             if !request.source.isPassive {
                 interactions[key]?.invalidateVisit()
-                hoverTimers.removeValue(forKey: key)?.invalidate()
+                hoverTimers.removeValue(forKey: key)?.cancel()
             }
         }
     }
@@ -212,18 +237,18 @@ final class StashMergeCoordinator {
         let targetSession = id.flatMap { session($0, in: lookup) }
         // Keep the hover highlight, but an owned transition cannot arm a dwell.
         if let targetSession, !targetSession.canBeginHoverReveal(merged: true) {
-            _ = interaction.updateTarget(id.map(sessionID), now: Date(), delay: delay, buttonPressed: true)
+            _ = interaction.updateTarget(id.map(sessionID), now: clock.now, delay: delay, buttonPressed: true)
             interactions[key] = interaction
-            hoverTimers.removeValue(forKey: key)?.invalidate()
+            hoverTimers.removeValue(forKey: key)?.cancel()
             if interaction.hoveredID != previous { overlays[key]?.updateHover(id) }
             return
         }
         let ticket = interaction.updateTarget(
-            id.map(sessionID), now: Date(), delay: delay, buttonPressed: NSEvent.pressedMouseButtons != 0
+            id.map(sessionID), now: clock.now, delay: delay, buttonPressed: buttonPressed()
         )
         interactions[key] = interaction
         if interaction.pending == nil {
-            hoverTimers.removeValue(forKey: key)?.invalidate()
+            hoverTimers.removeValue(forKey: key)?.cancel()
         }
         if interaction.hoveredID != previous { overlays[key]?.updateHover(id) }
         if let ticket, let id, let session = session(id, in: lookup) {
@@ -232,28 +257,30 @@ final class StashMergeCoordinator {
     }
 
     private func armHover(_ ticket: HoverRevealTicket, key: String, session: StashSession, revision: UInt) {
-        hoverTimers.removeValue(forKey: key)?.invalidate()
-        let delay = ticket.deadline.timeIntervalSinceNow
+        hoverTimers.removeValue(forKey: key)?.cancel()
+        let delay = ticket.deadline.timeIntervalSince(clock.now)
         if delay <= 0 {
             fireHover(ticket, key: key, session: session, revision: revision)
             return
         }
-        hoverTimers[key] = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self, weak session] _ in
+        let work = DispatchWorkItem { [weak self, weak session] in
             guard let session else { return }
             self?.fireHover(ticket, key: key, session: session, revision: revision)
         }
+        hoverTimers[key] = work
+        clock.scheduleMain(after: delay) { work.perform() }
     }
 
     private func fireHover(_ ticket: HoverRevealTicket, key: String, session: StashSession, revision: UInt) {
         guard var interaction = interactions[key], interaction.pending == ticket else { return }
-        let now = Date()
+        let now = clock.now
         if now < ticket.deadline {
             armHover(ticket, key: key, session: session, revision: revision)
             return
         }
-        let target = interaction.consume(ticket, now: now, buttonPressed: NSEvent.pressedMouseButtons != 0)
+        let target = interaction.consume(ticket, now: now, buttonPressed: buttonPressed())
         interactions[key] = interaction
-        hoverTimers.removeValue(forKey: key)?.invalidate()
+        hoverTimers.removeValue(forKey: key)?.cancel()
         if target == session.mergeID {
             guard session.canBeginHoverReveal(merged: true), session.presentationRequests.revision == revision else {
                 session.diagnose("session.hover-rejected", ["merged": true, "expectedRevision": revision,
@@ -270,7 +297,7 @@ final class StashMergeCoordinator {
         lookup: [String: StashSession]
     ) {
         guard let session = session(id, in: lookup) else { return }
-        hoverTimers.removeValue(forKey: key)?.invalidate()
+        hoverTimers.removeValue(forKey: key)?.cancel()
         var interaction = interactions[key] ?? HoverRevealCoordinator()
         let collapsing = session.desiredPresentationIsExpanded
         interaction.click(targetID: session.mergeID, collapsing: collapsing)

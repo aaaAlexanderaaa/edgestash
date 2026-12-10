@@ -65,6 +65,8 @@
 		E90000000000000000000004 /* WindowServerIncident.swift in Sources */ = {isa = PBXBuildFile; fileRef = E90000000000000000000003; };
 		E90000000000000000000006 /* PerformanceRecorderMain.swift in Sources */ = {isa = PBXBuildFile; fileRef = E90000000000000000000005; };
 		E9000000000000000000000D /* EdgeStashPerformanceRecorder in Helpers */ = {isa = PBXBuildFile; fileRef = E90000000000000000000007; settings = {ATTRIBUTES = (CodeSignOnCopy, ); }; };
+		EB1000000000000000000001 /* PlatformPorts.swift in Sources */ = {isa = PBXBuildFile; fileRef = EB2000000000000000000001 /* PlatformPorts.swift */; };
+		EB1000000000000000000002 /* AXProcessLanes.swift in Sources */ = {isa = PBXBuildFile; fileRef = EB2000000000000000000002 /* AXProcessLanes.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -135,6 +137,8 @@
 		E90000000000000000000003 /* WindowServerIncident.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = scripts/WindowServerIncident.swift; sourceTree = SOURCE_ROOT; };
 		E90000000000000000000005 /* PerformanceRecorderMain.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = scripts/PerformanceRecorderMain.swift; sourceTree = SOURCE_ROOT; };
 		E90000000000000000000007 /* EdgeStashPerformanceRecorder */ = {isa = PBXFileReference; explicitFileType = "compiled.mach-o.executable"; includeInIndex = 0; path = EdgeStashPerformanceRecorder; sourceTree = BUILT_PRODUCTS_DIR; };
+		EB2000000000000000000001 /* PlatformPorts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlatformPorts.swift; sourceTree = "<group>"; };
+		EB2000000000000000000002 /* AXProcessLanes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AXProcessLanes.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -168,6 +172,7 @@
 				E90000000000000000000001 /* PerformanceRecordingController.swift */,
 				E23000000000000000000001 /* Preferences */,
 				E23000000000000000000002 /* Settings */,
+				EB3000000000000000000001 /* Platform */,
 				E43000000000000000000001 /* Engine */,
 				E43000000000000000000002 /* Overlay */,
 				E53000000000000000000001 /* Appearance */,
@@ -294,6 +299,15 @@
 			path = Appearance;
 			sourceTree = "<group>";
 		};
+		EB3000000000000000000001 /* Platform */ = {
+			isa = PBXGroup;
+			children = (
+				EB2000000000000000000001 /* PlatformPorts.swift */,
+				EB2000000000000000000002 /* AXProcessLanes.swift */,
+			);
+			path = Platform;
+			sourceTree = "<group>";
+		};
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
@@ -415,6 +429,8 @@
 				E41000000000000000000011 /* StashMarkerWindow.swift in Sources */,
 				E41000000000000000000012 /* EdgeHaloWindow.swift in Sources */,
 				E41000000000000000000013 /* HaloController.swift in Sources */,
+				EB1000000000000000000001 /* PlatformPorts.swift in Sources */,
+				EB1000000000000000000002 /* AXProcessLanes.swift in Sources */,
 				E41000000000000000000021 /* StashAnimator.swift in Sources */,
 				E41000000000000000000022 /* StashFocusReturn.swift in Sources */,
 				E41000000000000000000023 /* StashEffectOverlay.swift in Sources */,

@@ -135,13 +135,15 @@ enum StashAX {
     /// temporarily (Chromium/Electron animation smoothing), moves before sizing
     /// when growing or crossing displays so AppKit does not clamp to the old
     /// display, and re-aligns position after resize.
-    static func applyFrame(_ element: AXUIElement, _ frame: CGRect) -> (sized: Bool, moved: Bool) {
+    static func applyFrame(_ element: AXUIElement, _ frame: CGRect,
+                           configureApplication: (AXUIElement) -> Bool = { _ in true }) -> (sized: Bool, moved: Bool) {
         guard !isOwnProcess(element) else { return (false, false) }
         guard WindowRecoveryPolicy.isUsableFrame(frame) else { return (false, false) }
         var pid: pid_t = 0
         var enhancedApp: AXUIElement?
         if AXUIElementGetPid(element, &pid) == .success, pid > 0 {
             let app = AXUIElementCreateApplication(pid)
+            guard configureApplication(app) else { return (false, false) }
             if bool(app, "AXEnhancedUserInterface") == true {
                 if setBool(app, "AXEnhancedUserInterface", false) {
                     enhancedApp = app

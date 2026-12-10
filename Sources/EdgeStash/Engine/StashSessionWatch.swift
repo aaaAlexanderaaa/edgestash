@@ -15,15 +15,14 @@ final class StashWindowObserverContext {
 
 extension StashSession {
     func reconcileMinimized(
-        now: Date = Date(),
-        readAvailability: (CGDirectDisplayID) -> SeamSpaceAvailability = {
-            DisplaySpaceTransport.shared.availability(for: $0)
-        }
+        now: Date? = nil,
+        readAvailability: ((CGDirectDisplayID) -> SeamSpaceAvailability)? = nil
     ) {
-        guard !ScreenSetCoordinator.blocksUserGeometry, !awaitingWindowControl else { return }
+        guard !environmentGate.state.blocksUserGeometry, !awaitingWindowControl else { return }
         if reconcilePendingWindowWrites() { return }
         guard !recoveryEpochActive else { return }
         guard usingSharedMinimize, phase == .collapsed, !restoringShared else { return }
+        let now = now ?? services.clock.now
         guard now.timeIntervalSince(lastMinimizeCheck) >= 0.5 else { return }
         lastMinimizeCheck = now
         let previousAvailability = seamSpaceAvailability
@@ -38,7 +37,7 @@ extension StashSession {
         guard SeamSessionDurabilityPolicy.shouldAdoptUnminimizedPoll(
             ownsCollapsedMinimize: usingSharedMinimize,
             elapsedSinceOwnedMinimize: now.timeIntervalSince(lastOwnedMinimizeAt),
-            observedMinimized: StashAX.isMinimized(windowElement)
+            observedMinimized: self.services.control.isMinimized(windowElement)
         ) else { return }
         _ = expand(fromDock: false, source: .system)
     }
@@ -127,7 +126,7 @@ extension StashSession {
         // Glass owns translucency. The stored per-app alpha is unused: the
         // rail is a tinted plate, not a percentage-opacity slab.
         let color = Preferences.shared.stripColor(for: bundleID)
-        let name = NSRunningApplication(processIdentifier: pid)?.localizedName ?? bundleID
+        let name = application.localizedName ?? bundleID
         let markerEnabled = kind != .seamBeacon || canBeginSeamReveal
         let explanation = seamSpaceAvailability == .disabledFullScreen
             ? L10n.seamFullscreenDisabled
@@ -280,7 +279,7 @@ extension StashSession {
     }
 
     private func checkLeaveToCollapse() {
-        guard !ScreenSetCoordinator.blocksUserGeometry else { diagnoseLeaveGate("environment-quiet"); return }
+        guard !environmentGate.state.blocksUserGeometry else { diagnoseLeaveGate("environment-quiet"); return }
         guard !awaitingWindowControl, !recoveryEpochActive else { diagnoseLeaveGate("window-control-wait"); return }
         let mouse = NSEvent.mouseLocation
         let mouseMoved = lastLeaveMouseLocation != mouse
@@ -290,7 +289,7 @@ extension StashSession {
         guard phase == .expanded, !busy else { diagnoseLeaveGate("phase-or-busy"); return }
         guard PinControlPolicy.shouldAutoCollapse(isPinned: isPinned) else { diagnoseLeaveGate("pinned"); return }
         if usingSharedMinimize { diagnoseLeaveGate("owned-minimize"); return }
-        let now = Date()
+        let now = services.clock.now
         if NSEvent.pressedMouseButtons != 0 {
             diagnoseLeaveGate("mouse-button")
             outsideSince = nil
@@ -302,7 +301,7 @@ extension StashSession {
            now.timeIntervalSince(sample.readAt) < 1.0 {
             frame = sample.observed
         } else {
-            guard let live = StashAX.frame(of: windowElement) ?? restoreFrame else {
+            guard let live = self.services.control.frame(of: windowElement) ?? restoreFrame else {
                 diagnoseLeaveGate("no-frame")
                 return
             }
@@ -338,10 +337,10 @@ extension StashSession {
                     x: mouse.x,
                     y: StashGeometryPolicy.quartzOriginY(appKitY: mouse.y, height: 0, primaryHeight: primaryHeight)
                 )
-                lastLeaveSiblingCheckResult = StashSurface.isPointerInSiblingWindow(
+                lastLeaveSiblingCheckResult = WindowSurfacePolicy.isPointerInSiblingWindow(
                     pid: pid,
                     excluding: windowID,
-                    atQuartz: mouseQuartz
+                    at: mouseQuartz, in: services.surface.onScreenWindows() ?? []
                 )
             }
             pointerInSibling = lastLeaveSiblingCheckResult
@@ -379,7 +378,7 @@ extension StashSession {
     /// one: the user is working with the app, so the expanded stash stays out.
     private func isSiblingWindowFocused() -> Bool {
         guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
-              let focused = StashAX.focusedWindow(of: appElement) else {
+              let focused = self.services.control.focusedWindow(of: appElement) else {
             return false
         }
         return !sameWindow(as: focused)
@@ -391,7 +390,7 @@ extension StashSession {
             markWindowControlUnavailable(destruction: true)
             return
         }
-        if ignoringGeometryNotifications || ScreenSetCoordinator.blocksUserGeometry || awaitingWindowControl { return }
+        if ignoringGeometryNotifications || environmentGate.state.blocksUserGeometry || awaitingWindowControl { return }
         let minimizeNotification: ManagedMinimizeNotification?
         if name == kAXWindowMiniaturizedNotification as String {
             minimizeNotification = .miniaturized
@@ -407,7 +406,7 @@ extension StashSession {
             // Native minimize on a window we only observe is not a stash event.
             guard ownsWindowPresentation || isTemporary || recoveryEpochActive
                     || pendingScreenSetRecovery != nil else { return }
-            let observedMinimized = StashAX.isMinimized(element)
+            let observedMinimized = self.services.control.isMinimized(element)
             guard observedMinimized != nil else { markWindowControlUnavailable(); return }
             // Environment recovery owns presentation until it has verified
             // the saved appearance. A delayed miniaturize cannot release it.
@@ -436,7 +435,7 @@ extension StashSession {
         }
         if (name == kAXMovedNotification as String || name == kAXResizedNotification as String), !busy, isManaged {
             leaveFrameSample = nil
-            if ScreenSetCoordinator.active?.reconcileUnannouncedTopology() == true { return }
+            if environmentGate.onReconcileUnannouncedTopology?() == true { return }
             externalGeometryWasDragged = externalGeometryWasDragged || (NSEvent.pressedMouseButtons & 1) != 0
             scheduleDeferredGeometryReconciliation()
         }
@@ -478,10 +477,10 @@ extension StashSession {
     }
 
     private func reconcileExternalGeometry() {
-        guard !ScreenSetCoordinator.blocksUserGeometry, !awaitingWindowControl, !busy else { return }
-        if ScreenSetCoordinator.active?.reconcileUnannouncedTopology() == true { return }
+        guard !environmentGate.state.blocksUserGeometry, !awaitingWindowControl, !busy else { return }
+        if environmentGate.onReconcileUnannouncedTopology?() == true { return }
         guard let edge, let displayID else { return }
-        guard let minimized = StashAX.isMinimized(windowElement) else {
+        guard let minimized = self.services.control.isMinimized(windowElement) else {
             markWindowControlUnavailable()
             return
         }
@@ -496,14 +495,14 @@ extension StashSession {
         }
         // A minimized window need not expose bounds at all. Its saved frame
         // is only an input to the ignore decision, never new desktop geometry.
-        let observedFrame = StashAX.frame(of: windowElement)
+        let observedFrame = self.services.control.frame(of: windowElement)
         guard let frame = observedFrame ?? (minimized ? restoreFrame : nil) else { return }
         let displays = DisplayCatalog.adjacencyGeometries()
         let action = StashSessionPolicy.externalGeometryAction(
             phase: phase, presentation: presentation, frame: frame,
             displayID: displayID, edge: edge, displays: displays,
             wasDragged: wasDragged, minimized: minimized, isBusy: busy,
-            screenSetQuiet: ScreenSetCoordinator.blocksUserGeometry,
+            screenSetQuiet: environmentGate.state.blocksUserGeometry,
             recovering: recoveryEpochActive
         )
         diagnose("session.external-geometry", ["action": String(describing: action), "dragged": wasDragged,

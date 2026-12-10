@@ -3,36 +3,54 @@ import CoreGraphics
 import Darwin
 import EdgeStashLogic
 
+// The C context is a value, never an unretained Swift object. A delayed
+// delivery can only address that registration's private notification name.
+private func reconfigurationName(_ token: UInt) -> Notification.Name {
+    Notification.Name("EdgeStash.display-reconfiguration.\(token)")
+}
+
 private func screenSetDisplayReconfigCallback(
-    _ display: CGDirectDisplayID,
-    _ flags: CGDisplayChangeSummaryFlags,
-    _ userInfo: UnsafeMutableRawPointer?
+    _ display: CGDirectDisplayID, _ flags: CGDisplayChangeSummaryFlags, _ context: UnsafeMutableRawPointer?
 ) {
-    let began = flags.contains(.beginConfigurationFlag)
-    let raw = flags.rawValue
+    guard let context else { return }
+    let name = reconfigurationName(UInt(bitPattern: context))
     DispatchQueue.main.async {
-        ScreenSetCoordinator.active?.handleDisplayReconfiguration(display: display, began: began, flags: raw)
+        NotificationCenter.default.post(name: name, object: nil,
+                                        userInfo: ["display": display, "flags": flags.rawValue])
+    }
+}
+
+private final class DisplayReconfigurationHook {
+    private let context: UnsafeMutableRawPointer
+    private let observer: NSObjectProtocol
+
+    init?(_ coordinator: ScreenSetCoordinator) {
+        let token = UInt.random(in: 1...UInt(Int.max))
+        context = UnsafeMutableRawPointer(bitPattern: token)!
+        guard CGDisplayRegisterReconfigurationCallback(screenSetDisplayReconfigCallback, context) == .success
+        else { return nil }
+        observer = NotificationCenter.default.addObserver(forName: reconfigurationName(token),
+                                                          object: nil, queue: nil) { [weak coordinator] event in
+            guard let display = event.userInfo?["display"] as? CGDirectDisplayID,
+                  let raw = event.userInfo?["flags"] as? UInt32 else { return }
+            coordinator?.handleDisplayReconfiguration(display: display,
+                began: CGDisplayChangeSummaryFlags(rawValue: raw).contains(.beginConfigurationFlag), flags: raw)
+        }
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(observer)
+        CGDisplayRemoveReconfigurationCallback(screenSetDisplayReconfigCallback, context)
     }
 }
 
 /// AppKit adapter for the tested screen-set memory coordinator. Observations
 /// settle here; membership selection and memory writes stay in the logic layer.
 final class ScreenSetCoordinator {
-    /// True while a classified event is applying, so user-leave slot writes
-    /// and live-placement snapshots do not run for coordinator-driven moves.
-    private(set) static var isApplying = false
-    /// True while asleep, waking, or waiting for a topology to stop changing.
-    private(set) static var isQuiet = false
-    /// True between `kCGDisplayBeginConfigurationFlag` and completion so
-    /// WindowServer pre-relocation `AXMoved` storms cannot detach stashes
-    /// before AppKit posts `didChangeScreenParametersNotification`.
-    private(set) static var isReconfiguringDisplays = false
+    let environmentGate: EnvironmentGate
 
-    static var blocksUserGeometry: Bool { isApplying || isQuiet || isReconfiguringDisplays }
-
-    /// Quartz reports the previous desktop until native reconfiguration completes.
-    static func releaseDesktop(_ displays: @autoclosure () -> [DisplayGeometry] = DisplayCatalog.adjacencyGeometries()) -> RescueDesktop {
-        RescueDesktop(isReconfiguringDisplays ? [] : displays())
+    init(environmentGate: EnvironmentGate = EnvironmentGate()) {
+        self.environmentGate = environmentGate
     }
 
     private var memory: ScreenSetMemoryCoordinator?
@@ -51,32 +69,36 @@ final class ScreenSetCoordinator {
     var restorationRetry = ScreenSetRestorationRetry()
     private var fallbackLayout = ScreenSetFallbackLayout()
     var retryWork: DispatchWorkItem?
-    private var displayReconfigRegistered = false
+    private var displayHook: DisplayReconfigurationHook?
     var onSettled: ((_ validateBindings: Bool) -> Void)?
 
-    static weak var active: ScreenSetCoordinator?
-
     func captureBaseline(sessions: @escaping () -> [StashSession], registerDisplayCallback: Bool = true) {
-        Self.active = self
+        environmentGate.onRequestWaitForControl = { [weak self] in self?.waitForControl(of: $0) }
+        environmentGate.onCancelRestoration = { [weak self] in self?.cancelRestoration(of: $0) }
+        environmentGate.onForgetPlacement = { [weak self] in
+            self?.forgetPlacement(windowNumber: $0, bundleID: $1, everywhere: $2)
+        }
+        environmentGate.onReconcileUnannouncedTopology = { [weak self] in
+            self?.reconcileUnannouncedTopology() ?? false
+        }
         sessionSource = sessions
         let baseline = Self.metrics()
         memory = ScreenSetMemoryCoordinator(baseline: baseline)
         lastObserved = baseline
         knownBuiltinID = DisplayCatalog.builtinIdentifier()
-        Self.isQuiet = false
-        Self.isReconfiguringDisplays = false
-        if registerDisplayCallback, !displayReconfigRegistered {
-            if CGDisplayRegisterReconfigurationCallback(screenSetDisplayReconfigCallback, nil) == .success {
-                displayReconfigRegistered = true
-            }
+        environmentGate.state.isQuiet = false
+        environmentGate.state.isReconfiguringDisplays = false
+        if registerDisplayCallback, displayHook == nil {
+            displayHook = DisplayReconfigurationHook(self)
         }
     }
 
     func invalidate() {
-        if displayReconfigRegistered {
-            CGDisplayRemoveReconfigurationCallback(screenSetDisplayReconfigCallback, nil)
-            displayReconfigRegistered = false
-        }
+        displayHook = nil
+        environmentGate.onRequestWaitForControl = nil
+        environmentGate.onCancelRestoration = nil
+        environmentGate.onForgetPlacement = nil
+        environmentGate.onReconcileUnannouncedTopology = nil
         settleWork?.cancel()
         settleWork = nil
         retryWork?.cancel()
@@ -92,20 +114,20 @@ final class ScreenSetCoordinator {
         settleSleepBaseline = nil
         lastObserved = nil
         memory = nil
-        Self.isQuiet = false
-        Self.isReconfiguringDisplays = false
-        Self.active = nil
+        environmentGate.state.isQuiet = false
+        environmentGate.state.isReconfiguringDisplays = false
+        environmentGate.state.isApplying = false
     }
 
     func handleDisplayReconfiguration(display: CGDirectDisplayID, began: Bool, flags: UInt32) {
         if began {
-            Self.isReconfiguringDisplays = true
+            environmentGate.state.isReconfiguringDisplays = true
             // Don't apply the previous layout in the middle of a new display change.
             settleWork?.cancel()
             settleWork = nil
             diagnose("display.reconfig-begin", ["cgDisplay": display, "flags": flags])
         } else {
-            Self.isReconfiguringDisplays = false
+            environmentGate.state.isReconfiguringDisplays = false
             diagnose("display.reconfig-end", ["cgDisplay": display, "flags": flags])
             if !power.blocksEnumeration, let sessionSource {
                 noteTopologyChanged(sessions: sessionSource)
@@ -114,7 +136,7 @@ final class ScreenSetCoordinator {
     }
 
     func beginQuiet() {
-        Self.isQuiet = true
+        environmentGate.state.isQuiet = true
         retryWork?.cancel()
         retryWork = nil
         sessionSource?().forEach { $0.prepareForScreenSetChange() }
@@ -149,7 +171,7 @@ final class ScreenSetCoordinator {
         if preSleepFingerprint == nil {
             preSleepFingerprint = committedFingerprint
         }
-        Self.isQuiet = true
+        environmentGate.state.isQuiet = true
         scheduleSettle(observing: Self.metrics())
     }
 
@@ -164,7 +186,7 @@ final class ScreenSetCoordinator {
     }
 
     func recordPlacement(of session: StashSession, sessions: [StashSession]) {
-        guard !Self.blocksUserGeometry, !session.needsScreenSetRepair,
+        guard !environmentGate.state.blocksUserGeometry, !session.needsScreenSetRepair,
               !session.awaitingWindowControl, session.pendingScreenSetRecovery == nil,
               let slot = session.screenSetSlot else { return }
         guard !reconcileUnannouncedTopology() else { return }
@@ -193,10 +215,10 @@ final class ScreenSetCoordinator {
             // disputed AX binding is replaced. Finish release, never re-stash.
             session.shutdown(event: .visibleFallback)
         } else if session.isIdle, session.pendingVisibleFallbackOrigin != nil {
-            let applying = Self.isApplying
-            Self.isApplying = true
+            let applying = environmentGate.state.isApplying
+            environmentGate.state.isApplying = true
             session.completePendingVisibleFallback()
-            Self.isApplying = applying
+            environmentGate.state.isApplying = applying
         }
         let key = ScreenSetWindowKey(windowNumber: number, bundleID: session.bundleID)
         if let intent = restorationRetry.intent(for: key) { session.retainRecoveryIntent(intent) }
@@ -240,7 +262,7 @@ final class ScreenSetCoordinator {
             preSleepFingerprint = committedFingerprint
         }
         power.systemWillSleep()
-        Self.isQuiet = true
+        environmentGate.state.isQuiet = true
     }
 
     private func scheduleSettle(observing snapshot: ScreenSetObservation) {
@@ -331,7 +353,7 @@ final class ScreenSetCoordinator {
         diagnose("power.wake-decision", ["decision": String(describing: decision), "subsetHold": subsetHold])
         switch decision {
         case .waitLonger:
-            Self.isQuiet = true
+            environmentGate.state.isQuiet = true
             scheduleSettle(observing: snapshot)
         case .keepPreSleep:
             clearWake()
@@ -390,10 +412,10 @@ final class ScreenSetCoordinator {
             session.cancelPendingPlacement()
         }
 
-        Self.isApplying = true
+        environmentGate.state.isApplying = true
         defer {
-            Self.isApplying = false
-            Self.isQuiet = false
+            environmentGate.state.isApplying = false
+            environmentGate.state.isQuiet = false
             lastObserved = snapshot
             if let builtin = DisplayCatalog.builtinIdentifier() { knownBuiltinID = builtin }
             diagnose("screens.settled", ["pendingRetries": restorationRetry.pending.count])
@@ -491,14 +513,14 @@ final class ScreenSetCoordinator {
 
     func retryRestoration() {
         retryWork = nil
-        guard !Self.blocksUserGeometry, !reconcileUnannouncedTopology(),
+        guard !environmentGate.state.blocksUserGeometry, !reconcileUnannouncedTopology(),
               let snapshot = memory?.observation else { return }
         let due = restorationRetry.due()
         diagnose("screens.retry", ["dueCount": due.count])
         guard !due.isEmpty else { scheduleRestorationRetry(); return }
-        Self.isApplying = true
+        environmentGate.state.isApplying = true
         defer {
-            Self.isApplying = false
+            environmentGate.state.isApplying = false
             onSettled?(false)
             scheduleRestorationRetry()
         }
@@ -549,7 +571,7 @@ final class ScreenSetCoordinator {
             if lhs.bundleID != rhs.bundleID { return lhs.bundleID < rhs.bundleID }
             return (lhs.windowID ?? 0) < (rhs.windowID ?? 0)
         }
-        lazy var desktop = Self.releaseDesktop(displays)
+        lazy var desktop = environmentGate.releaseDesktop(displays)
         for session in ordered {
             guard let number = session.windowID else { continue }
             let key = ScreenSetWindowKey(windowNumber: number, bundleID: session.bundleID)
@@ -610,8 +632,8 @@ final class ScreenSetCoordinator {
         row["systemSleeping"] = power.systemSleeping
         row["screensSleeping"] = power.screensSleeping
         row["waking"] = power.isWaking
-        row["quiet"] = Self.isQuiet
-        row["applying"] = Self.isApplying
+        row["quiet"] = environmentGate.state.isQuiet
+        row["applying"] = environmentGate.state.isApplying
         row["displays"] = Self.metrics().displays.map { display in
             ["id": display.id, "frame": [Double(display.frame.minX), Double(display.frame.minY),
                                           Double(display.frame.width), Double(display.frame.height)]] as [String: Any]

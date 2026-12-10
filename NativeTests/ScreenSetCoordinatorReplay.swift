@@ -1,3 +1,41 @@
+#if AX_PROCESS_LANES_REPLAY
+import ApplicationServices
+import Foundation
+
+@main
+struct LaneReplay {
+    static func main() {
+        let lanes = AXProcessLanes()
+        let entered = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0)
+        let other = DispatchSemaphore(value: 0), next = DispatchSemaphore(value: 0)
+        let pid = getpid()
+        precondition(!lanes.enqueue(pid: pid, priority: .discovery) { fatalError("Own PID entered a lane") })
+        precondition(lanes.enqueue(pid: pid + 1, priority: .discovery) {
+            entered.signal()
+            release.wait()
+        })
+        precondition(entered.wait(timeout: .now() + 2) == .success)
+        precondition(lanes.enqueue(pid: pid + 1, priority: .interactive) { next.signal() })
+        precondition(!lanes.enqueue(pid: pid + 1, priority: .discovery) { fatalError("Discovery exceeded its budget") })
+        precondition(lanes.enqueue(pid: pid + 2, priority: .discovery) { other.signal() })
+        precondition(other.wait(timeout: .now() + 2) == .success)
+        precondition(next.wait(timeout: .now()) == .timedOut)
+        release.signal()
+        precondition(next.wait(timeout: .now() + 2) == .success)
+        let crossPID = DispatchSemaphore(value: 0)
+        let foreignHandle = AXUIElementCreateApplication(pid + 2)
+        precondition(lanes.enqueue(pid: pid + 1, priority: .interactive) {
+            precondition(!lanes.access(foreignHandle, unavailable: false) { true },
+                         "A PID worker must not synchronously acquire a second PID lane")
+            crossPID.signal()
+        })
+        precondition(crossPID.wait(timeout: .now() + 2) == .success)
+        let ownHandle = AXUIElementCreateApplication(pid)
+        precondition(!lanes.access(ownHandle, unavailable: false) { true })
+        print("AX lane replay passed: independent PIDs, same-PID serialization, load bound, own PID refusal")
+    }
+}
+#else
 // Compiled alongside Sources/EdgeStash/Engine/ScreenSetCoordinator.swift by
 // scripts/check-native-adapters.sh with injected display, session, and preference stubs.
 import CoreGraphics
@@ -31,7 +69,24 @@ enum StashDiagnostics {
 
 enum ScreenSetApplicationResult: Equatable { case succeeded, waitingForControl, waitingForPersistence, blockedSpace, failed }
 
+// The standalone coordinator replay compiles only the coordinator adapter.
+final class EnvironmentGate {
+    struct State {
+        var isApplying = false, isQuiet = false, isReconfiguringDisplays = false
+        var blocksUserGeometry: Bool { isApplying || isQuiet || isReconfiguringDisplays }
+    }
+    var state = State()
+    var onRequestWaitForControl: ((StashSession) -> Void)?
+    var onCancelRestoration: ((StashSession) -> Void)?
+    var onForgetPlacement: ((UInt32, String, Bool) -> Void)?
+    var onReconcileUnannouncedTopology: (() -> Bool)?
+    func releaseDesktop(_ displays: @autoclosure () -> [DisplayGeometry]) -> RescueDesktop {
+        RescueDesktop(state.isReconfiguringDisplays ? [] : displays())
+    }
+}
+
 final class StashSession {
+    weak var environmentGate: EnvironmentGate?
     let windowID: UInt32?
     let bundleID: String
     var screenSetSlot: ScreenSetPlacement?
@@ -73,7 +128,7 @@ final class StashSession {
     func cancelPendingPlacement() {
         pendingScreenSetRecovery = nil
         needsScreenSetRepair = false
-        ScreenSetCoordinator.active?.cancelRestoration(of: self)
+        environmentGate?.onCancelRestoration?(self)
     }
     func completePendingVisibleFallback() { pendingVisibleFallbackOrigin = nil }
     func reconcileScreenSetPresentation(inspectFirst: Bool) -> ScreenSetApplicationResult {
@@ -99,7 +154,7 @@ final class StashSession {
         scatters += 1
         landingOrigins.append(origin)
         pendingVisibleFallbackOrigin = awaitingWindowControl ? origin : nil
-        if intent == nil { ScreenSetCoordinator.active?.cancelRestoration(of: self) }
+        if intent == nil { environmentGate?.onCancelRestoration?(self) }
         screenSetSlot = nil
         pendingScreenSetRecovery = intent
         needsScreenSetRepair = intent != nil
@@ -108,6 +163,11 @@ final class StashSession {
 }
 
 extension ScreenSetCoordinator {
+    func captureReplayBaseline(_ sessions: [StashSession]) {
+        sessions.forEach { $0.environmentGate = environmentGate }
+        captureBaseline(sessions: { sessions }, registerDisplayCallback: false)
+    }
+
     func replayScatter(_ sessions: [StashSession], on displays: [DisplayGeometry]) {
         scatterLeavingStash(sessions, on: displays)
     }
@@ -152,6 +212,20 @@ struct AdapterReplay {
             assertions += 1
             if !condition { failures.append(message) }
         }
+        let first = ScreenSetCoordinator()
+        let second = ScreenSetCoordinator()
+        first.captureReplayBaseline([])
+        second.captureReplayBaseline([])
+        first.beginQuiet()
+        first.handleDisplayReconfiguration(display: 1, began: true, flags: 0)
+        first.environmentGate.state.isApplying = true
+        check(first.environmentGate.state.blocksUserGeometry && !second.environmentGate.state.blocksUserGeometry,
+              "one engine's display transaction must not suppress the other engine")
+        second.invalidate()
+        check(first.environmentGate.state.isApplying && first.environmentGate.state.isQuiet
+              && first.environmentGate.state.isReconfiguringDisplays,
+              "invalidating another coordinator leaves every live gate flag intact")
+        first.invalidate()
         let displays = ["A", "B", "C"].enumerated().map {
             DisplayGeometry(id: $0.element, frame: CGRect(x: $0.offset * 1920, y: 0, width: 1920, height: 1080))
         }
@@ -174,7 +248,7 @@ struct AdapterReplay {
                             Preferences.shared.storedScreenSets = [full]
                             let sessions = allSlots.map { StashSession($0, managed: true) } + [StashSession(extra, managed: false)]
                             let coordinator = ScreenSetCoordinator()
-                            coordinator.captureBaseline { sessions }
+                            coordinator.captureReplayBaseline(sessions)
                             let pair = [displays[0], displays[order[0]]]
                             if configuredIntermediate {
                                 let relocated = ScreenSetPlacement(windowNumber: 2, bundleID: "adapter.test", displayID: "A", edge: 2)
@@ -208,7 +282,7 @@ struct AdapterReplay {
             Preferences.shared.storedScreenSets = [full]
             let sessions = allSlots.map { StashSession($0, managed: false) }
             let coordinator = ScreenSetCoordinator()
-            coordinator.captureBaseline { sessions }
+            coordinator.captureReplayBaseline(sessions)
             coordinator.replayApply([displays[0], displays[order[0]]])
             sessions[order[0]].outcome = .waitingForControl
             coordinator.replayApply(displays, afterWake: true)
@@ -239,13 +313,13 @@ struct AdapterReplay {
                     Preferences.shared.storedScreenSets = [full]
                     let sessions = allSlots.map { StashSession($0, managed: true) }
                     let coordinator = ScreenSetCoordinator()
-                    coordinator.captureBaseline { sessions }
+                    coordinator.captureReplayBaseline(sessions)
                     coordinator.noteScreensDidSleep()
                     if systemSleep { coordinator.noteWillSleep() }
                     DisplayCatalog.show([])
                     coordinator.noteDidWake(sessions: { sessions }, systemWake: systemSleep)
                     coordinator.replayFireSettle()
-                    check(coordinator.replayHasWakeBaseline && ScreenSetCoordinator.isQuiet,
+                    check(coordinator.replayHasWakeBaseline && coordinator.environmentGate.state.isQuiet,
                           "empty enumeration retains the wake baseline case \(powerTimelines)")
                     DisplayCatalog.show([displays[0]])
                     coordinator.noteTopologyChanged { sessions }
@@ -266,7 +340,7 @@ struct AdapterReplay {
                         == Dictionary(uniqueKeysWithValues: allSlots.map { ($0.key, $0) }),
                           "power timeline restores the configured final membership case \(powerTimelines)")
                     check(Preferences.shared.storedScreenSets == [full], "power timeline never overwrites memory")
-                    check(!ScreenSetCoordinator.isQuiet && !coordinator.replayHasWakeBaseline,
+                    check(!coordinator.environmentGate.state.isQuiet && !coordinator.replayHasWakeBaseline,
                           "complete final enumeration ends wake")
                     if !slow { check(sessions.allSatisfy { $0.scatters == 0 }, "rapid enumeration never releases a stash") }
                     coordinator.invalidate()
@@ -279,7 +353,7 @@ struct AdapterReplay {
             Preferences.shared.storedScreenSets = [full]
             let sessions = allSlots.map { StashSession($0, managed: true) }
             let coordinator = ScreenSetCoordinator()
-            coordinator.captureBaseline { sessions }
+            coordinator.captureReplayBaseline(sessions)
             DisplayCatalog.show([displays[0], displays[order[0]]])
             coordinator.noteTopologyChanged { sessions }
             check(coordinator.replaySettleDelay == ScreenSetSettlePolicy.stabilityInterval
@@ -288,12 +362,12 @@ struct AdapterReplay {
             // delivered notification. The timer must observe and reschedule.
             DisplayCatalog.show([displays[0]])
             coordinator.replayFireSettle()
-            check(sessions.allSatisfy { $0.scatters == 0 } && ScreenSetCoordinator.isQuiet,
+            check(sessions.allSatisfy { $0.scatters == 0 } && coordinator.environmentGate.state.isQuiet,
                   "changed observation reschedules instead of applying stale enumeration")
             DisplayCatalog.show(displays)
             coordinator.noteTopologyChanged { sessions }
             coordinator.replayFireSettle(overran: true)
-            check(coordinator.replayHasWakeBaseline && ScreenSetCoordinator.isQuiet,
+            check(coordinator.replayHasWakeBaseline && coordinator.environmentGate.state.isQuiet,
                   "a timer delivered after a sleep-length overrun starts wake reconciliation")
             coordinator.replayFireSettle()
             check(sessions.allSatisfy { $0.isManaged && $0.scatters == 0 },
@@ -308,7 +382,7 @@ struct AdapterReplay {
         Preferences.shared.storedScreenSets = [full]
         let failedSessions = allSlots.map { StashSession($0, managed: false) }
         let failedCoordinator = ScreenSetCoordinator()
-        failedCoordinator.captureBaseline { failedSessions }
+        failedCoordinator.captureReplayBaseline(failedSessions)
         failedSessions[1].outcome = .failed
         failedCoordinator.replayApply(displays)
         let failedKey = allSlots[1].key
@@ -340,7 +414,7 @@ struct AdapterReplay {
                 Preferences.shared.storedScreenSets = [full]
                 let sessions = allSlots.map { StashSession($0, managed: retained) }
                 let coordinator = ScreenSetCoordinator()
-                coordinator.captureBaseline { sessions }
+                coordinator.captureReplayBaseline(sessions)
                 sessions[1].outcome = outcome
                 coordinator.replayApply(displays, afterWake: retained)
                 let key = allSlots[1].key
@@ -393,7 +467,7 @@ struct AdapterReplay {
             session.usingSharedMinimize = true
             if hasIntent { session.retainRecoveryIntent(ScreenSetRecoveryIntent(placement: allSlots[0])) }
             let coordinator = ScreenSetCoordinator()
-            coordinator.captureBaseline { [session] }
+            coordinator.captureReplayBaseline([session])
             coordinator.controlBecameReady(session)
             check(session.shutdowns == (hasIntent ? 0 : 1) && !session.isManaged,
                   "ready control releases only a failed capture's debt and cannot recapture")
@@ -408,7 +482,7 @@ struct AdapterReplay {
         DisplayCatalog.show(displays)
         let scattered = allSlots.map { StashSession($0, managed: true) }
         let scatterCoordinator = ScreenSetCoordinator()
-        scatterCoordinator.captureBaseline { scattered }
+        scatterCoordinator.captureReplayBaseline(scattered)
         scatterCoordinator.replayScatter(scattered, on: displays)
         let initialOrigins = scattered.compactMap { $0.landingOrigins.first }
         for index in [0, 1, 2, 2, 1, 2] {
@@ -442,7 +516,7 @@ struct AdapterReplay {
             lowerSession.restoreFrame = CGRect(x: 940, y: 550, width: 500, height: 300)
             upperSession.restoreFrame = CGRect(x: 940, y: 50, width: 500, height: 200)
             let coordinator = ScreenSetCoordinator()
-            coordinator.captureBaseline { [lowerSession, upperSession] }
+            coordinator.captureReplayBaseline([lowerSession, upperSession])
             coordinator.replayApply(next)
             check(lowerSession.attempts == 1 && lowerSession.scatters == 0 && lowerSession.isManaged,
                   "changed occupied edge segment reaches the live session repair exactly once")
@@ -465,7 +539,7 @@ struct AdapterReplay {
                 Preferences.shared.storedScreenSets = [full]
                 let sessions = allSlots.map { StashSession($0, managed: true) }
                 let coordinator = ScreenSetCoordinator()
-                coordinator.captureBaseline { sessions }
+                coordinator.captureReplayBaseline(sessions)
                 for indices in removalPath {
                     coordinator.replayApply(indices.map { displays[$0] })
                 }
@@ -486,10 +560,10 @@ struct AdapterReplay {
             Preferences.shared.storedScreenSets = [full]
             let stallSessions = allSlots.map { StashSession($0, managed: true) }
             let stallCoordinator = ScreenSetCoordinator()
-            stallCoordinator.captureBaseline { stallSessions }
+            stallCoordinator.captureReplayBaseline(stallSessions)
             stallCoordinator.noteTopologyChanged { stallSessions }
             stallCoordinator.replayFireSettle(overran: false, stallOnly: true)
-            check(!stallCoordinator.replayHasWakeBaseline && !ScreenSetCoordinator.isQuiet,
+            check(!stallCoordinator.replayHasWakeBaseline && !stallCoordinator.environmentGate.state.isQuiet,
                   "main-thread stall without kernel sleep delta does not trigger false wake reconciliation")
             stallCoordinator.invalidate()
             reliabilityTimelines += 1
@@ -501,7 +575,7 @@ struct AdapterReplay {
             waiting.awaitingWindowControl = true
             waiting.outcome = .waitingForControl
             let fallbackCoordinator = ScreenSetCoordinator()
-            fallbackCoordinator.captureBaseline { [waiting] }
+            fallbackCoordinator.captureReplayBaseline([waiting])
             fallbackCoordinator.replayApply([displays[0], displays[2]])
             fallbackCoordinator.replayApply(displays)
             check(waiting.pendingScreenSetRecovery?.placement.displayID == "B", "returning B has a pending target")
@@ -516,7 +590,7 @@ struct AdapterReplay {
             Preferences.shared.storedScreenSets = []
             let retrySessions = [StashSession(allSlots[0], managed: true), StashSession(allSlots[1], managed: false)]
             let incCoordinator = ScreenSetCoordinator()
-            incCoordinator.captureBaseline { retrySessions }
+            incCoordinator.captureReplayBaseline(retrySessions)
             retrySessions[0].outcome = .waitingForControl
             incCoordinator.waitForControl(of: retrySessions[0])
             incCoordinator.replayApply([displays[0], displays[1]])
@@ -532,3 +606,4 @@ struct AdapterReplay {
         print("PASS: screen-set coordinator replay (\(assertions) assertions).")
     }
 }
+#endif

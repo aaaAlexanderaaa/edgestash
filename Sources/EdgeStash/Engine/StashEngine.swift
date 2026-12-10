@@ -42,10 +42,20 @@ final class StashEngine {
     private var cachedDisplays: [DisplayGeometry] = []
     private var cachedPrimaryHeight: CGFloat = 0
     private let hotkeys = StashHotkeys()
-    private let merged = StashMergeCoordinator()
+    private let merged: StashMergeCoordinator
     private var preferenceSequence: UInt64 = 0
     private var temporarySession: StashSession?
-    private let screenSets = ScreenSetCoordinator()
+    private let services: PlatformServices
+    private let environmentGate: EnvironmentGate
+    private let screenSets: ScreenSetCoordinator
+
+    init(services: PlatformServices = .live, environmentGate: EnvironmentGate = EnvironmentGate(),
+         mergeCoordinator: StashMergeCoordinator? = nil) {
+        self.merged = mergeCoordinator ?? StashMergeCoordinator(clock: services.clock)
+        self.services = services
+        self.environmentGate = environmentGate
+        self.screenSets = ScreenSetCoordinator(environmentGate: environmentGate)
+    }
     private var lastTopologyRevision: UInt = 0
     private var unhiddenAt: [pid_t: TimeInterval] = [:]
     private var hiddenPIDs = Set<pid_t>()
@@ -60,6 +70,8 @@ final class StashEngine {
         StashDiagnostics.record("engine.start")
         deferredRescues = StashRescue.recoverPending(reason: recoveryReason)
         refreshDisplayCache()
+        NotificationCenter.default.addObserver(self, selector: #selector(screenParametersWillChange),
+                                               name: PreferenceSignal.screenParametersWillChange, object: Preferences.shared)
         screenSets.captureBaseline { [weak self] in self?.sessions ?? [] }
         screenSets.onSettled = { [weak self] validateBindings in
             guard let self else { return }
@@ -68,7 +80,7 @@ final class StashEngine {
             current.forEach { $0.resumeAfterScreenSetChange() }
             if validateBindings {
                 self.syncSessions()
-                if self.isRunning, !ScreenSetCoordinator.blocksUserGeometry,
+                if self.isRunning, !self.environmentGate.state.blocksUserGeometry,
                    !self.cachedDisplays.isEmpty, !self.deferredRescues.isEmpty {
                     let pending = self.deferredRescues
                     self.deferredRescues = []
@@ -77,7 +89,7 @@ final class StashEngine {
                 }
             }
             if self.deferredSpaceRebuildGeneration == self.spaceRebuildGeneration,
-               !ScreenSetCoordinator.blocksUserGeometry {
+               !self.environmentGate.state.blocksUserGeometry {
                 self.rebuildSpaceMarkers()
             }
             self.approachTargetID = nil
@@ -165,6 +177,8 @@ final class StashEngine {
         screenSets.noteScreensDidSleep()
     }
 
+    @objc private func screenParametersWillChange() { screenSets.beginQuiet() }
+
     @objc private func preferencesChanged() {
         guard isRunning else { return }
         hotkeys.reload()
@@ -208,7 +222,7 @@ final class StashEngine {
         DispatchQueue.main.asyncAfter(deadline: .now() + SpaceChangePolicy.rebuildDelay) { [weak self] in
             guard let self, self.spaceRebuildGeneration == generation else { return }
             // A transient window list cannot decide that a rail is on another Space.
-            guard !ScreenSetCoordinator.blocksUserGeometry else {
+            guard !self.environmentGate.state.blocksUserGeometry else {
                 self.deferredSpaceRebuildGeneration = generation
                 return
             }
@@ -222,7 +236,7 @@ final class StashEngine {
     private func rebuildSpaceMarkers() {
         deferredSpaceRebuildGeneration = nil
         // Collapsed seam beacons need no WindowServer read.
-        lazy var windows = StashSurface.onScreenWindows()
+        lazy var windows = self.services.surface.onScreenWindows()
         for session in sessions {
             session.refreshMarkerAfterSpaceChange { windowID, pid in
                 // As with an unknown window ID, keep the control reachable if the snapshot failed.
@@ -295,12 +309,12 @@ final class StashEngine {
     }
 
     func expandAllStashes() {
-        guard isRunning, !ScreenSetCoordinator.blocksUserGeometry else { return }
-        applyShowAll(bundleIDs: Array(Set(sessions.filter(\.isManaged).map(\.bundleID))))
+        guard isRunning, !self.environmentGate.state.blocksUserGeometry else { return }
+        applyShowAll(to: sessions)
     }
 
-    private func applyShowAll(bundleIDs: [String]) {
-        applyPresentationCommand(sessions.filter { bundleIDs.contains($0.bundleID) }, expanded: true, source: .showAll)
+    func applyShowAll(to sessions: [StashSession]) {
+        applyPresentationCommand(sessions, expanded: true, source: .showAll)
     }
 
     private func refreshDisplayCache() {
@@ -351,12 +365,12 @@ final class StashEngine {
     }
 
     private func pollMinimizedSessions() {
-        let now = Date()
+        let now = services.clock.now
         var spaces = SeamSpaceObservationBatch()
         for session in sessions where session.hasPendingWriteConfirmation || (session.usingSharedMinimize && session.isCollapsed) {
             session.reconcileMinimized(now: now) { displayID in
                 spaces.availability(for: displayID) {
-                    DisplaySpaceTransport.shared.availability(for: displayID)
+                    self.services.spaces.availability(for: displayID)
                 }
             }
         }
@@ -369,7 +383,7 @@ final class StashEngine {
     /// the hover dwell — re-arming on every mouse move would never let the
     /// dwell finish.
     private func reevaluateSeamApproach(rearm: Bool = false) {
-        guard !ScreenSetCoordinator.blocksUserGeometry else { return }
+        guard !self.environmentGate.state.blocksUserGeometry else { return }
         let segments = sessions.compactMap { session -> SeamApproachSegment? in
             guard session.isCollapsed, !session.awaitingWindowControl, !session.recoveryEpochActive,
                   !session.markerSuppressed,
@@ -595,7 +609,7 @@ final class StashEngine {
                launchedBundleID: bundleID,
                pendingSubjectBundleIDs: Set(Preferences.shared.rescueDossiers.map(\.subject.bundleID))
            ) {
-            if ScreenSetCoordinator.isQuiet || ScreenSetCoordinator.isReconfiguringDisplays {
+            if self.environmentGate.state.isQuiet || self.environmentGate.state.isReconfiguringDisplays {
                 // Quartz can still report the screen that is being removed.
                 deferRescues(Preferences.shared.rescueDossiers.filter { $0.subject.bundleID == bundleID }
                     .map { StashRescue.Deferred(dossier: $0) })
@@ -649,7 +663,7 @@ final class StashEngine {
         }
         // AX/discovery is not a window-death authority while displays are
         // asleep or enumerating. Resume the normal poll after wake settles.
-        guard !ScreenSetCoordinator.blocksUserGeometry else {
+        guard !self.environmentGate.state.blocksUserGeometry else {
             StashDiagnostics.record("engine.sync-paused", throttleKey: "engine.sync-paused")
             return
         }
@@ -679,7 +693,7 @@ final class StashEngine {
             ) {
                 doomed.append((session, event))
             } else if !session.awaitingWindowControl {
-                let status = StashAX.roleAlive(session.windowElement)
+                let status = self.services.control.roleAlive(session.windowElement)
                 if status != .success {
                     session.diagnose("session.role-check-failed", ["error": status.rawValue])
                     session.markWindowControlUnavailable()
@@ -717,22 +731,22 @@ final class StashEngine {
     @discardableResult
     private func discover(app: NSRunningApplication, bundleID: String, forTemporaryShortcut: Bool = false) -> DiscoveredWindows {
         var result = DiscoveredWindows()
-        guard !ScreenSetCoordinator.blocksUserGeometry else { return result }
+        guard !self.environmentGate.state.blocksUserGeometry else { return result }
         let pid = app.processIdentifier
         let appElement = AXUIElementCreateApplication(pid)
         StashAX.setTimeout(appElement, seconds: 0.25)
         if observesWindows(of: app, bundleID: bundleID) {
             watchFocusedWindow(app: app, appElement: appElement)
         }
-        result.focused = StashAX.focusedWindow(of: appElement)
+        result.focused = self.services.control.focusedWindow(of: appElement)
         if forTemporaryShortcut && result.focused == nil { return result }
-        let enumeration = StashAX.windowsResult(of: appElement)
+        let enumeration = self.services.control.windowsResult(of: appElement)
         var windows = enumeration.value ?? []
         if let focused = result.focused, !windows.contains(where: { CFEqual($0, focused) }) { windows.append(focused) }
         var standard: [AXUIElement] = []
         var enumerationComplete = enumeration.status == .success
         for window in windows {
-            guard let subrole = StashAX.string(window, kAXSubroleAttribute as String) else {
+            guard let subrole = services.control.subrole(of: window) else {
                 enumerationComplete = false
                 continue
             }
@@ -744,7 +758,7 @@ final class StashEngine {
                let id = known.windowID {
                 return (window, id)
             }
-            return (window, StashAX.windowID(of: window))
+            return (window, self.services.control.windowID(of: window))
         }
         if numbered.contains(where: { $0.1 == nil }) { enumerationComplete = false }
         // Metadata is needed only for a disputed binding, never as a sole
@@ -757,7 +771,7 @@ final class StashEngine {
             let replacement = matches.contains { !session.sameWindow(as: $0) }
             if replacement && !session.awaitingWindowControl { session.markWindowControlUnavailable() }
             guard session.awaitingWindowControl else { continue }
-            if !inventoryRead { inventory = StashSurface.allWindows(); inventoryRead = true }
+            if !inventoryRead { inventory = self.services.surface.allWindows(); inventoryRead = true }
             let owners = inventory?.filter { $0.windowID == session.windowID }
             let owner: WindowOwnerObservation
             if let owners {
@@ -780,8 +794,8 @@ final class StashEngine {
             case .rebind:
                 guard let window = matches.first,
                       owners?.first(where: { $0.pid == pid })?.alpha != nil,
-                      let minimized = StashAX.isMinimized(window),
-                      minimized || StashAX.frame(of: window) != nil else { continue }
+                      let minimized = self.services.control.isMinimized(window),
+                      minimized || self.services.control.frame(of: window) != nil else { continue }
                 session.rebindWindow(appElement: appElement, windowElement: window)
             case .wait:
                 break
@@ -809,7 +823,7 @@ final class StashEngine {
                     continue
                 }
                 session = StashSession(application: app, appElement: appElement, windowElement: window,
-                                       windowID: number, bundleID: bundleID)
+                                       windowID: number, bundleID: bundleID, services: services, environmentGate: environmentGate)
                 attach(session)
                 sessions.append(session)
                 screenSets.controlBecameReady(session)
@@ -825,12 +839,12 @@ final class StashEngine {
     }
 
     private func queueControlValidation(_ session: StashSession) {
-        guard !ScreenSetCoordinator.blocksUserGeometry, !session.controlValidationQueued else { return }
+        guard !self.environmentGate.state.blocksUserGeometry, !session.controlValidationQueued else { return }
         session.controlValidationQueued = true
         DispatchQueue.main.async { [weak self, weak session] in
             guard let self, let session else { return }
             session.controlValidationQueued = false
-            guard self.isRunning, !ScreenSetCoordinator.blocksUserGeometry,
+            guard self.isRunning, !self.environmentGate.state.blocksUserGeometry,
                   session.awaitingWindowControl,
                   self.sessions.contains(where: { $0 === session }),
                   AccessibilityGrant.isTrusted(prompt: false),
@@ -855,7 +869,7 @@ final class StashEngine {
     /// not hold exclusive access to that array — in particular, do not end a
     /// session from inside `sessions.removeAll(where:)`.
     private func endSessions(_ doomed: [(StashSession, SessionLifecyclePolicy.Event)]) {
-        lazy var desktop = ScreenSetCoordinator.releaseDesktop()
+        lazy var desktop = self.environmentGate.releaseDesktop()
         for (session, event) in doomed {
             session.shutdown(event: event, desktop: { desktop })
         }
@@ -965,7 +979,7 @@ final class StashEngine {
         if NSWorkspace.shared.frontmostApplication?.isEqual(app) == true,
            StashDock.hasRecentClick(), let title = StashDock.clickedWindowTitle(),
            let number = DockThumbnailPolicy.focusedWindow(
-                beforeClick: StashDock.focusedWindowBeforeClick(), now: StashAX.windowID(of: focused),
+                beforeClick: StashDock.focusedWindowBeforeClick(), now: self.services.control.windowID(of: focused),
                 requestedTitle: title, observedTitle: StashAX.string(focused, kAXTitleAttribute as String)),
            let target = discovery.focusedSession, target.windowID == number,
            StashDock.bindThumbnail(to: bundleID, pid: pid) {
@@ -978,6 +992,10 @@ final class StashEngine {
 
     private func handleAppShortcut(_ bundleID: String) {
         discoverEnabledWindows(bundleID: bundleID)
+        applyAppShortcut(bundleID, sessions: sessions)
+    }
+
+    func applyAppShortcut(_ bundleID: String, sessions: [StashSession]) {
         let group = sessions.filter { $0.bundleID == bundleID }
         StashDiagnostics.record("shortcut.app", ["app": bundleID, "idle": group.filter(\.isIdle).count,
                                                   "collapsed": group.filter(\.isCollapsed).count,
@@ -1073,19 +1091,19 @@ final class StashEngine {
         }
         guard let pid = frontPID ?? preferred(in: idle, bundleID: bundleID)?.pid else { return nil }
         let sameProcess = idle.lazy.filter { $0.pid == pid }
-        let focused = StashAX.focusedWindow(of: AXUIElementCreateApplication(pid))
+        let focused = self.services.control.focusedWindow(of: AXUIElementCreateApplication(pid))
             .flatMap { element in sameProcess.first { $0.sameWindow(as: element) } }
         if let focused, focused.isEligibleForCapture { return focused }
         return sameProcess.first { $0 !== focused && $0.isEligibleForCapture }
             ?? idle.first { $0.pid != pid && $0.isEligibleForCapture }
     }
 
-    private func remember(_ session: StashSession) {
+    func remember(_ session: StashSession) {
         preferenceSequence &+= 1
         session.preferredOrder = preferenceSequence
     }
 
-    private func preferred(in group: [StashSession], bundleID: String) -> StashSession? {
+    func preferred(in group: [StashSession], bundleID: String) -> StashSession? {
         let candidates = group.lazy.filter { $0.bundleID == bundleID }
         if let last = candidates.max(by: { $0.preferredOrder < $1.preferredOrder }), last.preferredOrder != 0 {
             return last

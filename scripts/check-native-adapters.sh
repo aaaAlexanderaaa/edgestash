@@ -8,6 +8,7 @@ if [ -z "${DEVELOPER_DIR:-}" ] && [ -d /Applications/Xcode.app/Contents/Develope
   export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 fi
 work=$(mktemp -d "${TMPDIR:-/tmp}/edgestash-adapters.XXXXXX")
+work=$(cd "$work" && pwd -P)
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/home" "$work/module-cache"
 flags=(-swift-version 5 -target "$(uname -m)-apple-macosx12.0" -module-cache-path "$work/module-cache")
@@ -35,6 +36,11 @@ xcrun swiftc "${flags[@]}" -parse-as-library -module-name ScreenSetCoordinatorRe
   "$root/Sources/EdgeStash/Engine/ScreenSetCoordinator.swift" \
   "$root/NativeTests/ScreenSetCoordinatorReplay.swift" -o "$work/screen-set-replay"
 "$work/screen-set-replay"
+
+xcrun swiftc "${flags[@]}" -parse-as-library -D AX_PROCESS_LANES_REPLAY \
+  "$root/Sources/EdgeStash/Platform/AXProcessLanes.swift" \
+  "$root/NativeTests/ScreenSetCoordinatorReplay.swift" -o "$work/ax-process-lanes-replay"
+"$work/ax-process-lanes-replay"
 
 python3 "$root/scripts/check-session-recovery.py" --logic-dir "$work"
 

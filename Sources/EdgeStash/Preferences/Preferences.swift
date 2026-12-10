@@ -4,6 +4,10 @@ import EdgeStashLogic
 import Foundation
 import ServiceManagement
 
+extension PreferenceSignal {
+    static let screenParametersWillChange = Notification.Name("EdgeStash.screenParametersWillChange")
+}
+
 final class Preferences: ObservableObject {
     static let shared = Preferences()
 
@@ -522,7 +526,7 @@ final class Preferences: ObservableObject {
     }
 
     @objc private func handleScreenParametersChange() {
-        ScreenSetCoordinator.active?.beginQuiet()
+        NotificationCenter.default.post(name: PreferenceSignal.screenParametersWillChange, object: self)
         DisplayCatalog.invalidateIdentifierCache()
         let migrated = DisplayCatalog.migratingLegacyPreferences(displayEdgePreferences)
         if migrated != displayEdgePreferences {
