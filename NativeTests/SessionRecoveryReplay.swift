@@ -50,12 +50,16 @@ final class FakeWindowControl: WindowControlPort {
     var committedMinimizeRead: Bool?
     var observations = 0
     var windowNumber: UInt32 = 42
+    var metadata: [String: String] = [:]
+    var metadataReads = 0
+    func readMetadata(_ element: AXUIElement, attribute: String) -> String? { metadataReads += 1; return metadata[attribute] }
     func isMinimized(_ element: AXUIElement) -> Bool? {
         observations += 1
         if let value = committedMinimizeRead { minimized = value; committedMinimizeRead = nil }
         return minimized
     }
-    func canSetMinimized(_ element: AXUIElement) -> Bool { true }
+    var canMinimize = true
+    func canSetMinimized(_ element: AXUIElement) -> Bool { canMinimize }
     func windowID(of element: AXUIElement) -> UInt32? { windowNumber }
     func requestMinimized(_ element: AXUIElement, _ value: Bool) -> Bool {
         writes.append(value)
@@ -86,7 +90,8 @@ final class FakeWindowControl: WindowControlPort {
     func setSize(_ element: AXUIElement, _ size: CGSize) -> Bool { setFrame(element, CGRect(origin: currentFrame.origin, size: size)) }
     func windowsResult(of element: AXUIElement) -> StashAXRead<[AXUIElement]> { .value([element]) }
     func roleAlive(_ element: AXUIElement) -> AXError { .success }
-    func focusedWindow(of element: AXUIElement) -> AXUIElement? { element }
+    var onFocusRead: ((AXUIElement) -> Void)?
+    func focusedWindow(of element: AXUIElement) -> AXUIElement? { onFocusRead?(element); return element }
     func setBool(_ element: AXUIElement, _ attribute: String, _ flag: Bool) -> Bool { true }
     func raise(_ element: AXUIElement) -> Bool { true }
     func isFullScreen(_ element: AXUIElement) -> Bool? { false }
@@ -167,10 +172,18 @@ final class ReplayMarker {
     var onHoverExited: (() -> Void)?
     var onClicked: (() -> Void)?
     var hasPointerInside: Bool { false }
+    private var fade = StashMarkerWindow.FadeState()
+    var finishDismissal: (() -> Void)?
+    private(set) var isVisible = false
     func present(kind: StashOverlayKind, edge: DisplayEdge, color: NSColor, material: StashMaterial,
-                 frame: CGRect, title: String, enabled: Bool, disabledExplanation: String, reduceMotion: Bool) {}
-    func dismiss(reduceMotion: Bool) {}
-    func orderOut(_ sender: Any?) {}
+                 frame: CGRect, title: String, enabled: Bool, disabledExplanation: String, reduceMotion: Bool) { fade.present(); isVisible = true }
+    func dismiss(reduceMotion: Bool) {
+        guard let ticket = fade.dismiss() else { return }
+        finishDismissal = { [weak self] in
+            if self?.fade.allowsDismissal(ticket) == true { self?.orderOut(nil) }
+        }
+    }
+    func orderOut(_ sender: Any?) { isVisible = false }
 }
 final class ReplayPin {
     var onToggle: (() -> Void)?
@@ -232,6 +245,24 @@ extension StashSession {
     typealias StashFocusReturn = ReplayFocus
     typealias Timer = ReplayTimer
     typealias StashDiagnostics = ReplayDiagnostics
+}
+
+extension SessionChromePresenter {
+    typealias NSScreen = ReplayScreen
+    typealias DisplayCatalog = ReplayDisplays
+    typealias NSWorkspace = ReplayWorkspace
+    typealias NSEvent = ReplayInput
+    typealias StashMarkerWindow = ReplayMarker
+    typealias StashPinWindow = ReplayPin
+    typealias StashEffectOverlay = ReplayEffects
+    typealias Timer = ReplayTimer
+}
+extension ExpandedLeaveWatcher {
+    typealias Timer = ReplayTimer
+    typealias NSEvent = ReplayInput
+    typealias NSWorkspace = ReplayWorkspace
+    typealias NSScreen = ReplayScreen
+    typealias DisplayCatalog = ReplayDisplays
 }
 
 final class ReplayApplication: NSRunningApplication, @unchecked Sendable {
@@ -446,6 +477,236 @@ private final class MergeReplay {
     var highlightedID: ObjectIdentifier? { strip.model?.activeID }
 }
 
+
+private func runInventoryReplay(_ expect: (Bool, String) -> Void) {
+    let w = ReplayWorld.shared, control = FakeWindowControl()
+    let slow = ReplayApplication(pid: 2_000_005, bundleID: "fixture.slow")
+    let healthy = ReplayApplication(pid: 2_000_006, bundleID: "fixture.healthy")
+    let entered = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0), other = DispatchSemaphore(value: 0)
+    control.onFocusRead = { element in
+        var pid: pid_t = 0
+        guard !Thread.isMainThread, AXUIElementGetPid(element, &pid) == .success else { return }
+        if pid == slow.processIdentifier { entered.signal(); _ = release.wait(timeout: .now() + 0.5) }
+        if pid == healthy.processIdentifier { other.signal() }
+    }
+    let inventory = WindowInventoryService(services: .init(control: control, surface: w.surface,
+        spaces: w.spaces, clock: w.clock), environmentGate: w.gate)
+    inventory.start()
+    var resumed = false
+    inventory.scheduleScans([slow, healthy], afterValidation: { resumed = true })
+    expect(entered.wait(timeout: .now() + 0.5) == .success && other.wait(timeout: .now() + 0.5) == .success,
+           "wake validation starts the healthy PID without waiting on slow AX or blocking main")
+    inventory.stopObservingAppFocus()
+    release.signal()
+    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.025))
+    expect(!resumed && inventory.pendingReads.isEmpty, "stopping a wake sweep retires its reads and its rescue continuation")
+    inventory.start()
+    let retained = makeSession("fixture.temporary")
+    retained.markTemporary()
+    retained.binding.installObserver()
+    let old = retained.binding.observer!
+    inventory.sessions = [retained]
+    inventory.attach(retained)
+    inventory.watchFocusedWindow(app: retained.application, appElement: retained.appElement)
+    let oldFocus = inventory.appObservers[retained.pid]?.token
+    old.receive(old, w.element, kAXUIElementDestroyedNotification)
+    retained.onEnded?(retained, .detachedFromEdge)
+    w.clock.drain()
+    expect(oldFocus?.cancelled.isCancelled == true && inventory.appObservers[retained.pid] == nil,
+           "the last one-off in an otherwise disabled app retires its PID focus subscription immediately")
+    expect(old.cancelled.isCancelled && !retained.awaitingWindowControl && retained.binding.observer == nil,
+           "removing a still-retained one-off kills its observer and queued destruction immediately")
+    let app = AXUIElementCreateApplication(healthy.processIdentifier)
+    inventory.onSessionDiscovered = { _ in inventory.stopObservingAppFocus(); inventory.endAllSessions(.appQuitting) }
+    let read = WindowInventoryService.Readback(focused: app, numbered: [(app, 42, 200)], complete: true, status: .success)
+    let result = inventory.reconcile(read, app: healthy, bundleID: "fixture.healthy", appElement: app, forTemporaryShortcut: true)
+    expect(inventory.sessions.isEmpty && result.focusedSession == nil && !result.complete,
+           "a discovery subscriber stopping the engine cannot leave a retired session available to capture")
+}
+
+private func runObserverReplay(_ expect: (Bool, String) -> Void) {
+    let slowPID: pid_t = 2_000_003, healthyPID: pid_t = 2_000_004
+    let slow = AXUIElementCreateApplication(slowPID), equal = AXUIElementCreateApplication(slowPID)
+    let healthy = AXUIElementCreateApplication(healthyPID)
+    let entered = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0)
+    let ready = DispatchSemaphore(value: 0)
+    let lanes = AXProcessLanes { element, timeout in
+        if !Thread.isMainThread, timeout == 0.5 {
+            if element === equal { entered.signal(); _ = release.wait(timeout: .now() + 0.5) }
+            if element === healthy { ready.signal() }
+        }
+        return .cannotComplete  // No observer or foreign notification IPC can be created.
+    }
+    func ticket(_ pid: pid_t, _ element: AXUIElement) -> AXNotificationRegistration {
+        AXNotificationRegistration(pid: pid, element: element, names: [kAXMovedNotification]) { _, _, _ in }
+    }
+    let port = LiveWindowControlPort(lanes: lanes)
+    let first = ticket(slowPID, equal), second = ticket(healthyPID, healthy)
+    port.registerNotifications([first])
+    expect(slow !== equal && CFEqual(slow, equal) && entered.wait(timeout: .now() + 0.5) == .success,
+           "observer registration configures the actual, not merely equal, target off main")
+    port.registerNotifications([second])
+    expect(ready.wait(timeout: .now() + 0.5) == .success, "a stalled observer registration cannot block a healthy PID")
+    release.signal()
+    first.invalidate()
+    second.invalidate()
+
+    var context = CFRunLoopSourceContext()
+    context.perform = { _ in }
+    let source = CFRunLoopSourceCreate(nil, 0, &context)!
+    var owner: NSObject? = NSObject()
+    weak var retained = owner
+    first.attach(source, retaining: owner!)
+    expect(!CFRunLoopContainsSource(CFRunLoopGetMain(), source, .defaultMode),
+           "an observer completed after a rebind or stop never gets installed")
+    let current = ticket(healthyPID, healthy)
+    current.attach(source, retaining: owner!)
+    owner = nil
+    expect(retained != nil && CFRunLoopContainsSource(CFRunLoopGetMain(), source, .defaultMode),
+           "a current source keeps its observer alive")
+    current.invalidate()
+    expect(retained == nil && !CFRunLoopSourceIsValid(source)
+        && !CFRunLoopContainsSource(CFRunLoopGetMain(), source, .defaultMode),
+           "teardown removes and invalidates the source before releasing its observer")
+
+    let world = ReplayWorld.shared
+    let old = world.control.frameWrites
+    let frame = world.control.currentFrame
+    let slide = StashAnimator.Slide(target: world.element, span: 0, refundsClock: false,
+        plan: .init(motion: .slide, origin: frame.origin, destination: frame.origin, size: frame.size,
+                    collapsing: true, edge: .right, reduceMotion: true, canSetOpacity: false),
+        windowID: nil, services: world.services)
+    var placed = false
+    let animator = StashAnimator()
+    withExtendedLifetime(animator) { animator.begin(slide) { placed = $0 } }
+    expect(placed && world.control.frameWrites > old, "the actual animator's terminal write uses its session control port")
+}
+
+private func runEngineServiceReplay(_ expect: (Bool, String) -> Void) {
+    var send: ((InputMonitorService.Signal) -> Void)?
+    var fallback: ((InputMonitorService.Signal) -> Void)?
+    var enabled = 0, removed = 0, pointerStarts = 0, pointerStops = 0, fallbacks = 0, fallbackStops = 0
+    var secure = false
+    let input = InputMonitorService(sources: .init(tap: { receive in
+        send = receive
+        return .init(enable: { enabled += 1 }, remove: { removed += 1 })
+    }, fallback: { receive in
+        fallbacks += 1
+        fallback = receive
+        return { fallbackStops += 1 }
+    }, pointer: { _ in
+        pointerStarts += 1
+        return { pointerStops += 1 }
+    }, flags: { 0 }, secure: { secure }))
+    var events: [String] = []
+    let collect: (InputMonitorService.Event) -> Void = { event in
+        switch event {
+        case .leftDown: events.append("down")
+        case .leftUp: events.append("up")
+        case .flagsChanged: events.append("flags")
+        case .keyDown: events.append("key")
+        default: break
+        }
+    }
+    _ = input.subscribe(collect)
+    input.start()
+    let w = ReplayWorld.shared
+    let inventory = WindowInventoryService(services: w.services, environmentGate: w.gate)
+    let merged = StashMergeCoordinator(clock: w.clock, makeStrip: { ReplayMergeStrip() },
+                                       buttonPressed: { false }, primaryHeight: { 1080 })
+    let seam = SeamApproachController(inventory: inventory, input: input, merged: merged,
+                                      displays: .shared, environmentGate: w.gate)
+    seam.start()
+    expect(pointerStarts == 0, "no pointer monitor is allocated without a seam or feature subscriber")
+    let subject = makeSession(expanded: true)
+    inventory.sessions = [subject]
+    inventory.attach(subject)
+    let before = w.control.metadataReads
+    subject.onChanged?(subject)
+    expect(w.control.metadataReads == before, "an unobserved inventory change does not query window metadata")
+    var received: [SessionSnapshot] = []
+    inventory.onSnapshotsChanged = { received = $0 }
+    subject.onChanged?(subject)
+    expect(received.map(\.id) == [subject.mergeID] && w.control.metadataReads == before,
+           "ordinary snapshot subscribers do not trigger idle title or document reads")
+    let enriched = inventory.snapshots(includeMetadata: true)
+    expect(enriched.map(\.id) == [subject.mergeID] && w.control.metadataReads == before + 2,
+           "an active snapshot consumer receives the requested live identity metadata")
+    inventory.onSnapshotsChanged = nil
+    subject.onChanged?(subject)
+    expect(w.control.metadataReads == before + 2, "dropping the snapshot consumer immediately stops metadata reads")
+    seam.updateDemand()
+    expect(pointerStarts == 0, "an expanded seam alone does not subscribe to pointer motion")
+    subject.phase = .collapsed
+    seam.updateDemand()
+    expect(pointerStarts == 1 && pointerStops == 0, "a collapsed reachable seam acquires exactly one real monitor lease")
+    let extra = input.trackPointer { _ in }
+    seam.updateDemand()
+    subject.phase = .expanded
+    seam.updateDemand()
+    expect(pointerStarts == 1 && pointerStops == 0, "a second subscriber shares the source and keeps it after expansion")
+    input.unsubscribe(extra)
+    expect(pointerStops == 1, "the last release removes the physical pointer monitor immediately")
+    subject.phase = .collapsed
+    seam.updateDemand()
+    expect(pointerStarts == 2, "a new collapse rearms pointer demand after all prior subscribers left")
+
+    let shift = NSEvent.ModifierFlags.shift.rawValue
+    send?(.input(.leftDown(.zero, 1), 0))
+    send?(.input(.flagsChanged(56, shift, 2), shift))
+    send?(.timeout)
+    send?(.input(.leftUp(.zero, 3), 0))
+    expect(events == ["down", "flags", "up"] && enabled == 1 && input.modifierFlags == 0,
+           "timeout recovers, resynchronizes flags, and preserves ordered mouse-up")
+    secure = true
+    send?(.input(.keyDown(48, shift, 4), shift))
+    expect(events.count == 3 && input.modifierFlags == 0, "secure keyboard input does not reach gesture consumers")
+    secure = false
+    send?(.input(.flagsChanged(56, 0, 5), 0))
+    expect(events.last == "flags" && input.modifierFlags == 0, "leaving secure input restores the observed modifier state")
+    send?(.userDisabled)
+    send?(.timeout)
+    send?(.input(.leftDown(.zero, 6), 0))
+    expect(enabled == 1 && fallbacks == 0 && pointerStops == 2 && events.count == 4,
+           "user-disabled input is not re-enabled or replaced with a global fallback")
+    let prior = send
+    seam.stop()
+    input.stop()
+    _ = input.subscribe(collect)
+    input.start()
+    prior?(.input(.leftDown(.zero, 7), 0))
+    expect(events.count == 4, "a queued tap callback from an earlier engine run is discarded")
+    for _ in 0..<3 { send?(.timeout) }
+    send?(.input(.leftDown(.zero, 8), 0))
+    for _ in 0..<3 { send?(.timeout) }
+    expect(enabled == 7 && fallbacks == 0, "healthy input resets the consecutive timeout budget")
+    send?(.timeout)
+    fallback?(.input(.leftUp(.zero, 9), 0))
+    expect(enabled == 7 && removed == 2 && fallbacks == 1 && events.suffix(2) == ["down", "up"],
+           "repeated timeout retires the tap after three retries and fallback still delivers release")
+    events.removeAll()
+    _ = input.subscribe { event in
+        if case .leftDown = event { fallback?(.input(.leftUp(.zero, 11), 0)) }
+    }
+    var nextListener: [String] = []
+    _ = input.subscribe { event in
+        switch event {
+        case .leftDown: nextListener.append("down")
+        case .leftUp: nextListener.append("up")
+        default: break
+        }
+    }
+    fallback?(.input(.leftDown(.zero, 10), 0))
+    expect(nextListener == ["down", "up"], "nested broker delivery preserves button order for every subscriber")
+    send?(.userDisabled)
+    fallback?(.input(.leftDown(.zero, 12), 0))
+    expect(fallbackStops == 1 && events == ["down", "up"],
+           "a queued user disable retires the fallback for that same tap run")
+    input.stop()
+    fallback?(.input(.leftDown(.zero, 10), 0))
+    expect(fallbackStops == 1 && events.last == "up", "fallback teardown rejects late callbacks")
+}
+
 @main enum Replay {
     static func main() {
         guard let home = ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"],
@@ -468,14 +729,94 @@ private final class MergeReplay {
             }
         }
         do {
+            let session = makeSession()
+            var unavailable = 0
+            session.onControlUnavailable = { _ in unavailable += 1 }
+            let destroyed = kAXUIElementDestroyedNotification as String
+            session.binding.enqueueNotification(destroyed, element: world.element, generation: session.windowBindingGeneration)
+            session.rebindWindow(appElement: world.element, windowElement: world.element)
+            clock.drain()
+            expect(unavailable == 0 && !session.awaitingWindowControl, "a queued destruction cannot detach a rebound window")
+            control.metadata = [kAXTitleAttribute as String: "Fixture", kAXDocumentAttribute as String: "file:///isolated/Test%20File.txt"]
+            expect(session.readWindowTitle() == "Fixture" && session.readDocumentName() == "Test File.txt",
+                   "binding returns transient title and document basename only")
+            var moved = 0
+            session.binding.onWindowMoved = { moved += 1 }
+            session.binding.enqueueNotification(kAXMovedNotification as String, element: world.element,
+                                                generation: session.windowBindingGeneration)
+            clock.drain()
+            expect(moved == 1 && unavailable == 0, "typed move delivery cannot become a destroy notification")
+            session.binding.enqueueNotification(destroyed, element: world.element, generation: session.windowBindingGeneration)
+            clock.drain()
+            expect(unavailable == 1 && session.awaitingWindowControl && session.readWindowTitle() == nil,
+                   "the new binding still receives destruction and then refuses metadata")
+            control.metadata = [:]
+        }
+        do {
+            let session = outer()
+            let frame = ReplayDisplays.initialFrame
+            session.showMarker(windowQuartz: frame)
+            session.hideMarker()
+            let oldDismissal = session.marker.finishDismissal
+            session.showMarker(windowQuartz: frame)
+            oldDismissal?()
+            expect(oldDismissal != nil && session.marker.isVisible, "a stale fade must not order out a re-presented marker")
+            session.hideMarker()
+            session.marker.finishDismissal?()
+            expect(!session.marker.isVisible, "the current dismissal still orders out the marker")
+        }
+        do {
+            let driver = ConfirmationDriver()
+            let request = (WindowWriteConfirmation(now: clock.uptime), StashSessionPhase.collapsed, CGRect.zero, false)
+            driver.minimizeConfirmation = request
+            let earlier = driver.generation
+            driver.cancelAll()
+            driver.minimizeConfirmation = request
+            expect(driver.observeMinimize(minimized: true, now: clock.uptime, generation: earlier) == nil
+                   && driver.observeMinimize(minimized: true, now: clock.uptime, generation: driver.generation) == .confirmed,
+                   "a cancelled confirmation cannot commit the next hide at the same epoch")
+        }
+        do {
+            let session = makeSession("test.denied-collapse", expanded: true)
+            session.startLeaveWatch()
+            control.canMinimize = false
+            let refused = !session.collapse()
+            control.canMinimize = true
+            expect(refused && !session.busy && session.leaveWatcher.leaveTimer?.isValid == true,
+                   "an immediate collapse refusal resumes the expanded leave poll after the busy gate clears")
+        }
+        do {
+            var session: StashSession? = makeSession("test.leave", edge: .right, expanded: true)
+            session!.startLeaveWatch()
+            let first = session!.leaveWatcher.leaveTimer
+            expect(first?.isValid == true, "expanded unpinned session owns its leave poll")
+            session!.togglePin()
+            expect(first?.isValid == false && session!.leaveWatcher.leaveTimer == nil, "pin synchronously cancels its leave poll")
+            session!.togglePin()
+            let beforeCancel = session!.leaveWatcher.leaveTimer
+            session!.prepareForScreenSetChange()
+            expect(beforeCancel?.isValid == false && session!.leaveWatcher.leaveTimer == nil, "animation cancellation stops the leave poll")
+            session!.resumeAfterScreenSetChange()
+            let beforeCollapse = session!.leaveWatcher.leaveTimer
+            let accepted = session!.collapse()
+            expect(accepted && beforeCollapse?.isValid == false && session!.leaveWatcher.leaveTimer == nil,
+                   "collapse cancels the expanded leave poll")
+            session = makeSession("test.finalize", edge: .right, expanded: true)
+            session!.startLeaveWatch()
+            let finalTimer = session!.leaveWatcher.leaveTimer
+            weak var oldSession = session
+            session = nil
+            expect(oldSession == nil && finalTimer?.isValid == false, "teardown releases the session and cancels its leave poll")
+        }
+        do {
             let first = makeSession(), second = makeSession(), sibling = makeSession()
             let engine = StashEngine(services: ReplayWorld.shared.services, environmentGate: ReplayWorld.shared.gate)
-            engine.remember(second)
-            engine.remember(sibling)
-            expect(engine.preferred(in: [first, second], bundleID: first.bundleID) === second
-                   && engine.preferred(in: [first, second, sibling], bundleID: first.bundleID) === sibling,
+            engine.inventory.remember(second)
+            engine.inventory.remember(sibling)
+            expect(engine.inventory.preferred(in: [first, second], bundleID: first.bundleID) === second
+                   && engine.inventory.preferred(in: [first, second, sibling], bundleID: first.bundleID) === sibling,
                    "a process switch keeps its own last window, while a bundle command keeps the overall last")
-            expect(engine.preferred(in: [first, makeSession()], bundleID: first.bundleID) === first,
+            expect(engine.inventory.preferred(in: [first, makeSession()], bundleID: first.bundleID) === first,
                    "a newly discovered window inherits no departed window's rank")
         }
 
@@ -1031,6 +1372,31 @@ private final class MergeReplay {
         }
 
 
+        do {
+            let saved = control.currentFrame
+            control.currentFrame.origin.x = ReplayDisplays.external.frame.maxX - 3
+            control.minimized = false
+            control.blockFrameWrites = true
+            for alpha: Float in [1, 0] {
+                surface.observedAlpha = alpha
+                let parked = makeSession("fixture.park", edge: .right, expanded: true)
+                parked.animator.delays = true
+                _ = parked.collapse()
+                // The isolated fallback must not enumerate physical displays.
+                world.gate.state.isReconfiguringDisplays = true
+                parked.animator.pending?()
+                parked.animator.pending = nil
+                world.gate.state.isReconfiguringDisplays = false
+                expect(parked.isCollapsed == (alpha == 0),
+                       "normal outer parking commits a clamped lip only after observing zero opacity")
+            }
+            control.blockFrameWrites = false
+            control.currentFrame = saved
+            surface.observedAlpha = 1
+        }
+        runInventoryReplay(expect)
+        runObserverReplay(expect)
+        runEngineServiceReplay(expect)
         report()
         if !failures.isEmpty { exit(1) }
     }

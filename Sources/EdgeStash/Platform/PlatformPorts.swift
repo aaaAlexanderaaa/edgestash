@@ -35,6 +35,8 @@ protocol WindowControlPort {
     func isFullScreen(_ element: AXUIElement) -> Bool?
     func isStandardWindow(_ element: AXUIElement) -> Bool
     func subrole(of element: AXUIElement) -> String?
+    func readMetadata(_ element: AXUIElement, attribute: String) -> String?
+    func registerNotifications(_ requests: [AXNotificationRegistration])
     func windowID(of element: AXUIElement) -> UInt32?
     func raise(_ element: AXUIElement) -> Bool
     func windowsResult(of element: AXUIElement) -> StashAXRead<[AXUIElement]>
@@ -43,9 +45,29 @@ protocol WindowControlPort {
     func setBool(_ element: AXUIElement, _ attribute: String, _ flag: Bool) -> Bool
 }
 
+extension WindowControlPort {
+    func registerNotifications(_ requests: [AXNotificationRegistration]) {}
+    func readMetadata(_ element: AXUIElement, attribute: String) -> String? { nil }
+}
+
 struct LiveWindowControlPort: WindowControlPort {
     private let lanes: AXProcessLanes
     init(lanes: AXProcessLanes = AXProcessLanes()) { self.lanes = lanes }
+    func registerNotifications(_ requests: [AXNotificationRegistration]) {
+        let batch = requests.filter { $0.begin() }
+        guard let pid = batch.first?.pid else { return }
+        if !lanes.enqueue(pid: pid, priority: .discovery, {
+            for request in batch {
+                let observer = lanes.access(request.element, priority: .discovery, unavailable: nil as AXObserver?) {
+                    request.prepare()
+                }
+                DispatchQueue.main.async { request.finish(observer) }
+            }
+        }) {
+            // A busy lane is retried by the next scan, never behind interactive work.
+            batch.forEach { $0.finish(nil) }
+        }
+    }
     func frame(of element: AXUIElement) -> CGRect? {
         lanes.access(element, unavailable: nil) { StashAX.frame(of: element) }
     }
@@ -104,6 +126,14 @@ struct LiveWindowControlPort: WindowControlPort {
     }
     func subrole(of element: AXUIElement) -> String? {
         lanes.access(element, priority: .discovery, unavailable: nil) { StashAX.string(element, kAXSubroleAttribute as String) }
+    }
+    func readMetadata(_ element: AXUIElement, attribute: String) -> String? {
+        guard attribute == kAXTitleAttribute as String || attribute == kAXDocumentAttribute as String else { return nil }
+        return lanes.access(element, priority: .discovery, unavailable: nil) {
+            guard let value = StashAX.copy(element, attribute) else { return nil }
+            if let string = value as? String { return string }
+            return (value as? URL)?.absoluteString
+        }
     }
     func focusedWindow(of element: AXUIElement) -> AXUIElement? {
         lanes.access(element, unavailable: nil) { StashAX.focusedWindow(of: element) }

@@ -281,9 +281,7 @@ public enum SeamSessionDurabilityPolicy {
     }
 }
 
-/// Listen-only session taps are disabled by macOS after a timeout or when
-/// user input saturates the tap. The callback must re-enable or mouse
-/// delivery through the tap stops until the engine restarts.
+/// Only a timeout is recoverable. An explicit system/user disable is final for this run.
 public enum SessionEventTapPolicy {
     #if canImport(CoreGraphics)
     public static func shouldReenableTap(type: CGEventType) -> Bool {
@@ -294,10 +292,8 @@ public enum SessionEventTapPolicy {
     public static func shouldReenableTap(eventCode: UInt32) -> Bool {
         #if canImport(CoreGraphics)
         return eventCode == CGEventType.tapDisabledByTimeout.rawValue
-            || eventCode == CGEventType.tapDisabledByUserInput.rawValue
         #else
-        // Quartz defines timeout and user-input disable events as the top two codes.
-        return eventCode == UInt32.max - 1 || eventCode == UInt32.max
+        return eventCode == UInt32.max - 1
         #endif
     }
 }

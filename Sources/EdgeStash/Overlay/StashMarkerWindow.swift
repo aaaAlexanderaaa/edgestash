@@ -21,11 +21,30 @@ final class StashMarkerWindow: NSPanel {
     private var currentEdge: DisplayEdge = .left
     private var explanationPanel: NSPanel?
     private var explanationTimer: Timer?
-    /// A fade-out completion fires after its animation group even when a new
-    /// present has already started; the generation guard keeps a stale
-    /// completion from ordering out a re-presented panel.
-    private var fadeGeneration = 0
-    private var presented = false
+    /// A retired fade must not order out the signal that replaced it.
+    struct FadeState {
+        private(set) var presented = false
+        private var generation: UInt = 0
+
+        mutating func present() {
+            generation &+= 1
+            presented = true
+        }
+
+        mutating func dismiss() -> UInt? {
+            guard presented else { return nil }
+            generation &+= 1
+            presented = false
+            return generation
+        }
+
+        func allowsDismissal(_ ticket: UInt) -> Bool {
+            !presented && generation == ticket
+        }
+    }
+
+    private var fadeState = FadeState()
+    private var presented: Bool { fadeState.presented }
     private var presentation: Presentation?
 
     private struct Presentation: Equatable {
@@ -102,9 +121,8 @@ final class StashMarkerWindow: NSPanel {
         let arriving = !presented || !isVisible
         guard presentation != next || arriving || self.frame != frame else { return }
         presentation = next
-        presented = true
+        fadeState.present()
         ignoresMouseEvents = false
-        fadeGeneration += 1
         if interactionEnabled, !enabled, pointerInside {
             onHoverExited?()
         }
@@ -124,14 +142,11 @@ final class StashMarkerWindow: NSPanel {
         pointerInside = false
         markView.highlight(at: nil)
         dismissExplanation()
-        guard presented else { return }
-        presented = false
+        guard let ticket = fadeState.dismiss() else { return }
         ignoresMouseEvents = true
         markView.setAccessibilityElement(false)
-        fadeGeneration += 1
-        let generation = fadeGeneration
         fade(visible: false, reduceMotion: reduceMotion) { [weak self] in
-            guard let self, self.fadeGeneration == generation else { return }
+            guard let self, self.fadeState.allowsDismissal(ticket) else { return }
             self.orderOut(nil)
         }
     }

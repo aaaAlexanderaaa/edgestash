@@ -1794,8 +1794,8 @@ struct EdgeStashLogicTests {
             "a timeout-disabled session tap must be turned back on"
         )
         expect(
-            SessionEventTapPolicy.shouldReenableTap(eventCode: UInt32.max),
-            "a user-input-disabled session tap must be turned back on"
+            !SessionEventTapPolicy.shouldReenableTap(eventCode: UInt32.max),
+            "a user-input-disabled session tap must stay disabled"
         )
         expect(
             !SessionEventTapPolicy.shouldReenableTap(eventCode: 1),

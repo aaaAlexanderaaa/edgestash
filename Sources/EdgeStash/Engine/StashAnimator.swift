@@ -23,19 +23,21 @@ final class StashAnimator {
         let refundsClock: Bool
         let plan: StashPresentationPlan
         let windowID: UInt32?
+        let services: PlatformServices
 
         init(
             target: AXUIElement,
             span: TimeInterval,
             refundsClock: Bool,
             plan: StashPresentationPlan,
-            windowID: UInt32?
+            windowID: UInt32?, services: PlatformServices = .live
         ) {
             self.target = target
             self.span = span
             self.refundsClock = refundsClock
             self.plan = plan
             self.windowID = windowID
+            self.services = services
         }
     }
 
@@ -163,7 +165,7 @@ final class StashAnimator {
             writes.append(.alpha(sample.alpha))
             guard perform(writes, slide: slide) else { return true }
         } else {
-            _ = StashAX.setPositionStatus(slide.target, sample.position)
+            _ = slide.services.control.setPositionStatus(slide.target, sample.position)
         }
         let writeSeconds = CFAbsoluteTimeGetCurrent() - writeBegan
         if slide.refundsClock {
@@ -175,7 +177,7 @@ final class StashAnimator {
             )
         }
         if slide.plan.movesDuringAnimation && StashMotionPolicy.shouldWriteSize(writeIndex: writes, finished: finished) {
-            _ = StashAX.setSize(slide.target, slide.plan.size)
+            _ = slide.services.control.setSize(slide.target, slide.plan.size)
         }
         writes += 1
         return finished
@@ -192,11 +194,11 @@ final class StashAnimator {
     private func perform(_ writes: [StashPresentationPlan.Write], slide: Slide) -> Bool {
         StashPresentationPlan.perform(writes) { write in
             switch write {
-            case let .frame(frame): return StashAX.setFrame(slide.target, frame)
-            case let .position(point): return StashAX.setPositionStatus(slide.target, point) == .success
+            case let .frame(frame): return slide.services.control.setFrame(slide.target, frame)
+            case let .position(point): return slide.services.control.setPositionStatus(slide.target, point) == .success
             case let .alpha(alpha):
                 guard let windowID = slide.windowID else { return false }
-                return StashSurface.setAlpha(windowID: windowID, alpha: Float(alpha))
+                return slide.services.surface.setAlpha(windowID: windowID, alpha: Float(alpha))
             }
         }
     }

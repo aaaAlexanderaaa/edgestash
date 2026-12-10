@@ -44,7 +44,16 @@
 		E41000000000000000000007 /* StashEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = E42000000000000000000007 /* StashEngine.swift */; };
 		E41000000000000000000040 /* ScreenSetCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = E42000000000000000000040 /* ScreenSetCoordinator.swift */; };
 		E41000000000000000000041 /* StashDiagnostics.swift in Sources */ = {isa = PBXBuildFile; fileRef = E42000000000000000000041 /* StashDiagnostics.swift */; };
-		E41000000000000000000008 /* StashSessionWatch.swift in Sources */ = {isa = PBXBuildFile; fileRef = E42000000000000000000008 /* StashSessionWatch.swift */; };
+		D33000000000000000000001 /* WindowBinding.swift in Sources */ = {isa = PBXBuildFile; fileRef = D33100000000000000000001 /* WindowBinding.swift */; };
+		D33200000000000000000001 /* InputMonitorService.swift in Sources */ = {isa = PBXBuildFile; fileRef = D33300000000000000000001 /* InputMonitorService.swift */; };
+		D33200000000000000000002 /* WindowInventoryService.swift in Sources */ = {isa = PBXBuildFile; fileRef = D33300000000000000000002 /* WindowInventoryService.swift */; };
+		D33200000000000000000003 /* CaptureGestureController.swift in Sources */ = {isa = PBXBuildFile; fileRef = D33300000000000000000003 /* CaptureGestureController.swift */; };
+		D33200000000000000000004 /* AppActivationRouter.swift in Sources */ = {isa = PBXBuildFile; fileRef = D33300000000000000000004 /* AppActivationRouter.swift */; };
+		D33200000000000000000005 /* SeamApproachController.swift in Sources */ = {isa = PBXBuildFile; fileRef = D33300000000000000000005 /* SeamApproachController.swift */; };
+		D33000000000000000000002 /* ConfirmationDriver.swift in Sources */ = {isa = PBXBuildFile; fileRef = D33100000000000000000002 /* ConfirmationDriver.swift */; };
+		D33000000000000000000003 /* SeamTransportExecutor.swift in Sources */ = {isa = PBXBuildFile; fileRef = D33100000000000000000003 /* SeamTransportExecutor.swift */; };
+		D33000000000000000000004 /* SessionChromePresenter.swift in Sources */ = {isa = PBXBuildFile; fileRef = D33100000000000000000004 /* SessionChromePresenter.swift */; };
+		D33000000000000000000005 /* ExpandedLeaveWatcher.swift in Sources */ = {isa = PBXBuildFile; fileRef = D33100000000000000000005 /* ExpandedLeaveWatcher.swift */; };
 		E41000000000000000000009 /* DisplaySpaceBridge.m in Sources */ = {isa = PBXBuildFile; fileRef = E42000000000000000000009 /* DisplaySpaceBridge.m */; };
 		E4100000000000000000000A /* DisplaySpaceTransport.swift in Sources */ = {isa = PBXBuildFile; fileRef = E4200000000000000000000A /* DisplaySpaceTransport.swift */; };
 		E41000000000000000000011 /* StashMarkerWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = E42000000000000000000011 /* StashMarkerWindow.swift */; };
@@ -124,7 +133,16 @@
 		E42000000000000000000007 /* StashEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StashEngine.swift; sourceTree = "<group>"; };
 		E42000000000000000000040 /* ScreenSetCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenSetCoordinator.swift; sourceTree = "<group>"; };
 		E42000000000000000000041 /* StashDiagnostics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StashDiagnostics.swift; sourceTree = "<group>"; };
-		E42000000000000000000008 /* StashSessionWatch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StashSessionWatch.swift; sourceTree = "<group>"; };
+		D33100000000000000000001 /* WindowBinding.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WindowBinding.swift; sourceTree = "<group>"; };
+		D33300000000000000000001 /* InputMonitorService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InputMonitorService.swift; sourceTree = "<group>"; };
+		D33300000000000000000002 /* WindowInventoryService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WindowInventoryService.swift; sourceTree = "<group>"; };
+		D33300000000000000000003 /* CaptureGestureController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureGestureController.swift; sourceTree = "<group>"; };
+		D33300000000000000000004 /* AppActivationRouter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppActivationRouter.swift; sourceTree = "<group>"; };
+		D33300000000000000000005 /* SeamApproachController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SeamApproachController.swift; sourceTree = "<group>"; };
+		D33100000000000000000002 /* ConfirmationDriver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConfirmationDriver.swift; sourceTree = "<group>"; };
+		D33100000000000000000003 /* SeamTransportExecutor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SeamTransportExecutor.swift; sourceTree = "<group>"; };
+		D33100000000000000000004 /* SessionChromePresenter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionChromePresenter.swift; sourceTree = "<group>"; };
+		D33100000000000000000005 /* ExpandedLeaveWatcher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExpandedLeaveWatcher.swift; sourceTree = "<group>"; };
 		E42000000000000000000009 /* DisplaySpaceBridge.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = DisplaySpaceBridge.m; sourceTree = "<group>"; };
 		E4200000000000000000000A /* DisplaySpaceTransport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DisplaySpaceTransport.swift; sourceTree = "<group>"; };
 		E42000000000000000000011 /* StashMarkerWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StashMarkerWindow.swift; sourceTree = "<group>"; };
@@ -281,7 +299,16 @@
 				E42000000000000000000007 /* StashEngine.swift */,
 				E42000000000000000000040 /* ScreenSetCoordinator.swift */,
 				E42000000000000000000041 /* StashDiagnostics.swift */,
-				E42000000000000000000008 /* StashSessionWatch.swift */,
+				D33100000000000000000001 /* WindowBinding.swift */,
+				D33300000000000000000001 /* InputMonitorService.swift */,
+				D33300000000000000000002 /* WindowInventoryService.swift */,
+				D33300000000000000000003 /* CaptureGestureController.swift */,
+				D33300000000000000000004 /* AppActivationRouter.swift */,
+				D33300000000000000000005 /* SeamApproachController.swift */,
+				D33100000000000000000002 /* ConfirmationDriver.swift */,
+				D33100000000000000000003 /* SeamTransportExecutor.swift */,
+				D33100000000000000000004 /* SessionChromePresenter.swift */,
+				D33100000000000000000005 /* ExpandedLeaveWatcher.swift */,
 				E42000000000000000000009 /* DisplaySpaceBridge.m */,
 				E4200000000000000000000A /* DisplaySpaceTransport.swift */,
 				E42000000000000000000021 /* StashAnimator.swift */,
@@ -456,7 +483,16 @@
 				E41000000000000000000007 /* StashEngine.swift in Sources */,
 				E41000000000000000000040 /* ScreenSetCoordinator.swift in Sources */,
 				E41000000000000000000041 /* StashDiagnostics.swift in Sources */,
-				E41000000000000000000008 /* StashSessionWatch.swift in Sources */,
+				D33000000000000000000001 /* WindowBinding.swift in Sources */,
+				D33200000000000000000001 /* InputMonitorService.swift in Sources */,
+				D33200000000000000000002 /* WindowInventoryService.swift in Sources */,
+				D33200000000000000000003 /* CaptureGestureController.swift in Sources */,
+				D33200000000000000000004 /* AppActivationRouter.swift in Sources */,
+				D33200000000000000000005 /* SeamApproachController.swift in Sources */,
+				D33000000000000000000002 /* ConfirmationDriver.swift in Sources */,
+				D33000000000000000000003 /* SeamTransportExecutor.swift in Sources */,
+				D33000000000000000000004 /* SessionChromePresenter.swift in Sources */,
+				D33000000000000000000005 /* ExpandedLeaveWatcher.swift in Sources */,
 				E41000000000000000000009 /* DisplaySpaceBridge.m in Sources */,
 				E4100000000000000000000A /* DisplaySpaceTransport.swift in Sources */,
 				E51000000000000000000001 /* StashMaterialPainter.swift in Sources */,

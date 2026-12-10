@@ -1,0 +1,336 @@
+import AppKit
+import Carbon
+import EdgeStashLogic
+
+/// A single ordered stream for button and modifier transitions. Movement is opt-in.
+final class InputMonitorService {
+    enum Event {
+        case leftDown(CGPoint, TimeInterval), leftUp(CGPoint, TimeInterval), otherDown(TimeInterval)
+        case keyDown(UInt16, UInt, TimeInterval), flagsChanged(UInt16, UInt, TimeInterval)
+        case resync(UInt, TimeInterval)
+    }
+
+    enum Signal {
+        case input(Event, UInt), timeout, userDisabled, refresh
+    }
+
+    struct Tap {
+        let enable: () -> Void
+        let remove: () -> Void
+    }
+
+    struct Sources {
+        let tap: (@escaping (Signal) -> Void) -> Tap?
+        let fallback: (@escaping (Signal) -> Void) -> () -> Void
+        let pointer: (@escaping (CGPoint) -> Void) -> () -> Void
+        let flags: () -> UInt
+        let secure: () -> Bool
+
+        static let live = Sources(tap: installTap, fallback: installFallback, pointer: installPointer,
+                                  flags: { UInt(CGEventSource.flagsState(.combinedSessionState).rawValue) },
+                                  secure: { IsSecureEventInputEnabled() })
+    }
+
+    private let sources: Sources
+    private var listeners: [(UUID, (Event) -> Void)] = []
+    private var pointers: [(UUID, (CGPoint) -> Void)] = []
+    private var tap: Tap?
+    private var removeFallback: (() -> Void)?
+    private var removePointer: (() -> Void)?
+    private var modifierCheck: Timer?
+    private var run: UInt = 0
+    private var pointerRun: UInt = 0
+    private var pendingPoint: CGPoint?
+    private var timeouts = 0
+    private var queuedSignals: [(UInt, Signal)] = []
+    private var delivering = false
+    private var running = false
+    private var userDisabled = false
+    private var wasSecure = false
+    private(set) var modifierFlags: UInt = 0
+    private static let gestureFlags = NSEvent.ModifierFlags([.shift, .command, .control, .option]).rawValue
+
+    init(sources: Sources = .live) { self.sources = sources }
+    deinit { stop() }
+
+    @discardableResult
+    func subscribe(_ receive: @escaping (Event) -> Void) -> UUID {
+        let id = UUID()
+        listeners.append((id, receive))
+        return id
+    }
+
+    @discardableResult
+    func trackPointer(_ receive: @escaping (CGPoint) -> Void) -> UUID {
+        let id = UUID()
+        pointers.append((id, receive))
+        updatePointer()
+        return id
+    }
+
+    func unsubscribe(_ id: UUID) {
+        listeners.removeAll { $0.0 == id }
+        pointers.removeAll { $0.0 == id }
+        updatePointer()
+    }
+
+    func start() {
+        guard !running else { return }
+        running = true
+        let generation = run
+        tap = sources.tap { [weak self] signal in
+            guard let self, self.run == generation else { return }
+            if self.tap == nil, case .userDisabled = signal { self.handle(signal); return }
+            guard self.tap != nil else { return }
+            self.handle(signal)
+        }
+        if tap == nil { installFallbackForCurrentRun() }
+        handle(.refresh)
+        updatePointer()
+    }
+
+    func stop() {
+        run &+= 1
+        running = false
+        tap?.remove()
+        tap = nil
+        removeFallback?()
+        removeFallback = nil
+        pointers.removeAll()
+        updatePointer()
+        listeners.removeAll()
+        modifierCheck?.invalidate()
+        modifierCheck = nil
+        modifierFlags = 0
+        timeouts = 0
+        wasSecure = false
+        userDisabled = false
+    }
+
+    private func installFallbackForCurrentRun() {
+        let generation = run
+        removeFallback = sources.fallback { [weak self] signal in
+            guard let self, self.run == generation, self.running else { return }
+            self.handle(signal)
+        }
+    }
+
+    private func handle(_ signal: Signal) {
+        guard running, !userDisabled else { return }
+        queuedSignals.append((run, signal))
+        guard !delivering else { return }
+        delivering = true
+        var index = 0
+        while index < queuedSignals.count {
+            let next = queuedSignals[index]
+            index += 1
+            if next.0 == run { process(next.1) }
+        }
+        queuedSignals.removeAll(keepingCapacity: true)
+        delivering = false
+    }
+
+    private func process(_ signal: Signal) {
+        guard running, !userDisabled else { return }
+        switch signal {
+        case .refresh:
+            resync()
+        case .timeout:
+            guard let tap else { return }
+            if timeouts < 3 {
+                timeouts += 1
+                tap.enable()
+            } else {
+                tap.remove()
+                self.tap = nil
+                installFallbackForCurrentRun()
+            }
+            resync()
+        case .userDisabled:
+            userDisabled = true
+            removeFallback?()
+            removeFallback = nil
+            tap?.remove()
+            tap = nil
+            updatePointer()
+            modifierCheck?.invalidate()
+            modifierCheck = nil
+            modifierFlags = 0
+            deliver(.resync(0, ProcessInfo.processInfo.systemUptime))
+        case .input(let event, let flags):
+            timeouts = 0
+            let secure = sources.secure()
+            let effective = secure ? 0 : flags
+            let now = event.timestamp
+            let flagTransition: Bool
+            if case .flagsChanged = event { flagTransition = true } else { flagTransition = false }
+            let staleFlags = (effective ^ modifierFlags) & Self.gestureFlags != 0
+            let needsResync = wasSecure != secure || (!flagTransition && staleFlags)
+            wasSecure = secure
+            modifierFlags = effective
+            updateModifierCheck()
+            if needsResync {
+                let generation = run
+                deliver(.resync(effective, now))
+                guard running, run == generation, !userDisabled else { return }
+            }
+            if secure {
+                switch event { case .keyDown, .flagsChanged: return; default: break }
+            }
+            deliver(event)
+        }
+    }
+
+    private func deliver(_ event: Event) {
+        // A handler can stop the engine or remove another subscriber.
+        for (id, _) in listeners {
+            listeners.first { $0.0 == id }?.1(event)
+        }
+    }
+
+    private func resync() {
+        wasSecure = sources.secure()
+        modifierFlags = wasSecure ? 0 : sources.flags()
+        updateModifierCheck()
+        deliver(.resync(modifierFlags, ProcessInfo.processInfo.systemUptime))
+    }
+
+    private func updateModifierCheck() {
+        // Secure Event Input can suppress a physical modifier release entirely.
+        // A subsequent event resyncs after secure input; do not poll while idle.
+        if running, !userDisabled, !wasSecure, modifierFlags & Self.gestureFlags != 0 {
+            guard modifierCheck == nil else { return }
+            let timer = Timer(timeInterval: 0.2, repeats: true) { [weak self] _ in
+                guard let self else { return }
+                let secure = self.sources.secure()
+                let flags = secure ? 0 : self.sources.flags()
+                if secure != self.wasSecure || (flags ^ self.modifierFlags) & Self.gestureFlags != 0 {
+                    self.handle(.refresh)
+                }
+            }
+            modifierCheck = timer
+            RunLoop.main.add(timer, forMode: .common)
+        } else {
+            modifierCheck?.invalidate()
+            modifierCheck = nil
+        }
+    }
+
+    private func updatePointer() {
+        guard running, !userDisabled, !pointers.isEmpty else {
+            if let removePointer {
+                pointerRun &+= 1
+                removePointer()
+                self.removePointer = nil
+                pendingPoint = nil
+            }
+            return
+        }
+        guard removePointer == nil else { return }
+        let generation = pointerRun
+        removePointer = sources.pointer { [weak self] point in
+            guard let self, self.pointerRun == generation, self.running, !self.userDisabled else { return }
+            let schedule = self.pendingPoint == nil
+            self.pendingPoint = point
+            guard schedule else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.pointerRun == generation, let point = self.pendingPoint else { return }
+                self.pendingPoint = nil
+                for (id, _) in self.pointers { self.pointers.first { $0.0 == id }?.1(point) }
+            }
+        }
+    }
+}
+
+private extension InputMonitorService.Event {
+    var timestamp: TimeInterval {
+        switch self {
+        case .leftDown(_, let t), .leftUp(_, let t), .otherDown(let t),
+             .keyDown(_, _, let t), .flagsChanged(_, _, let t), .resync(_, let t): return t
+        }
+    }
+}
+
+private extension InputMonitorService {
+    final class TapContext {
+        let receive: (Signal) -> Void
+        init(_ receive: @escaping (Signal) -> Void) { self.receive = receive }
+    }
+
+    static func installTap(_ receive: @escaping (Signal) -> Void) -> Tap? {
+        let context = TapContext(receive)
+        let types: [CGEventType] = [.leftMouseDown, .leftMouseUp, .rightMouseDown,
+                                   .otherMouseDown, .keyDown, .flagsChanged]
+        let mask = types.reduce(CGEventMask(0)) { $0 | (1 << $1.rawValue) }
+        guard let port = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap,
+            options: .listenOnly, eventsOfInterest: mask, callback: { _, type, event, info in
+                if let info, let signal = InputMonitorService.tapSignal(type: type, event: event) {
+                    let context = Unmanaged<TapContext>.fromOpaque(info).takeUnretainedValue()
+                    DispatchQueue.main.async { context.receive(signal) }
+                }
+                return Unmanaged.passUnretained(event)
+            }, userInfo: Unmanaged.passUnretained(context).toOpaque()) else { return nil }
+        guard let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, port, 0) else {
+            CFMachPortInvalidate(port)
+            return nil
+        }
+        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+        CGEvent.tapEnable(tap: port, enable: true)
+        return Tap(enable: { CGEvent.tapEnable(tap: port, enable: true) }, remove: {
+            withExtendedLifetime(context) {
+                CGEvent.tapEnable(tap: port, enable: false)
+                CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
+                CFMachPortInvalidate(port)
+            }
+        })
+    }
+
+    static func tapSignal(type: CGEventType, event: CGEvent) -> Signal? {
+        if SessionEventTapPolicy.shouldReenableTap(type: type) { return .timeout }
+        if type == .tapDisabledByUserInput { return .userDisabled }
+        let t = TimeInterval(event.timestamp) / 1_000_000_000
+        let flags = UInt(event.flags.rawValue)
+        switch type {
+        case .leftMouseDown: return .input(.leftDown(event.location, t), flags)
+        case .leftMouseUp: return .input(.leftUp(event.location, t), flags)
+        case .rightMouseDown, .otherMouseDown: return .input(.otherDown(t), flags)
+        case .keyDown, .flagsChanged:
+            let code = UInt16(truncatingIfNeeded: event.getIntegerValueField(.keyboardEventKeycode))
+            return .input(type == .keyDown ? .keyDown(code, flags, t) : .flagsChanged(code, flags, t), flags)
+        default: return nil
+        }
+    }
+
+    static func installFallback(_ receive: @escaping (Signal) -> Void) -> () -> Void {
+        monitors([.leftMouseDown, .leftMouseUp, .rightMouseDown, .otherMouseDown, .keyDown, .flagsChanged]) { event in
+            let t = event.timestamp, flags = event.modifierFlags.rawValue
+            switch event.type {
+            case .leftMouseDown, .leftMouseUp:
+                guard let point = event.cgEvent?.location else { return }
+                receive(.input(event.type == .leftMouseDown ? .leftDown(point, t) : .leftUp(point, t), flags))
+            case .rightMouseDown, .otherMouseDown: receive(.input(.otherDown(t), flags))
+            case .keyDown: receive(.input(.keyDown(event.keyCode, flags, t), flags))
+            case .flagsChanged: receive(.input(.flagsChanged(event.keyCode, flags, t), flags))
+            default: break
+            }
+        }
+    }
+
+    static func installPointer(_ receive: @escaping (CGPoint) -> Void) -> () -> Void {
+        monitors([.mouseMoved, .leftMouseDragged]) { event in
+            if let point = event.cgEvent?.location { receive(point) }
+        }
+    }
+
+    static func monitors(_ mask: NSEvent.EventTypeMask, _ handle: @escaping (NSEvent) -> Void) -> () -> Void {
+        let global = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: handle)
+        let local = NSEvent.addLocalMonitorForEvents(matching: mask) { event in
+            handle(event)
+            return event
+        }
+        return {
+            if let global { NSEvent.removeMonitor(global) }
+            if let local { NSEvent.removeMonitor(local) }
+        }
+    }
+}
