@@ -36,6 +36,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var trustTimerInterval: TimeInterval = 0
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        L10n.shared.setPreference(SettingsRepository.shared.document.appLanguage ?? .system)
         StashDiagnostics.start()
         NSApp.setActivationPolicy(.accessory)
         installTextEditingChords()

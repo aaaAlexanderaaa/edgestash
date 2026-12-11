@@ -49,6 +49,7 @@ final class StashMergeStrip: NSPanel, SpringPortalRail {
             backing: .buffered,
             defer: false
         )
+        hidesOnDeactivate = false
         isOpaque = false
         backgroundColor = .clear
         hasShadow = false
@@ -59,6 +60,7 @@ final class StashMergeStrip: NSPanel, SpringPortalRail {
         content.autoresizingMask = [.width, .height]
         content.onHover = { [weak self] id in self?.onHoverSegment?(id) }
         content.onClick = { [weak self] id in self?.onClickSegment?(id) }
+        labelPanel.hidesOnDeactivate = false
         labelPanel.isOpaque = false
         labelPanel.backgroundColor = .clear
         labelPanel.hasShadow = false

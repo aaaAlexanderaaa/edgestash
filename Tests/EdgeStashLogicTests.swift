@@ -2960,6 +2960,7 @@ struct EdgeStashLogicTests {
         runBackgroundObservationTests { condition, message in expect(condition, message) }
         runAppearancePresentationTests { condition, message in expect(condition, message) }
         runReliabilityTests { condition, message in expect(condition, message) }
+        runLocalizationPolicyTests { condition, message in expect(condition, message) }
 
         if failed > 0 {
             fputs("\(failed) test(s) failed\n", stderr)

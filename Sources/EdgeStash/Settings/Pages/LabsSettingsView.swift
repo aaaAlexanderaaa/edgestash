@@ -46,7 +46,9 @@ struct LabsSettingsView: View {
             }
             .toggleStyle(.switch)
             .accessibilityLabel(Text(verbatim: title))
-            .accessibilityHint(Text(verbatim: [summary, row.badge].compactMap { $0 }.joined(separator: ". ")))
+            .accessibilityHint(Text(verbatim: row.badge.map {
+                String(format: L10n.text("accessibility.sentenceJoin"), summary, $0)
+            } ?? summary))
             if let settings = model.inlineSettings(for: row) {
                 settings
             }

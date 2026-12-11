@@ -1,0 +1,2 @@
+"NSAccessibilityUsageDescription" = "EdgeStash 需要辅助功能权限，以便将窗口收纳到屏幕边缘并在需要时恢复。本应用不会截屏，也不会向此 Mac 外部发送任何数据。";
+"NSAppleEventsUsageDescription" = "EdgeStash 仅在 macOS 12 上使用 Apple 事件作为备用方式来管理登录项。";

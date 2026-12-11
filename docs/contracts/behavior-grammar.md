@@ -4,7 +4,7 @@ status: current
 authority: normative
 implementation: implemented
 verification_status: partial
-updated: 2026-11-12
+updated: 2026-12-10
 ---
 
 # Behavior grammar and the expectation check
@@ -31,7 +31,9 @@ Effect ::= Trigger × Guards → Action @ Cardinality   [Suppression]
 - **Suppression** — the dedup/mute/quiet state that enforces the cardinality,
   and *where it lives*.
 
-Each effect must have a matching entry in the manifest below.
+Every presentation surface must have an entry in the manifest below. The
+system-mutation table records window and screen-set state transitions
+separately from presentation surfaces.
 
 ## The four deviations (all are failures)
 
@@ -84,7 +86,7 @@ manifest. For a cardinality-bearing effect, move the decision into a headless
 coordinator/policy, add timeline tests, and replace `structural-only` with an
 `executable=FILE#MARKER` anchor.
 
-Enable Performance Recorder under Diagnostics in Labs to show its settings
+Open Diagnostics in Labs and enable Performance Recorder to show its settings
 and menu actions. Turning off the recorder or its parent removes idle
 controls. A local recording already underway keeps its Stop and Save action
 in Labs and the menu until it finishes.
@@ -93,6 +95,13 @@ Performance recording opens a save panel only when the user asks to export a
 readable report. One export panel may be open at a time. The recorder alerts
 on launch failure, an unavailable report after a save request or failed run,
 or an export write failure.
+
+Spring Portal draws its cue on the existing marker or merged segment. Only
+an eligible native drag over the original glass hit area starts dwell; the
+widened cue paints directly on that existing surface. The rail checks advertised drag
+types, never reads the payload, and never accepts the drop. Menu Bar Center
+builds its rows only when the status menu opens and revokes them on close;
+it does not create another panel.
 
 ## Screen-set system mutations
 
@@ -256,17 +265,17 @@ rescue_needs_accessibility_alert | alert | Sources/EdgeStash/AppDelegate.swift |
 modal_alert_engine | alert | Sources/EdgeStash/AppDelegate.swift | run | on-demand | caller-gated | EdgeAlert.run callers | structural-only
 performance_recording_error | alert | Sources/EdgeStash/PerformanceRecordingController.swift | showError | per-failed-request-or-run | caller-gated | recorder launch failure, unavailable report after save request or failed run, or export write failure | structural-only
 performance_report_save | window | Sources/EdgeStash/PerformanceRecordingController.swift | export | on-demand | choosingFile and readable report | user requests export of the finished or last report | structural-only
-settings_window | window | Sources/EdgeStash/AppDelegate.swift | showSettings | on-demand | user-invoked | menu, dock reopen, or launch without trust | structural-only
-settings_halo_preview | overlay | Sources/EdgeStash/Overlay/EdgeHaloWindow.swift | show | per-space-preview | HaloPreviewPolicy and settings visibility | Behavior tab edge selection | structural-only
+settings_window | window | Sources/EdgeStash/AppDelegate.swift | showSettings | on-demand | one Settings window | menu, app reopen, or launch without trust | structural-only
+settings_halo_preview | overlay | Sources/EdgeStash/Overlay/EdgeHaloWindow.swift | show | per-space-preview | HaloPreviewPolicy and settings visibility | Displays tab edge selection | structural-only
 slide_sheen | overlay | Sources/EdgeStash/Overlay/StashEffectOverlay.swift | present | per-animation | StashMotionPolicy.shouldEmitVisualEffects | exposed-edge collapse or expand | structural-only
 stash_marker | overlay | Sources/EdgeStash/Overlay/StashMarkerWindow.swift | present | per-session | markerSuppressed and markerHiddenForSpace | session collapse or marker refresh | structural-only
 merge_strip | overlay | Sources/EdgeStash/Overlay/StashMergeStrip.swift | present | per-group | Preferences.mergesStrips and MergeGroupPolicy | merge reconcile | structural-only
 pin_control | overlay | Sources/EdgeStash/Overlay/StashPinWindow.swift | surface | hover-polled | PinControlPolicy.shouldShowControl | 0.1s leave timer while expanded | structural-only
 color_tint_picker | popup | Sources/EdgeStash/Settings/Controls/ColorMenus.swift | present | on-demand | user-invoked | settings custom color selection | structural-only
-lab_inset_pocket | overlay | Sources/EdgeStash/Features/PresentationHost.swift | present | one active pocket | owning feature and presentation token | Shift-drag a standard window within 72pt of an enabled source edge; release in its inward band to stash, or cancel to dismiss | structural-only
-lab_hover_roster | overlay | Sources/EdgeStash/Features/PresentationHost.swift | present | one active roster or inline rename field | owning feature and presentation token | dwell on a rail in Roster First, or right-click the rail in Direct Expand; cancel on Escape, outside click, Space change, or disabling the Lab | structural-only
-lab_quick_recall_hud | overlay | Sources/EdgeStash/Features/PresentationHost.swift | present | one active HUD | owning feature and presentation token | open Quick Recall with its shortcut; dismiss on Escape, outside click, Space change or deactivation | structural-only
-lab_deck_suggestion | overlay | Sources/EdgeStash/Features/PresentationHost.swift | present | one active suggestion | owning feature and presentation token | settled display setup matches an actionable saved deck; only Apply moves windows, Dismiss or eight seconds closes the banner | structural-only
+lab_inset_pocket | overlay | Sources/EdgeStash/Features/PresentationHost.swift | present | one active pocket | Inset Pocket drag owner and presentation token | Shift-drag near an eligible source edge, or arm the same pocket with a recognized Shake Pocket gesture; only release within the commit band stashes | structural-only
+lab_hover_roster | overlay | Sources/EdgeStash/Features/PresentationHost.swift | present | one active roster or inline rename field | Hover Roster target, dismissal grace and token | 100ms dwell in Roster First or a right-click on the rail; dismiss after leaving rail and card, on outside click, Space change or disable; Escape first cancels active rename | structural-only
+lab_quick_recall_hud | overlay | Sources/EdgeStash/Features/PresentationHost.swift | present | one active HUD | Quick Recall HUD generation and token | invoke its configured shortcut; dismiss on toggle, Escape, outside click, Space change or disable | structural-only
+lab_deck_suggestion | overlay | Sources/EdgeStash/Features/PresentationHost.swift | present | one active suggestion | Spatial Decks topology, deck identity and token | new settled display setup matches an actionable saved deck; only explicit Apply moves windows; Dismiss, timeout, another display change or disable revokes the offer | structural-only
 ```
 <!-- END grammar-manifest -->
 

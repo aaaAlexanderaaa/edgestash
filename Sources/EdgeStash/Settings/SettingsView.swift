@@ -5,6 +5,7 @@ struct SettingsView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.featureHost) private var featureHost
     @StateObject private var appCatalog = AppCatalog()
+    @ObservedObject private var localization = L10n.shared
     @State private var selectedTab: SettingsTab
     let access: AccessibilityGrant
 
@@ -34,17 +35,21 @@ struct SettingsView: View {
     }
 
     var body: some View {
-        HStack(spacing: 0) {
-            SettingsRail(
-                tabs: SettingsTab.primary,
-                selectedTab: $selectedTab,
-                showsEmbeddedTitle: true
-            )
-            .frame(width: SettingsTheme.Space.railWidth)
+        Group {
+            HStack(spacing: 0) {
+                SettingsRail(
+                    tabs: SettingsTab.primary,
+                    selectedTab: $selectedTab,
+                    showsEmbeddedTitle: true
+                )
+                .frame(width: SettingsTheme.Space.railWidth)
 
-            Divider()
+                Divider()
 
-            pageHost
+                pageHost
+            }
+            .id(localization.revision)
+            .environment(\.locale, localization.locale)
         }
         .frame(minHeight: 580, idealHeight: 640)
         .onAppear {

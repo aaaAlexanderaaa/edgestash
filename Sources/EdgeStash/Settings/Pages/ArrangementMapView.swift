@@ -104,7 +104,9 @@ struct ArrangementMapView: View {
             y: slot.canvasFrame.midY
         )
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(verbatim: display.isMain ? "\(name), \(L10n.displayPrimary)" : name))
+        .accessibilityLabel(Text(verbatim: display.isMain
+            ? String(format: L10n.text("map.mainDisplayName"), name, L10n.displayPrimary)
+            : name))
         .accessibilityValue(Text(verbatim: edgeSummary(for: geometry, in: geometries, selection: selection)))
         .accessibilityAction(named: Text(verbatim: L10n.text("map.previewLeft"))) { halo.select(displayID: display.id, edge: .left) }
         .accessibilityAction(named: Text(verbatim: L10n.text("map.previewRight"))) { halo.select(displayID: display.id, edge: .right) }
@@ -169,6 +171,8 @@ struct ArrangementMapView: View {
             if adjacency == .outer { return L10n.mapStateOuter }
             return displayEdgeDetail(adjacency, sharedAvailable: DisplaySpaceTransport.shared.isAvailable)
         }
-        return "\(L10n.displayLeftEdge): \(state(.left)). \(L10n.displayRightEdge): \(state(.right))."
+        return String(format: L10n.text("map.edgeSummary"),
+                      L10n.displayLeftEdge, state(.left),
+                      L10n.displayRightEdge, state(.right))
     }
 }

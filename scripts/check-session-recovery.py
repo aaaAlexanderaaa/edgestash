@@ -4,6 +4,7 @@ import argparse
 import os
 from pathlib import Path
 import platform
+import shutil
 import subprocess
 import tempfile
 import time
@@ -18,6 +19,12 @@ def main():
     xcode = Path("/Applications/Xcode.app/Contents/Developer")
     if xcode.is_dir():
         env.setdefault("DEVELOPER_DIR", str(xcode))
+    elif (
+        "SDKROOT" not in env
+        and not Path("/Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/libSwiftUIMacros.dylib").exists()
+        and Path("/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk").is_dir()
+    ):
+        env["SDKROOT"] = "/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk"
 
     with tempfile.TemporaryDirectory(prefix="edgestash-session-replay-") as tmp:
         work = Path(tmp).resolve()
@@ -45,6 +52,9 @@ def main():
         run(["xcrun", "swiftc", *flags, "-Xfrontend", "-disable-access-control", "-module-name",
              "SessionRecoveryReplay", "-I", artifacts, "-L", artifacts, "-lEdgeStashLogic",
              *app, artifacts / "bridge.o", root / "NativeTests/SessionRecoveryReplay.swift", "-o", executable])
+        for lproj in sorted((root / "Sources/EdgeStash/Resources").glob("*.lproj")):
+            if lproj.is_dir():
+                shutil.copytree(lproj, work / lproj.name)
         env["CFFIXED_USER_HOME"] = str(home)
         started = time.monotonic()
         run([executable], timeout=3)

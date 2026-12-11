@@ -30,6 +30,7 @@ final class StashPinWindow: NSPanel {
             backing: .buffered,
             defer: false
         )
+        hidesOnDeactivate = false
         level = .mainMenu
         backgroundColor = .clear
         isOpaque = false

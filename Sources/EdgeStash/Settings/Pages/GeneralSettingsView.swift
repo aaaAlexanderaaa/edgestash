@@ -107,6 +107,11 @@ private struct GeneralSystemCard: View {
             if !preferences.menuBarItemVisible {
                 Text(L10n.systemMenuBarIconNote).font(.caption).foregroundStyle(.secondary)
             }
+            Picker(L10n.text("system.language"), selection: $preferences.appLanguage) {
+                Text(L10n.text("system.language.system")).tag(AppLanguage.system)
+                Text(L10n.text("system.language.en")).tag(AppLanguage.en)
+                Text(L10n.text("system.language.zhHans")).tag(AppLanguage.zhHans)
+            }
             Picker(L10n.appsAvoidDock, selection: Binding(get: { preferences.dockClearance },
                     set: preferences.setDockClearance)) {
                 ForEach(DockClearanceMode.allCases, id: \.self) { mode in

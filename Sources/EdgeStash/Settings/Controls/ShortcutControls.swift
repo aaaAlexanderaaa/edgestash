@@ -314,7 +314,7 @@ struct AppChordRow: View {
                 .toggleStyle(.switch)
                 .controlSize(.small)
                 .padding(.leading, 28)
-                .accessibilityLabel(Text("\(app.name): \(L10n.shortcutScopeAll)"))
+                .accessibilityLabel(Text(verbatim: String(format: L10n.text("shortcut.appScopeLabel"), app.name, L10n.shortcutScopeAll)))
                 .accessibilityHint(Text(L10n.shortcutScopeAllNote))
             }
         }
@@ -455,6 +455,6 @@ enum KeyGlyphs {
     }()
 
     static func label(for code: UInt16) -> String {
-        base[code] ?? "Key \(code)"
+        base[code] ?? String(format: L10n.text("shortcut.keyFallback"), Int(code))
     }
 }

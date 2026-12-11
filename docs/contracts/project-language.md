@@ -4,30 +4,34 @@ status: current
 authority: normative
 implementation: implemented
 verification_status: partial
-updated: 2026-11-09
+updated: 2026-12-11
 ---
 
-# Project language
+# Project language and app localization
 
-The owner requested English throughout the project and GitHub releases on
-2026-11-09, with `README_cn.md` as the sole Chinese-language exception.
+Engineering text uses English throughout the repository, while the EdgeStash
+application interface is localized in English (`en`) and Simplified Chinese
+(`zh-Hans`).
 
-- Application copy, source comments, contracts, design documents, reviews,
-  diagnostic tools, release titles, release notes, and release asset descriptions
-  use English. `README_cn.md` remains the Chinese introduction.
-- The application always uses its English copy catalog. System locale and
-  previously saved language selections do not change its interface language.
-  The obsolete language selector is removed. Older settings remain readable;
-  their legacy language field is preserved without affecting other settings or
-  rescue records.
-- Historical Chinese quotations are translated into English and marked as
-  translations.
-- Existing release text may be translated without replacing published archives,
-  moving existing tags, or changing stable versus prerelease status.
-- `scripts/check-project-language.py`, invoked by the expectation check, rejects
-  Chinese ideographs in project text outside `README_cn.md` and checks that
-  literal copy identifiers in the app's `text("...")` calls exist in the English
-  catalog.
+- Source code, code comments, contracts, design documents, diagnostic tools,
+  diagnostic logs, and GitHub release notes use English. `README_cn.md` remains
+  the Chinese introduction.
+- Application copy lives in standard macOS `.lproj` resource tables under
+  `Sources/EdgeStash/Resources/{en,zh-Hans}.lproj/` (`Localizable.strings` and
+  `InfoPlist.strings`) and is declared in `Sources/Info.plist` via
+  `CFBundleLocalizations`.
+- The interface follows macOS preferred languages by default (`system`):
+  Simplified Chinese tags (`zh-Hans`, `zh-Hans-CN`, `zh-CN`, `zh-SG`, `zh`)
+  resolve to `zh-Hans`; unsupported locales fall back to `en`.
+- Users can also choose **Follow system**, **English**, or **Simplified Chinese** live in
+  Settings → General → System, stored in schema v4 as `appLanguage`.
+- `scripts/check-project-language.py`, invoked by the expectation check:
+  1. Rejects CJK ideographs outside `README_cn.md` and
+     `Sources/EdgeStash/Resources/*.lproj/*.strings`.
+  2. Validates `.strings` syntax, duplicate keys, key parity across all shipped
+     `.lproj` catalogs, format-specifier parity (`%@`, `%d`, `%ld`, positional
+     specifiers), and coverage of every literal `L10n.text("...")` call site in
+     `Sources/EdgeStash`.
 
-The owner request accepts this interface change. Window behavior, permissions,
-local-first boundaries, and the behavior grammar retain their existing rules.
+Window behavior, permissions, local-first boundaries, and the behavior grammar
+retain their existing rules.

@@ -73,6 +73,7 @@ final class StashMarkerWindow: NSPanel, SpringPortalRail {
             backing: .buffered,
             defer: false
         )
+        hidesOnDeactivate = false
         isOpaque = false
         backgroundColor = .clear
         hasShadow = false
@@ -247,6 +248,7 @@ final class StashMarkerWindow: NSPanel, SpringPortalRail {
             backing: .buffered,
             defer: false
         )
+        panel.hidesOnDeactivate = false
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = true

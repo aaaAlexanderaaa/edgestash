@@ -28,7 +28,7 @@ final class LabsSettingsModel: ObservableObject {
     @MainActor init(host: FeatureHost?) {
         self.host = host
         settings = host?.settings ?? .shared
-        specs = host?.specs ?? FeatureCatalog.specs
+        specs = host?.specs ?? FeatureCatalog.allSpecs
         settings.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }
             .store(in: &subscriptions)
         if let host {
@@ -50,7 +50,7 @@ final class LabsSettingsModel: ObservableObject {
                 guard let title = titles[id] else { return nil }
                 return String(format: L10n.text("labs.pausedParent"), title)
             case .missingPrerequisite(let ids):
-                let names = ids.compactMap { titles[$0] }.joined(separator: ", ")
+                let names = ids.compactMap { titles[$0] }.joined(separator: L10n.text("list.separator"))
                 return String(format: L10n.text("labs.requires"), names)
             case nil: return nil
             }

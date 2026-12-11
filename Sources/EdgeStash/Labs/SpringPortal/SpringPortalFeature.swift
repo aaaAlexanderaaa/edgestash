@@ -274,13 +274,13 @@ final class SpringPortalFeature: EdgeStashFeature {
             let auto = L10n.text("labs.interactions.springPortal.autoReturn")
             let grace = L10n.text("labs.interactions.springPortal.returnDelay")
             VStack(alignment: .leading) {
-                Stepper("\(spring): \(Int((options.dwell * 1000).rounded())) ms",
+                Stepper(String(format: L10n.text("spring.delayValue"), spring, Int((options.dwell * 1000).rounded())),
                     value: Binding(get: { Int((options.dwell * 1000).rounded()) },
                                    set: { write("springDelayMS", .integer(Int64($0))) }),
                     in: 300...800, step: 50)
                 Toggle(auto, isOn: Binding(get: { options.autoReturn }, set: { write("autoReturn", .bool($0)) }))
                 if options.autoReturn {
-                    Stepper("\(grace): \(options.grace.formatted(.number.precision(.fractionLength(1)))) s",
+                    Stepper(String(format: L10n.text("spring.returnValue"), grace, options.grace.formatted(.number.precision(.fractionLength(1)))),
                         value: Binding(get: { Int((options.grace * 1000).rounded()) },
                                        set: { write("returnDelayMS", .integer(Int64($0))) }),
                         in: 1000...3000, step: 100)

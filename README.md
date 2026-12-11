@@ -2,7 +2,7 @@
 
 [Chinese README](README_cn.md)
 
-The application interface, project documentation, and release notes use English.
+The application interface supports English and Simplified Chinese (following macOS language settings or an in-app switch in General → System). Project documentation and release notes use English.
 
 Stash a window at the edge of a display and bring it back when you need it. EdgeStash is a local-only macOS menu-bar app.
 
@@ -36,7 +36,7 @@ covers signing, notarization, and Cask preparation.
 
 ## Use
 
-1. In EdgeStash Settings, click **Choose Apps** in **System**, or open the **Apps** tab directly. Select a running app and turn on **Enable edge stash**.
+1. In EdgeStash Settings, click **Choose Apps** in **General**, or open the **Apps** tab directly. Select a running app and turn on **Enable edge stash**.
 2. Drag a window by its title bar until the window reaches an enabled left or right display edge. The pointer does not need to touch the edge. Release to stash the window.
 3. Click or hover over the edge marker to bring the window back.
 
@@ -47,7 +47,7 @@ covers signing, notarization, and Cask preparation.
   in the menu bar.
 
 Before hiding a window, EdgeStash saves its position separately from your settings.
-If it cannot save, the window stays visible. Open **System** in EdgeStash Settings
+If it cannot save, the window stays visible. Open **General** in EdgeStash Settings
 for details.
 
 ## Privacy

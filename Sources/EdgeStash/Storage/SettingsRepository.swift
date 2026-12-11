@@ -3,16 +3,18 @@ import Foundation
 
 /// The one source of truth for ordinary preferences. Runtime journals have separate lifetimes.
 final class SettingsRepository: ObservableObject {
-    static let shared = SettingsRepository(at: PreferenceStore.fileURL)
+    static let shared = SettingsRepository(at: PreferenceStore.fileURL, syncsLocalization: true)
     let objectWillChange = ObservableObjectPublisher()
     private let url: URL
+    private let syncsLocalization: Bool
     private var missedInitialRead = false
     private var needsRuntimeMigration = false
     private(set) var document = StoredDocumentV4()
     private(set) var lastSaveFailed = false
 
-    init(at url: URL) {
+    init(at url: URL, syncsLocalization: Bool = false) {
         self.url = url
+        self.syncsLocalization = syncsLocalization
         load()
     }
 
@@ -38,12 +40,14 @@ final class SettingsRepository: ObservableObject {
                     catch { PreferenceStore.reportFailure(error); lastSaveFailed = true }
                 }
             }
+            if syncsLocalization { L10n.shared.setPreference(document.appLanguage ?? .system) }
             return
         }
         document.partiallyDecoded = damaged
         needsRuntimeMigration = damaged
         missedInitialRead = damaged
         lastSaveFailed = damaged
+        if syncsLocalization { L10n.shared.setPreference(document.appLanguage ?? .system) }
     }
 
     @discardableResult
@@ -67,6 +71,7 @@ final class SettingsRepository: ObservableObject {
         next.markPersisted()
         document = next
         lastSaveFailed = false
+        if syncsLocalization { L10n.shared.setPreference(next.appLanguage ?? .system) }
         if !domains.isEmpty {
             NotificationCenter.default.post(name: PreferenceSignal.didChange, object: self, userInfo: ["domains": domains])
             if domains.contains(.menuBar) {
@@ -106,9 +111,8 @@ final class SettingsRepository: ObservableObject {
     private static func changes(from old: StoredDocumentV4, to new: StoredDocumentV4) -> Set<PreferenceChangeDomain> {
         var result: Set<PreferenceChangeDomain> = []
         if old.globalDefaults != new.globalDefaults || old.launchAtLogin != new.launchAtLogin ||
-            old.advisedSeamRevealLimitation != new.advisedSeamRevealLimitation ||
-            old.advisedStripOverload != new.advisedStripOverload || old.languageID != new.languageID ||
-            old.ghosts != new.ghosts { result.insert(.general) }
+            old.appLanguage != new.appLanguage ||
+            old.advisedSeamRevealLimitation != new.advisedSeamRevealLimitation { result.insert(.general) }
         if old.captureScope != new.captureScope || old.excludedBundleIDs != new.excludedBundleIDs { result.insert(.apps) }
         for id in Set(old.apps.keys).union(new.apps.keys) where old.apps[id] != new.apps[id] {
             var before = old.apps[id], after = new.apps[id]

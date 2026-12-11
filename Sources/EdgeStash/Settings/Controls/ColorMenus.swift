@@ -207,15 +207,6 @@ extension View {
     }
 }
 
-private func glyphCanvas(size: CGFloat, draw: (NSRect) -> Void) -> NSImage {
-    let image = NSImage(size: NSSize(width: size, height: size))
-    image.lockFocus()
-    draw(NSRect(origin: .zero, size: image.size))
-    image.unlockFocus()
-    image.isTemplate = false
-    return image
-}
-
 /// Mini glass rail painted with the live desktop recipe, on a mid-tone
 /// desktop stand-in so the wash is readable.
 func glassRailChipImage(
@@ -261,42 +252,4 @@ func glassRailChipImage(
     image.unlockFocus()
     image.isTemplate = false
     return image
-}
-
-/// Mini window with accent-filled bars marking the edges a stash may use.
-func edgeGlyphImage(side: String, size: CGFloat = 14, colorScheme: ColorScheme, enabled: Bool = true) -> NSImage {
-    glyphCanvas(size: size) { fullRect in
-        let rect = fullRect.insetBy(dx: 1.4, dy: 1.4)
-        let radius: CGFloat = 3
-        let quiet = colorScheme == .dark
-            ? NSColor.white.withAlphaComponent(enabled ? 0.22 : 0.11)
-            : NSColor.black.withAlphaComponent(enabled ? 0.20 : 0.09)
-        let loud = SettingsTheme.ColorToken.railNSColor(enabled: enabled)
-
-        quiet.setStroke()
-        let outline = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
-        outline.lineWidth = 1.2
-        outline.stroke()
-
-        let barThickness: CGFloat = 2.6
-        let verticalInset: CGFloat = 3.2
-        loud.setFill()
-
-        if StashSessionPolicy.snapSideAllows(edge: .left, snapSide: side) {
-            NSBezierPath(roundedRect: NSRect(
-                x: rect.minX,
-                y: rect.minY + verticalInset,
-                width: barThickness,
-                height: rect.height - verticalInset * 2
-            ), xRadius: 1.3, yRadius: 1.3).fill()
-        }
-        if StashSessionPolicy.snapSideAllows(edge: .right, snapSide: side) {
-            NSBezierPath(roundedRect: NSRect(
-                x: rect.maxX - barThickness,
-                y: rect.minY + verticalInset,
-                width: barThickness,
-                height: rect.height - verticalInset * 2
-            ), xRadius: 1.3, yRadius: 1.3).fill()
-        }
-    }
 }

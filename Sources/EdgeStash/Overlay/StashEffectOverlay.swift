@@ -17,13 +17,12 @@ final class StashEffectOverlay {
             backing: .buffered,
             defer: false
         )
+        panel.hidesOnDeactivate = false
         panel.level = .screenSaver
         panel.backgroundColor = .clear
         panel.isOpaque = false
         panel.hasShadow = false
         panel.ignoresMouseEvents = true
-        // A click-through transient panel: no need to opt out of the window cycle,
-// and it never needs to take part in Exposé drags.
         panel.collectionBehavior = [.canJoinAllSpaces, .transient, .fullScreenAuxiliary]
         let view = NSView()
         view.wantsLayer = true

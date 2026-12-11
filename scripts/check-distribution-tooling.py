@@ -28,6 +28,7 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import shutil
 import subprocess
 import sys
 import zipfile
@@ -88,6 +89,11 @@ elif name == "xcodebuild":
     recorder.chmod(0o755)
     source = Path(os.environ["EDGESTASH_TEST_ROOT"]) / "Sources/Info.plist"
     (product / "Contents/Info.plist").write_bytes(source.read_bytes())
+    res_src = Path(os.environ["EDGESTASH_TEST_ROOT"]) / "Sources/EdgeStash/Resources"
+    if res_src.is_dir():
+        for lproj in res_src.glob("*.lproj"):
+            if lproj.is_dir():
+                shutil.copytree(lproj, product / "Contents/Resources" / lproj.name)
 elif name == "xcrun":
     if args[0] == "--find":
         print("/fixture/" + args[1])
@@ -133,6 +139,7 @@ class DistributionToolingTests(unittest.TestCase):
         for directory in ("Sources/EdgeStashLogic", "Sources/EdgeStash/Engine", "bin", "dist"):
             (self.root / directory).mkdir(parents=True)
         shutil.copy2(ROOT / "Sources/Info.plist", self.root / "Sources/Info.plist")
+        shutil.copytree(ROOT / "Sources/EdgeStash/Resources", self.root / "Sources/EdgeStash/Resources")
         (self.root / "Sources/EdgeStash/AppIcon.icns").write_bytes(b"fixture icon")
         (self.root / "Sources/EdgeStash/Fixture.swift").touch()
         (self.root / "Sources/EdgeStashLogic/Fixture.swift").touch()

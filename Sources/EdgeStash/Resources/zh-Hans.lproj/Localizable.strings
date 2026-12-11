@@ -1,0 +1,368 @@
+// 通用与收纳范围
+"general.capture" = "收纳范围";
+"general.selected" = "仅选中的应用";
+"general.excluded" = "除排除列表外的所有应用";
+"general.selectedNote" = "拖到屏幕边缘时，仅收纳已选中的应用。按住 Shift 拖动可单次收纳任意窗口。";
+"general.excludedNote" = "拖到屏幕边缘时收纳所有应用，排除列表中的除外。按住 Shift 拖动可单次收纳窗口。";
+"general.defaults" = "默认外观与交互";
+"general.hover" = "悬停边缘时";
+"general.roster" = "显示窗口清单";
+"general.expand" = "直接展开窗口";
+"general.system" = "系统";
+
+// 应用与外观
+"apps.exclude" = "排除贴边收纳";
+"apps.excludeFor" = "将 %@ 排除出贴边收纳";
+"apps.exclusions" = "已排除的应用";
+"apps.selected" = "选中的应用";
+"apps.exclusionNote" = "勾选的应用拖到屏幕边缘时不会收纳。";
+"apps.useGlobalAppearance" = "使用全局外观";
+"apps.useGlobalEdges" = "使用全局收纳方向";
+"apps.manageShortcut" = "编辑应用快捷键…";
+"apps.notSelected" = "此应用尚未启用贴边拖放收纳。";
+"apps.excludedHint" = "此应用已从贴边拖放收纳中排除。";
+"shortcuts.global" = "全局操作";
+"shortcuts.apps" = "应用快捷键";
+"shortcuts.labs" = "已启用的实验室快捷键";
+"shortcuts.expandAll.note" = "展开所有已收纳窗口，同时保留各自的停靠边。";
+"apps.behaviorDetails" = "收纳方向与切换应用";
+"apps.enable" = "启用贴边收纳";
+"apps.enableFor" = "为 %@ 启用贴边收纳";
+"apps.tryStash" = "拖动窗口标题栏，直到窗口碰到已启用的左边缘或右边缘，松手即收纳。点击边缘标记即可唤回。";
+"apps.dockBlocksStash" = "此应用的收纳方向被程序坞占用了。请在下方「收纳方向与切换应用」中选择「两侧均收纳」。";
+"apps.awaitingControl" = "正在等待窗口控制就绪…";
+"apps.setUpAccess" = "设置辅助功能权限";
+"apps.openToStash" = "先打开 %@，再收纳它的窗口。";
+"apps.stashEdges" = "收纳方向";
+"appearance.material" = "信号条样式";
+"appearance.tint" = "强调色";
+"appearance.tintForApp" = "强调色：%@";
+"appearance.motion" = "窗口动效";
+"appearance.seamNote" = "窗口动效仅用于屏幕外侧边；共享边始终使用系统最小化。";
+"appearance.preview" = "预览";
+"appearance.desktop" = "切换预览桌面明暗";
+"appearance.scene" = "预览场景";
+"appearance.outer" = "屏幕外侧边";
+"appearance.seam" = "屏幕共享边";
+"appearance.reduced" = "系统已开启“减弱动态效果”。";
+"appearance.replay" = "重播";
+"material.glass" = "玻璃";
+"material.glass.detail" = "半透明条带，隐约透出桌面背景。";
+"material.enamel" = "瓷面";
+"material.enamel.detail" = "饱满的着色条带，搭配一圈细亮边框。";
+"material.glow" = "柔光";
+"material.glow.detail" = "中心明亮，向两端柔和渐隐。";
+"material.prism" = "棱镜";
+"material.prism.detail" = "在强调色上叠加两道彩色高光。";
+"motion.slide" = "滑动";
+"motion.slide.detail" = "沿完整路径滑入或滑出屏幕边缘。";
+"motion.nudge" = "轻推";
+"motion.nudge.detail" = "短距离轻推并淡入淡出。";
+"motion.fade" = "淡入淡出";
+"motion.fade.detail" = "保持原位直接淡入或淡出。";
+
+// 实验室功能分支
+"labs.capture.insetPocket.title" = "内缩收纳袋";
+"labs.capture.insetPocket.summary" = "拖动窗口时按住 Shift 移向屏幕边缘，在收纳袋内松手即可收纳。";
+"labs.capture.insetPocket.stashLeft" = "左侧收纳";
+"labs.capture.insetPocket.stashRight" = "右侧收纳";
+"labs.capture.directionalThrow.title" = "定向快收";
+"labs.capture.directionalThrow.summary" = "用快捷键将当前聚焦的窗口直接收纳到左侧或右侧。";
+"labs.capture.directionalThrow.left" = "将窗口收纳到左侧";
+"labs.capture.directionalThrow.right" = "将窗口收纳到右侧";
+"labs.capture.title" = "收纳方式";
+"labs.capture.summary" = "选择将窗口收纳到屏幕边缘的手势与快捷方式。";
+"labs.recall.hoverRoster.title" = "悬停清单";
+"labs.recall.hoverRoster.summary" = "悬停在边缘信号条上查看收纳窗口列表；直接展开模式下可右键呼出清单。";
+"labs.recall.hoverRoster.pin" = "固定";
+"labs.recall.hoverRoster.unpin" = "取消固定";
+"labs.recall.hoverRoster.release" = "释放回桌面";
+"labs.recall.hoverRoster.pinned" = "已固定";
+"labs.recall.hoverRoster.seam" = "共享边";
+"labs.recall.hoverRoster.oneOff" = "单次";
+"labs.recall.sessionAlias.title" = "窗口别名";
+"labs.recall.sessionAlias.summary" = "为已收纳窗口起一个临时名称，释放回桌面后自动清除。";
+"labs.recall.sessionAlias.rename" = "重命名";
+"labs.recall.sessionAlias.placeholder" = "输入窗口别名";
+"labs.recall.sessionAlias.cancel" = "取消";
+"labs.recall.quickHud.title" = "快速唤回";
+"labs.recall.quickHud.summary" = "通过键盘搜索并打开已收纳的窗口。";
+"labs.recall.quickHud.shortcut" = "打开快速唤回";
+"labs.recall.quickHud.search" = "搜索已收纳窗口";
+"labs.recall.quickHud.empty" = "当前没有已收纳的窗口。";
+"labs.recall.quickHud.noResults" = "没有匹配的窗口。";
+"labs.recall.quickHud.stashFocused" = "收纳当前聚焦窗口";
+"labs.recall.quickHud.footer" = "↵ 打开 · 空格 临时展开 · ⌘⌫ 释放 · Esc 关闭";
+"labs.recall.quickHud.bindSlot" = "绑定到槽位";
+"labs.recall.targetedPeek.title" = "快捷槽位";
+"labs.recall.targetedPeek.summary" = "在快速唤回中将最多三个窗口绑定到独立快捷键槽位。";
+"labs.recall.targetedPeek.slot1" = "槽位 1";
+"labs.recall.targetedPeek.slot2" = "槽位 2";
+"labs.recall.targetedPeek.slot3" = "槽位 3";
+"labs.recall.menuBarCenter.title" = "菜单栏中心";
+"labs.recall.menuBarCenter.summary" = "在菜单栏中直接查看并管理已收纳的窗口。";
+"labs.recall.menuBarCenter.empty" = "暂无收纳窗口";
+"labs.recall.menuBarCenter.one" = "1 个已收纳窗口";
+"labs.recall.menuBarCenter.count" = "%d 个已收纳窗口";
+"labs.recall.menuBarCenter.more" = "更多…";
+"labs.recall.menuBarCenter.actions" = "窗口操作";
+"labs.recall.menuBarCenter.pin" = "展开并固定";
+"labs.recall.menuBarCenter.peek" = "临时展开";
+"labs.recall.menuBarCenter.release" = "释放回桌面";
+"labs.recall.menuBarCenter.releaseNamed" = "释放“%@”";
+"labs.recall.menuBarCenter.once" = "单次收纳当前窗口";
+"labs.recall.menuBarCenter.collapse" = "收起全部已展开窗口";
+"labs.recall.menuBarCenter.otherDisplay" = "其他显示器";
+"labs.recall.title" = "唤回窗口";
+"labs.recall.summary" = "查找已收纳的窗口并将其带回桌面。";
+"labs.interactions.momentaryPeek.title" = "按住暂看";
+"labs.interactions.momentaryPeek.summary" = "按住快捷键，或在边缘信号条上按住空格键临时查看窗口。";
+"labs.interactions.momentaryPeek.shortcut" = "按住查看";
+"labs.interactions.focusGuard.title" = "焦点保护";
+"labs.interactions.focusGuard.summary" = "在临时展开的窗口中点击或输入时，保持窗口打开。";
+"labs.interactions.springPortal.title" = "拖放弹开";
+"labs.interactions.springPortal.summary" = "将文件、图片或文字拖到边缘信号条上，自动临时展开对应窗口。";
+"labs.interactions.springPortal.springDelay" = "弹开延迟";
+"labs.interactions.springPortal.autoReturn" = "松手后自动收回";
+"labs.interactions.springPortal.returnDelay" = "收回延迟";
+"labs.interactions.smartRestash.title" = "失焦自动收回";
+"labs.interactions.smartRestash.summary" = "焦点移开时，将未固定的临时展开窗口自动收回边缘。";
+"labs.interactions.title" = "交互行为";
+"labs.interactions.summary" = "调整窗口临时展开和返回边缘的方式。";
+"labs.capture.shakePocket.title" = "晃动唤袋";
+"labs.capture.shakePocket.summary" = "拖动窗口时左右轻晃即可唤出收纳袋，拖入松手完成收纳。";
+"labs.workspaces.spatialDecks.title" = "空间窗口组";
+"labs.workspaces.spatialDecks.summary" = "将一组已收纳窗口保存为窗口组，按需一键切换。";
+"labs.workspaces.spatialDecks.name" = "窗口组名称";
+"labs.workspaces.spatialDecks.create" = "从当前收纳创建";
+"labs.workspaces.spatialDecks.prefer" = "在此显示器布局下建议应用";
+"labs.workspaces.spatialDecks.rename" = "重命名";
+"labs.workspaces.spatialDecks.delete" = "删除";
+"labs.workspaces.spatialDecks.toggle" = "切换";
+"labs.workspaces.spatialDecks.shortcut" = "窗口组快捷键";
+"labs.workspaces.spatialDecks.apply" = "应用";
+"labs.workspaces.spatialDecks.dismiss" = "忽略";
+"labs.workspaces.spatialDecks.suggestion" = "要在此显示器布局下应用“%@”吗？";
+"labs.workspaces.spatialDecks.noWindows" = "请先收纳几个窗口，再创建窗口组。";
+"labs.workspaces.title" = "工作区";
+"labs.workspaces.summary" = "针对多屏显示器组合管理成组的窗口。";
+"labs.diagnostics.title" = "诊断";
+"labs.diagnostics.summary" = "需要排查卡顿或性能问题时开启。";
+
+"core.merge.title" = "合并信号条";
+"core.merge.summary" = "将同一条边上重叠的边缘标记合并为一条。";
+"labs.diagnostics.perfRecorder.title" = "性能记录器";
+"labs.diagnostics.perfRecorder.summary" = "记录本机 CPU 占用情况，用于排查变慢或卡顿。";
+"labs.pausedParent" = "已暂停 · 需开启“%@”";
+"labs.requires" = "需要先开启 %@";
+
+// 侧边栏标签页
+"tab.labs" = "实验室";
+"tab.labs.summary" = "按需启用实验性功能并微调它们的行为。";
+"tab.apps" = "应用";
+"tab.general" = "通用";
+"tab.displays" = "显示器";
+"tab.shortcuts" = "快捷键";
+"tab.about" = "关于";
+"tab.apps.summary" = "选择参与收纳的应用，并按需调整单个应用的设置。";
+"tab.general.summary" = "设置收纳范围、默认外观与窗口唤回方式。";
+"tab.displays.summary" = "选择每块显示器允许收纳的屏幕边缘。";
+"tab.shortcuts.summary" = "为全局操作和单个应用设置键盘快捷键。";
+"tab.about.summary" = "了解 EdgeStash 的工作方式与隐私边界。";
+
+// 应用页
+"apps.autoColorNote" = "“随系统”在浅色模式下为黑色，深色模式下为白色。";
+"apps.emptyHint" = "请先打开你想要收纳窗口的应用。";
+"apps.search" = "搜索应用";
+"apps.searchEmpty" = "没有匹配搜索条件的应用。";
+"apps.clearSearch" = "清除搜索";
+"apps.listNote" = "已打开的应用会显示在这里；已启用的应用退出后仍会保留在列表中。";
+"apps.avoidDock" = "避开程序坞";
+"apps.avoidDock.note" = "程序坞所在的那一侧不会触发贴边收纳。";
+"apps.allStashedDock" = "当所有窗口都已收纳时，点击程序坞图标";
+"apps.allStashedDock.leaveClosed" = "仅将应用切换到前台";
+"apps.allStashedDock.openMostRecent" = "展开最近收纳的窗口";
+"apps.allStashedDock.openOnPointerDisplay" = "展开当前显示器上的收纳窗口";
+"apps.allStashedDock.openAll" = "展开该应用的全部收纳窗口";
+
+// 收纳方向
+"side.leftOnly" = "仅左侧收纳";
+"side.rightOnly" = "仅右侧收纳";
+"side.both" = "两侧均收纳";
+
+// 程序坞
+"dock.blockedLeft" = "程序坞位于左侧，EdgeStash 会跳过左边缘。";
+"dock.blockedRight" = "程序坞位于右侧，EdgeStash 会跳过右边缘。";
+"dock.sideLeft" = "左侧";
+"dock.sideRight" = "右侧";
+"dock.sideBottom" = "底部";
+"dock.unknown" = "未检测到";
+"dock.autoLabel" = "自动";
+"dock.autoDetected" = "自动 · %@";
+"dock.atLeft" = "程序坞在左侧";
+"dock.atRight" = "程序坞在右侧";
+"dock.atBottom" = "程序坞在底部";
+
+// 交互缓冲
+"behavior.revealDelay" = "展开延迟";
+"behavior.revealDelay.note" = "指针需在边缘停留满此时长才会展开窗口；等待期间点击可取消。";
+"behavior.bufferX" = "横向缓冲";
+"behavior.bufferX.note" = "指针水平移出窗口超过此距离后，窗口才会收回。";
+"behavior.bufferY" = "纵向缓冲";
+"behavior.bufferY.note" = "指针垂直移出窗口超过此距离后，窗口才会收回。";
+"behavior.shortcutsEmpty" = "若要为特定应用添加快捷键，请先在「应用」页中启用它。";
+"hover.reset" = "重置";
+"hover.resetFor" = "将%@恢复默认";
+"hover.instant" = "立即";
+"hover.previewTitle" = "缓冲区域预览";
+"hover.previewCaption" = "虚线外框表示使窗口保持展开的额外缓冲范围";
+"hover.sampleWindow" = "窗口";
+
+// 显示器边界
+"display.card" = "显示器边缘";
+"display.intro" = "勾选每块显示器允许收纳的左右边缘。两块屏幕相接的共享边会自动使用系统最小化。";
+"display.none" = "未检测到显示器";
+"display.sharedNote" = "两屏相接处使用窗口最小化";
+"display.sharedUnavailable" = "这台 Mac 暂不支持屏幕共享边收纳（需要 macOS 26.4 或更高版本）。外侧边照常可用。";
+"display.sharedHowTo" = "如果最小化窗口在程序坞中单独显示缩略图，请在「系统设置 → 桌面与程序坞」中开启“将窗口最小化成应用程序图标”。";
+"display.openDockPane" = "打开“桌面与程序坞”";
+"display.primary" = "主显示器";
+"display.safeDefaults" = "重置";
+"display.resetNamed" = "重置 %@ 的边缘设置";
+"display.namedEdge" = "%2$@的%1$@";
+"display.leftEdge" = "左侧";
+"display.rightEdge" = "右侧";
+"display.outerEdge" = "外侧边";
+"display.partialShared" = "外露段滑出隐藏，相接段最小化";
+"display.fullyShared" = "在共享边最小化";
+"display.partialSharedUnavailable" = "部分共享 · 当前仅外侧段可收纳";
+"display.fullySharedUnavailable" = "完全共享 · 当前不可收纳";
+
+// 显示器排列图
+"map.card" = "显示器排列";
+"map.intro" = "按 macOS 逻辑尺寸绘制。点击屏幕左边缘或右边缘，可在真实屏幕上预览对应侧的光晕。";
+"map.stateOff" = "已关闭";
+"map.stateOuter" = "外侧滑出";
+"map.previewLeft" = "预览左边缘";
+"map.previewRight" = "预览右边缘";
+"map.mainDisplayName" = "%@（%@）";
+"map.edgeSummary" = "%@：%@；%@：%@。";
+
+// 快捷键
+"shortcut.stashFront" = "单次收纳当前窗口";
+"shortcut.stashFront.note" = "将当前聚焦的窗口收纳到最近一侧边缘，且不把该应用加入列表。";
+"shortcut.scopeAll" = "切换全部已收纳窗口";
+"shortcut.scopeAll.note" = "关闭后仅操作最近收纳的窗口。";
+"menu.expandAll" = "展开全部收纳窗口";
+"system.persistenceFailure" = "本机设置或窗口恢复信息未能完整读取或保存。无法保存恢复信息时，窗口会保持可见。请检查可用磁盘空间与 EdgeStash 配置目录权限。";
+"shortcut.record" = "录制快捷键";
+"shortcut.pressKeys" = "请按键…";
+"shortcut.recordHint" = "请同时按下修饰键与主键，按 Esc 取消。";
+"shortcut.recordFor" = "为%@录制快捷键";
+"shortcut.cancelFor" = "取消录制%@的快捷键";
+"shortcut.clearFor" = "清除%@的快捷键";
+"shortcut.notSet" = "未设置";
+"shortcut.taken" = "该快捷键已被“%@”占用。";
+"shortcut.appsOff" = "已关闭应用的保留快捷键";
+"shortcut.heldByOffApp" = "请先在下方清除 %@ 已保存的快捷键，再在此处使用。";
+"shortcut.systemClash" = "与系统“%@”快捷键相同。";
+"shortcut.appScopeLabel" = "%@：%@";
+"shortcut.keyFallback" = "按键 %d";
+
+// 系统设置
+"system.launchAtLogin" = "登录时启动";
+"system.loginItemUpdating" = "正在更新登录项…";
+"system.loginItemFailed" = "未能更改登录项。";
+"system.loginItemApproval" = "请在系统“登录项”中允许 EdgeStash 自动启动。";
+"system.openLoginItems" = "打开“登录项”…";
+"system.menuBarIcon" = "显示菜单栏图标";
+"system.menuBarIcon.note" = "隐藏图标后，在访达中重新打开 EdgeStash 即可调出设置窗口。";
+"system.language" = "界面语言";
+"system.language.system" = "跟随系统";
+"system.language.en" = "English";
+"system.language.zhHans" = "简体中文";
+"system.ax" = "辅助功能";
+"system.granted" = "已授权";
+"system.grant" = "打开系统设置…";
+"system.access.note" = "在“辅助功能”列表中开启 EdgeStash，以便移动和恢复窗口。本应用不会录制屏幕。";
+"system.chooseApps" = "选择应用";
+
+// 通用外观与合并开关
+"system.effects" = "边缘标记动效";
+"system.effects.note" = "为单个边缘标记添加轻柔微光，不改变窗口本身的动效。";
+"system.merged" = "合并重叠的边缘标记";
+"system.merged.note" = "每个窗口仍保留各自独立的可点击分段。";
+"merge.windowOrdinal" = "%@，第 %ld 个窗口（共 %ld 个）";
+
+// 格式化与无障碍连接符
+"list.separator" = "、";
+"accessibility.sentenceJoin" = "%@。%@";
+"spring.delayValue" = "%@：%d ms";
+"spring.returnValue" = "%@：%@ 秒";
+
+// 弹窗与菜单
+"alert.rescue.title" = "恢复窗口需要辅助功能权限";
+"alert.rescue.body" = "部分已收纳窗口可能仍处于隐藏状态。请在系统设置中授权 EdgeStash，以尝试恢复它们。";
+"alert.rescue.openSettings" = "打开系统设置…";
+"alert.rescue.later" = "稍后";
+"performance.title" = "性能记录";
+"performance.start" = "开始性能记录";
+"performance.stop" = "停止并保存报告…";
+"performance.saveLast" = "保存上次性能报告…";
+"performance.starting" = "正在启动记录…";
+"performance.stopping" = "正在生成报告…";
+"performance.inUse" = "已有另一项记录正在进行";
+"performance.startFailed" = "未能开始记录。请检查 EdgeStash 是否安装完整且磁盘空间充足。";
+"performance.noReport" = "本次记录未生成可读的报告。";
+"performance.saveFailed" = "无法保存到该位置。请选择“保存上次性能报告”并换一个文件夹重试。";
+"performance.ok" = "好";
+"menu.settings" = "EdgeStash 设置…";
+"menu.quit" = "退出 EdgeStash";
+
+// 共享边不可用提示
+"seam.limitation.title" = "此窗口当前无法在此处展开";
+"seam.fullscreenDisabled" = "退出全屏后再点击此标记，即可唤回窗口。";
+"seam.revealFailed" = "窗口仍处于收纳状态。请切回此显示器的普通桌面后再次点击标记。";
+
+// 固定按钮
+"pin.release" = "取消固定";
+"pin.place" = "固定此窗口";
+
+// 关于页
+"about.offlineLine" = "不联网，不截屏。";
+"about.cardPrivacy" = "隐私";
+"about.privacy.body" = "所有设置和保存的窗口位置都仅保存在这台 Mac 本地。";
+"about.privacy.ax" = "EdgeStash 仅使用辅助功能权限来移动和恢复其他应用的窗口。";
+
+// 色板标签
+"tint.adaptive" = "随系统";
+"tint.ivory" = "白色";
+"tint.graphite" = "黑色";
+"tint.amber" = "黄色";
+"tint.gold" = "金色";
+"tint.azure" = "蓝色";
+"tint.moss" = "绿色";
+"tint.crimson" = "红色";
+"tint.violet" = "紫色";
+"tint.rose" = "粉色";
+"tint.custom" = "自定颜色";
+
+// 系统常用快捷键参考
+"chord.undo" = "还原";
+"chord.redo" = "重做";
+"chord.cut" = "剪切";
+"chord.copy" = "拷贝";
+"chord.paste" = "粘贴";
+"chord.selectAll" = "全选";
+"chord.find" = "查找";
+"chord.close" = "关闭窗口";
+"chord.minimize" = "最小化";
+"chord.hide" = "隐藏应用";
+"chord.quit" = "退出应用";
+"chord.switchApp" = "切换应用";
+"chord.switchWindow" = "切换窗口";
+"chord.spotlight" = "聚焦搜索";
+"chord.screenshotFull" = "屏幕快照";
+"chord.screenshotArea" = "区域快照";
+"chord.screenshotPanel" = "快照与录屏";
+"chord.forceQuit" = "强制退出";

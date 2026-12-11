@@ -14,6 +14,7 @@ final class EdgeHaloWindow: NSPanel {
             backing: .buffered,
             defer: false
         )
+        hidesOnDeactivate = false
         isOpaque = false
         backgroundColor = .clear
         hasShadow = false

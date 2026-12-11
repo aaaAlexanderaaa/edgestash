@@ -11,8 +11,8 @@ fi
 : "${EDGESTASH_TEAM_ID:?set the expected Apple Developer Team ID}"
 tag="$1"
 archive="${2:-$root/dist/EdgeStash.zip}"
-if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-  echo "release tag must be vMAJOR.MINOR.PATCH" >&2
+if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+  echo "release tag must be vMAJOR.MINOR.PATCH[-PRERELEASE]" >&2
   exit 2
 fi
 if [ ! -f "$archive" ]; then

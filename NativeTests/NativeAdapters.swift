@@ -54,6 +54,7 @@ import EdgeStashLogic
             fputs("Native preference checks require an isolated CFFIXED_USER_HOME.\n", stderr)
             exit(2)
         }
+        L10n.shared.configureForTesting(preference: .en, preferredLanguages: ["en-US"])
         checkSettingsPages(at: store("settings-pages")) { expect($0, $1) }
         checkGlobalShortcut(at: store("settings-shortcuts")) { expect($0, $1) }
         let appID = "test.synthetic"
@@ -63,7 +64,8 @@ import EdgeStashLogic
                                             slots: [slot])
         let legacy: [String: Any] = [
             "version": 3, "approachWidth": 0, "approachHeight": 0, "transientMods": 1 << 20, "transientKey": 0,
-            "languageID": 1, "apps": [appID: ["stashOn": true, "tint": "azure"]], retiredFlag: true,
+            "languageID": 1, "advisedStripOverload": true, "ghosts": ["stale"],
+            "apps": [appID: ["stashOn": true, "tint": "azure"]], retiredFlag: true,
             "rescues": try JSONSerialization.jsonObject(with: JSONEncoder().encode([record])),
             "screenSets": try JSONSerialization.jsonObject(with: JSONEncoder().encode([configuration]))
         ]
@@ -75,7 +77,10 @@ import EdgeStashLogic
         let liveURL = PreferenceStore.fileURL
         try write(legacy, to: liveURL)
         let preferences = Preferences.shared
+        checkLocalization(preferences: preferences, liveURL: liveURL) { expect($0, $1) }
+        L10n.shared.configureForTesting(preference: .en, preferredLanguages: ["en-US"])
         checkFeatureLifecycle { expect($0, $1) }
+        checkFullCatalog(at: store("catalog-lifecycle")) { expect($0, $1) }
         checkCaptureLabs(at: store("capture-labs")) { expect($0, $1) }
         checkRosterLabs { expect($0, $1) }
         checkMenuBarCenter { expect($0, $1) }
@@ -105,12 +110,13 @@ import EdgeStashLogic
         let savedPreferences = SettingsRepository(at: liveURL).document
         expect(preferences.tintKey(for: appID) == "azure" && savedPreferences.apps[appID]?.tint == "azure"
             && savedPreferences.apps[appID]?.stashOn == true, "hydrating and saving preserves an enabled app and custom tint")
-        expect(savedPreferences.languageID == 1 && RescueJournalStore(settingsURL: liveURL).records == [record]
+        expect(RescueJournalStore(settingsURL: liveURL).records == [record]
             && savedPreferences.globalDefaults.gateSpanX == 71 && L10n.tabApps == "Apps",
-               "ordinary Preferences saves preserve legacy language metadata and rescues with English copy")
+               "ordinary Preferences saves preserve rescues and active English copy")
         let migrated = try JSONSerialization.jsonObject(with: Data(contentsOf: liveURL)) as! [String: Any]
-        expect(migrated["version"] as? Int == 4 && migrated["rescues"] == nil && migrated["screenSets"] == nil,
-               "v4 ordinary settings contain neither runtime store")
+        expect(migrated["version"] as? Int == 4 && migrated["rescues"] == nil && migrated["screenSets"] == nil
+            && migrated["languageID"] == nil && migrated["advisedStripOverload"] == nil && migrated["ghosts"] == nil,
+               "v4 ordinary settings drop retired dead fields and contain neither runtime store")
         var chordChanges: [StoredDocumentV4] = []
         var changeDomains: [Set<PreferenceChangeDomain>] = []
         let token = NotificationCenter.default.publisher(for: PreferenceSignal.didChange)
@@ -168,7 +174,7 @@ import EdgeStashLogic
         try Data("invalid".utf8).write(to: repairedSettings)
         let missedSettings = SettingsRepository(at: repairedSettings)
         try write(["version": 4, "apps": [appID: ["stashOn": true, "tint": "azure"]]], to: repairedSettings)
-        expect(missedSettings.update { $0.languageID = 2 }
+        expect(missedSettings.update { $0.globalDefaults.revealDelayMS = 250 }
             && SettingsRepository(at: repairedSettings).document.apps[appID]?.stashOn == true,
                "a settings edit after an unreadable load preserves profiles that became readable")
 
@@ -211,15 +217,15 @@ import EdgeStashLogic
         try write(json, to: url)
         let damaged = SettingsRepository(at: url)
         let recovered = damaged.document
-        expect(recovered.partiallyDecoded && recovered.languageID == 1 && L10n.text("general.system") == "System",
-               "partial corruption is marked without discarding legacy language metadata")
+        expect(recovered.partiallyDecoded && L10n.text("general.system") == "System",
+               "partial corruption is marked without discarding localized copy lookup")
         expect(recovered.apps.count == 1 && recovered.apps[appID]?.chordScope == nil,
                "an unknown scope defaults independently; one malformed profile cannot erase valid apps")
         expect(recovered.labConfigs == ["labs.healthy": .object(["values": .array([.bool(true), .string("s"), .null])])],
                "a non-object lab namespace cannot erase another lab's nested JSON")
         expect(RescueJournalStore(settingsURL: url).records == [record],
                "partial settings decoding cannot discard rescue")
-        expect(damaged.update { $0.languageID = 2 }
+        expect(damaged.update { $0.globalDefaults.revealDelayMS = 250 }
             && FileManager.default.fileExists(atPath: sibling(url, "store.damaged.json").path),
                "the damaged bytes are preserved before repaired settings replace them")
         let reloaded = SettingsRepository(at: url).document
@@ -269,7 +275,7 @@ import EdgeStashLogic
         let badJournal = RescueJournalStore(settingsURL: bad)
         expect(!badJournal.saveRescues([record], replacing: []), "an unreadable journal without backup blocks a hide")
         let unrelated = SettingsRepository(at: bad)
-        _ = unrelated.update { $0.languageID = 2 }
+        _ = unrelated.update { $0.globalDefaults.revealDelayMS = 250 }
         expect(badJournal.rescueSaveFailed, "an ordinary settings edit cannot erase an unresolved rescue failure")
         let preserved = try Data(contentsOf: sibling(bad, "rescues.json"))
         expect(preserved == Data("bad".utf8), "an unreadable rescue journal is not overwritten with assumed empty state")
@@ -298,7 +304,7 @@ import EdgeStashLogic
         let blockedMain = store("failed-settings")
         try FileManager.default.createDirectory(at: blockedMain, withIntermediateDirectories: true)
         let failedMain = SettingsRepository(at: blockedMain)
-        expect(!failedMain.update { $0.languageID = 2 }, "an invalid main-document path fails explicitly")
+        expect(!failedMain.update { $0.globalDefaults.revealDelayMS = 250 }, "an invalid main-document path fails explicitly")
         try JSONEncoder().encode([record]).write(to: sibling(blockedMain, "rescues.json"))
         expect(RescueJournalStore(settingsURL: blockedMain).saveRescues([record], replacing: [record])
             && failedMain.lastSaveFailed, "rescue success cannot clear independent settings failure")
@@ -340,7 +346,7 @@ import EdgeStashLogic
         _ = NSApplication.shared
         let delegate = AppDelegate()
         let parent = "labs.diagnostics", child = "labs.diagnostics.perfRecorder"
-        let recorderSpecs = FeatureCatalog.specs.filter { $0.id == parent || $0.id == child }
+        let recorderSpecs = FeatureCatalog.allSpecs.filter { $0.id == parent || $0.id == child }
         guard let recorderSpec = recorderSpecs.first(where: { $0.id == child }) else {
             fatalError("Missing performance-recorder leaf")
         }
@@ -383,6 +389,7 @@ import EdgeStashLogic
             && !PerformanceRecordingController.Phase.idle.showsControls(optedIn: false),
                "turning off the opt-in hides idle controls but leaves Stop and Save reachable")
         let marker = StashMarkerWindow()
+        expect(!marker.hidesOnDeactivate, "the marker stays visible when another app is active")
         var markerPresses = 0
         marker.onClicked = { markerPresses += 1 }
         let rail = CGRect(x: 0, y: 20, width: 21, height: 90)
@@ -408,6 +415,7 @@ import EdgeStashLogic
                "a returning ready rail accepts input without a stale warning")
 
         let pin = StashPinWindow()
+        expect(!pin.hidesOnDeactivate, "the pin stays visible when another app is active")
         var pins = 0
         pin.onToggle = { pins += 1 }
         let frames = PinControlPolicy.frames(edge: .left,
@@ -444,6 +452,7 @@ import EdgeStashLogic
         let first = NSObject(), second = NSObject()
         var opened: [ObjectIdentifier] = []
         let strip = StashMergeStrip()
+        expect(!strip.hidesOnDeactivate, "the strip stays visible when another app is active")
         strip.onClickSegment = { opened.append($0) }
         func presentSegment(_ member: NSObject) -> NSAccessibilityElement? {
             let segment = StashMergeSegmentModel(id: ObjectIdentifier(member), color: .white, material: .glass,
@@ -475,10 +484,15 @@ private final class LifecycleFeature: EdgeStashFeature {
     let spec: FeatureSpec
     var context: EngineFeatureContext?
 
-    init(_ spec: FeatureSpec) { self.spec = spec }
+    private let wrapped: (any EdgeStashFeature)?
+    init(_ spec: FeatureSpec, wrapping wrapped: (any EdgeStashFeature)? = nil) {
+        self.spec = spec
+        self.wrapped = wrapped
+    }
 
     @MainActor func activate(in context: EngineFeatureContext) {
         self.context = context
+        wrapped?.activate(in: context)
         _ = context.subscribeInput { _ in context.send(.expandAll) }
         _ = context.registerHotkey(AppChord(mods: NSEvent.ModifierFlags.option.rawValue, key: 7)) {
             context.send(.expandAll)
@@ -488,6 +502,7 @@ private final class LifecycleFeature: EdgeStashFeature {
     }
 
     @MainActor func deactivate() {
+        wrapped?.deactivate()
         // An already queued operation cannot reach the engine, even inside teardown.
         context?.send(.expandAll)
         context = nil
@@ -582,6 +597,83 @@ private final class LifecycleFeature: EdgeStashFeature {
            "twenty on-off-on-off cycles leave no active surface or callable stale generation")
 }
 
+
+@MainActor private func checkFullCatalog(at url: URL, expect: @escaping (Bool, String) -> Void) {
+    let specs = FeatureCatalog.allSpecs
+    guard case .success = FeatureTreePolicy.validate(specs: specs) else {
+        expect(false, "the full feature catalog has unique IDs, resolved dependencies and no cycles"); return
+    }
+    let branches = ["labs.capture", "labs.recall", "labs.interactions", "labs.workspaces", "labs.diagnostics"]
+    let labs = specs.filter { $0.maturity == .lab }
+    let leaves = Set(labs.filter { $0.parentID != nil }.map(\.id))
+    expect(Set(labs.filter { $0.parentID == nil }.map(\.id)) == Set(branches) && leaves.count == 14,
+           "all five Labs branches and fourteen implementations are present")
+
+    let settings = SettingsRepository(at: url), gate = EnvironmentGate(), displays = DisplayEnvironment()
+    let input = InputMonitorService(sources: .init(tap: { _ in .init(enable: {}, remove: {}) },
+        fallback: { _ in {} }, pointer: { _ in {} }, flags: { 0 }, secure: { false }))
+    let inventory = WindowInventoryService(services: .live, environmentGate: gate, settings: settings)
+    let seam = SeamApproachController(inventory: inventory, input: input, displays: displays, environmentGate: gate)
+    let catalog = FeatureCatalog.factories(inventory: inventory, seam: seam, clock: RosterTestClock(), claimShake: {})
+    expect(Set(catalog.keys) == leaves.union([FeatureCatalog.coreMerge.id]),
+           "each Labs implementation has a production factory and branches have none")
+
+    var outstanding: [() -> Bool] = []
+    weak var witness: LifecycleFeature?
+    var observed = catalog
+    for (id, make) in catalog where leaves.contains(id) {
+        observed[id] = {
+            let feature = make()
+            outstanding.append { [weak feature] in feature != nil }
+            guard id == FeatureCatalog.directionalThrow.id else { return feature }
+            // Give a real activation four outstanding leases without showing a panel or delivering system input.
+            let probe = LifecycleFeature(feature.spec, wrapping: feature)
+            witness = probe
+            return probe
+        }
+    }
+    var shown = 0, closed = 0, commands = 0
+    let surfaces = PresentationHost(presentSurface: { _ in shown += 1; return { closed += 1 } })
+    let host = FeatureHost(specs: specs, factories: observed, input: input, presentation: surfaces,
+        snapshots: { _ in [] }, perform: { _ in commands += 1 }, settings: settings, displays: displays)
+    let model = LabsSettingsModel(host: host)
+    let kinds: [FeatureHost.ResourceKind] = [.input, .hotkey, .timer, .presentation]
+    func setAll(_ enabled: Bool) {
+        settings.update { document in for lab in labs { document.enabledLabs[lab.id] = enabled } }
+        host.reconcile(desired: settings.document.enabledLabs)
+    }
+    defer { host.shutdown() }
+    setAll(false)
+    expect(outstanding.isEmpty && host.isActive(FeatureCatalog.coreMerge.id), "all Labs OFF instantiates only core")
+    for _ in 0..<2 {
+        setAll(true)
+        expect(leaves.allSatisfy(host.isActive), "every registered Lab activates together")
+        guard let old = witness?.context else { expect(false, "full catalog activated the observed Lab"); return }
+        expect(kinds.allSatisfy { old.resourceCount(for: $0) > 0 } && surfaces.activeTokenCount == 1,
+               "the real activation begins with all four kinds of recoverable work outstanding")
+        for branch in branches {
+            model.setDesired(false, for: branch)
+            host.reconcile(desired: settings.document.enabledLabs)
+            let stored = SettingsRepository(at: url).document.enabledLabs
+            expect(stored[branch] == false && leaves.allSatisfy { stored[$0] == true },
+                   "\(branch) OFF preserves every child's stored desired state")
+            expect(leaves.allSatisfy { host.isActive($0) == !$0.hasPrefix(branch + ".") },
+                   "\(branch) OFF retires precisely its descendants, including nested children")
+            model.setDesired(true, for: branch)
+            host.reconcile(desired: settings.document.enabledLabs)
+            expect(leaves.allSatisfy(host.isActive), "\(branch) ON restores the whole branch from persisted choices")
+        }
+        setAll(false)
+        let count = commands
+        old.send(.expandAll)
+        expect(outstanding.allSatisfy { !$0() } && witness == nil && host.activeFeatureCount == 1 &&
+               host.isActive(FeatureCatalog.coreMerge.id), "all real Lab instances were released while core stayed active")
+        expect(!old.isCurrent && commands == count && kinds.allSatisfy {
+            old.resourceCount(for: $0) == 0 && host.resourceCount(for: $0) == 0
+        } && shown == closed && surfaces.activeTokenCount == 0,
+               "all-Labs OFF revokes the retired context, dismisses surfaces and leaves no input, hotkeys or timers")
+    }
+}
 
 @MainActor private func checkSettingsPages(at url: URL, expect: (Bool, String) -> Void) {
     let repo = SettingsRepository(at: url)
@@ -717,7 +809,7 @@ private final class LifecycleFeature: EdgeStashFeature {
         return { closed += 1 }
     })
     var observedContext: EngineFeatureContext?
-    let host = FeatureHost(specs: FeatureCatalog.specs, factories: [
+    let host = FeatureHost(specs: FeatureCatalog.allSpecs, factories: [
         throwing.id: { DirectionalThrowFeature(spec: throwing) },
         pocket.id: { InsetPocketFeature(spec: pocket, modifierFlags: { context in
             observedContext = context
@@ -870,7 +962,7 @@ private final class RosterTestClock: ClockPort {
     var configuredIDs: Set<String> = []
     var availability: [Bool] = [], broadReads = 0
     weak var current: HoverRosterFeature?
-    let host = FeatureHost(specs: FeatureCatalog.specs, factories: [
+    let host = FeatureHost(specs: FeatureCatalog.allSpecs, factories: [
         roster.id: {
             let feature = HoverRosterFeature(spec: roster, targets: { targets }, rosterFirst: { mode == .rosterFirst },
                 configureHover: { enabled in
@@ -999,7 +1091,7 @@ private final class RosterTestClock: ClockPort {
 }
 
 @MainActor private func checkMenuBarCenter(expect: (Bool, String) -> Void) {
-    guard let spec = FeatureCatalog.specs.first(where: { $0.id == "labs.recall.menuBarCenter" }) else {
+    guard let spec = FeatureCatalog.allSpecs.first(where: { $0.id == "labs.recall.menuBarCenter" }) else {
         expect(false, "menu center is registered"); return
     }
     func display(_ name: String, _ x: CGFloat) -> ConnectedDisplay {
@@ -1024,7 +1116,7 @@ private final class RosterTestClock: ClockPort {
     let west = display("West", -100), middle = display("Middle", 0), east = display("East", 100)
     var displays = [middle], windows: [SessionSnapshot] = []
     var reads = 0, displayReads = 0, stashSource = "first", stashed: [String] = [], actions: [String] = []
-    let host = FeatureHost(specs: FeatureCatalog.specs, factories: [spec.id: {
+    let host = FeatureHost(specs: FeatureCatalog.allSpecs, factories: [spec.id: {
         MenuBarCenterFeature(spec: spec, snapshots: { _ in reads += 1; return windows },
             displays: { _ in displayReads += 1; return displays }, prepareStash: { _ in
                 let origin = stashSource
@@ -1145,7 +1237,7 @@ private final class RosterTestClock: ClockPort {
     })
     weak var feature: QuickRecallHUDFeature?
     weak var targeted: TargetedPeekFeature?
-    let host = FeatureHost(specs: FeatureCatalog.specs, factories: [
+    let host = FeatureHost(specs: FeatureCatalog.allSpecs, factories: [
         hud.id: {
             let item = QuickRecallHUDFeature(spec: hud, snapshots: { metadataReads += 1; return windows },
                 displays: { [display] }, pointerScreen: { screen }, toAppKit: { $0 }, captureOrigin: { _ in
@@ -1298,7 +1390,7 @@ private final class RosterTestClock: ClockPort {
     var commands: [String] = [], metadataReads = 0, immediateReveal = true
     var protected: String?, focusedWindow: String? = "A"
     weak var current: MomentaryPeekFeature?
-    let host = FeatureHost(specs: FeatureCatalog.specs, factories: [
+    let host = FeatureHost(specs: FeatureCatalog.allSpecs, factories: [
         peek.id: {
             let feature = MomentaryPeekFeature(spec: peek, preferredTarget: { preferred }, markerTarget: { highlighted },
                                              interactionInside: { id, _ in edited == id },
@@ -1478,7 +1570,7 @@ private final class RosterTestClock: ClockPort {
     var states: [String: WindowVisualState] = ["A": .stashed, "B": .stashed]
     var inside = false, interacted: String?, protection: String?
     var actions: [String] = [], haptics = 0, metadataReads = 0
-    let host = FeatureHost(specs: FeatureCatalog.specs, factories: [
+    let host = FeatureHost(specs: FeatureCatalog.allSpecs, factories: [
         spec.id: { SpringPortalFeature(spec: spec, rails: { [rail] },
             target: { candidate, point in candidate === rail ? (point.y < 50 ? "A" : "B") : nil },
             pointerInside: { _ in inside }, interactionInside: { id, _ in interacted == id },
@@ -1589,7 +1681,7 @@ private final class RosterTestClock: ClockPort {
         return { closes += 1 }
     })
     weak var liveDecks: SpatialDecksFeature?
-    let host = FeatureHost(specs: FeatureCatalog.specs, factories: [
+    let host = FeatureHost(specs: FeatureCatalog.allSpecs, factories: [
         spec.id: {
             let instance = SpatialDecksFeature(spec: spec, topology: { _ in key }, bannerScreen: { screen }, clock: clock)
             liveDecks = instance
@@ -1694,7 +1786,7 @@ private final class RosterTestClock: ClockPort {
         opens += 1
         return { closes += 1 }
     })
-    let host = FeatureHost(specs: FeatureCatalog.specs, factories: [
+    let host = FeatureHost(specs: FeatureCatalog.allSpecs, factories: [
         inset.id: {
             let feature = InsetPocketFeature(spec: inset, modifierFlags: { $0.modifierFlags }, lockDrag: { _ in
                 guard lockedDrag else { return nil }
@@ -1770,4 +1862,48 @@ private final class RosterTestClock: ClockPort {
     host.reconcile(desired: desired)
     expect(host.isActive(shake.id) && host.resourceCount(for: .timer) == 0 && motion == nil && opens == closes,
            "restoring the dependency leaves a clean idle shake generation")
+}
+
+@MainActor private func checkLocalization(preferences: Preferences, liveURL: URL,
+                                          expect: @escaping (Bool, String) -> Void) {
+    let zhGeneral = "\u{901A}\u{7528}"
+    let zhApps = "\u{5E94}\u{7528}"
+    let zhDisplays = "\u{663E}\u{793A}\u{5668}"
+    let zhShortcuts = "\u{5FEB}\u{6377}\u{952E}"
+    let zhLabs = "\u{5B9E}\u{9A8C}\u{5BA4}"
+    let zhSystem = "\u{7CFB}\u{7EDF}"
+
+    L10n.shared.configureForTesting(preference: .system, preferredLanguages: ["zh-Hans-CN"])
+    expect(L10n.shared.resolvedCode == "zh-Hans",
+           "system preference resolves Simplified Chinese locale tags to zh-Hans")
+    expect(SettingsTab.primary.map(\.displayName) == [zhGeneral, zhApps, zhDisplays, zhShortcuts, zhLabs],
+           "zh-Hans catalog localizes all five primary Settings tabs")
+    expect(L10n.text("general.system") == zhSystem,
+           "zh-Hans catalog resolves localized section titles from .lproj resources")
+    let zhEdge = String(format: L10n.text("display.namedEdge"), L10n.displayLeftEdge, "Studio Display")
+    let zhCount = String(format: L10n.text("labs.recall.menuBarCenter.count"), 3)
+    let zhOrdinal = String(format: L10n.text("merge.windowOrdinal"), "Safari", 2, 4)
+    expect(zhEdge.contains("Studio Display") && zhCount.contains("3") && zhOrdinal.contains("Safari"),
+           "zh-Hans positional and numeric format strings render safely")
+
+    L10n.shared.configureForTesting(preference: .system, preferredLanguages: ["ja-JP"])
+    expect(L10n.shared.resolvedCode == "en" && L10n.tabApps == "Apps",
+           "unshipped system locales fall back to English")
+
+    var notifications = 0
+    let token = L10n.shared.objectWillChange.sink { notifications += 1 }
+    let revBefore = L10n.shared.revision
+    preferences.appLanguage = .zhHans
+    expect(L10n.shared.resolvedCode == "zh-Hans" && L10n.tabApps == zhApps
+        && L10n.shared.revision == revBefore &+ 1 && notifications == 1,
+           "switching appLanguage in Preferences updates L10n live and notifies SwiftUI observers")
+    let savedZh = SettingsRepository(at: liveURL).document
+    expect(savedZh.appLanguage == .zhHans, "explicit appLanguage persists in schema v4")
+    preferences.appLanguage = .en
+    expect(L10n.shared.resolvedCode == "en" && L10n.tabApps == "Apps",
+           "switching appLanguage to English takes effect immediately")
+    preferences.appLanguage = .system
+    expect(SettingsRepository(at: liveURL).document.appLanguage == nil && preferences.appLanguage == .system,
+           "returning to Follow system omits the override in schema v4")
+    token.cancel()
 }

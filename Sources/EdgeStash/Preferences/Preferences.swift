@@ -58,6 +58,10 @@ final class Preferences: ObservableObject {
         get { document.showsMenuBarToggle ?? true }
         set { repository.update { $0.showsMenuBarToggle = newValue } }
     }
+    var appLanguage: AppLanguage {
+        get { document.appLanguage ?? .system }
+        set { repository.update { $0.appLanguage = newValue == .system ? nil : newValue } }
+    }
     var diagnosticsRecorderEnabled: Bool {
         get { document.diagnosticsRecorderEnabled ?? false }
         set { repository.update { $0.diagnosticsRecorderEnabled = newValue } }

@@ -48,6 +48,7 @@ struct HoverRosterView: View {
             .strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.5)
             .allowsHitTesting(false))
         .shadow(color: .black.opacity(0.12), radius: 3, y: 1)
+        .environment(\.locale, L10n.shared.locale)
     }
 
     private func rosterRow(_ row: Row) -> some View {

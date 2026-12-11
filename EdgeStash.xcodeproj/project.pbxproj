@@ -65,6 +65,8 @@
 		E41000000000000000000026 /* StashMergeCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = E42000000000000000000026 /* StashMergeCoordinator.swift */; };
 		E41000000000000000000028 /* StashAppearanceSurface.swift in Sources */ = {isa = PBXBuildFile; fileRef = E42000000000000000000028 /* StashAppearanceSurface.swift */; };
 		E41000000000000000000030 /* AppIcon.icns in Resources */ = {isa = PBXBuildFile; fileRef = E42000000000000000000030 /* AppIcon.icns */; };
+		E21000000000000000000040 /* Localizable.strings in Resources */ = {isa = PBXBuildFile; fileRef = E22000000000000000000040 /* Localizable.strings */; };
+		E21000000000000000000041 /* InfoPlist.strings in Resources */ = {isa = PBXBuildFile; fileRef = E22000000000000000000041 /* InfoPlist.strings */; };
 		E30000000000000000000003 /* EdgeStashLogic in Frameworks */ = {isa = PBXBuildFile; productRef = E30000000000000000000002 /* EdgeStashLogic */; };
 		E51000000000000000000001 /* StashMaterialPainter.swift in Sources */ = {isa = PBXBuildFile; fileRef = E52000000000000000000001 /* StashMaterialPainter.swift */; };
 		E51000000000000000000002 /* StashAppearanceEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = E52000000000000000000002 /* StashAppearanceEditor.swift */; };
@@ -184,6 +186,10 @@
 		E42000000000000000000026 /* StashMergeCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StashMergeCoordinator.swift; sourceTree = "<group>"; };
 		E42000000000000000000028 /* StashAppearanceSurface.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StashAppearanceSurface.swift; sourceTree = "<group>"; };
 		E42000000000000000000030 /* AppIcon.icns */ = {isa = PBXFileReference; lastKnownFileType = image.icns; path = AppIcon.icns; sourceTree = "<group>"; };
+		E22000000000000000000042 /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = en; path = en.lproj/Localizable.strings; sourceTree = "<group>"; };
+		E22000000000000000000043 /* zh-Hans */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-Hans"; path = "zh-Hans.lproj/Localizable.strings"; sourceTree = "<group>"; };
+		E22000000000000000000044 /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = en; path = en.lproj/InfoPlist.strings; sourceTree = "<group>"; };
+		E22000000000000000000045 /* zh-Hans */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-Hans"; path = "zh-Hans.lproj/InfoPlist.strings"; sourceTree = "<group>"; };
 		E52000000000000000000001 /* StashMaterialPainter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StashMaterialPainter.swift; sourceTree = "<group>"; };
 		E52000000000000000000002 /* StashAppearanceEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StashAppearanceEditor.swift; sourceTree = "<group>"; };
 		E90000000000000000000001 /* PerformanceRecordingController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PerformanceRecordingController.swift; sourceTree = "<group>"; };
@@ -271,6 +277,7 @@
 				E43000000000000000000001 /* Engine */,
 				E43000000000000000000002 /* Overlay */,
 				E53000000000000000000001 /* Appearance */,
+				E23000000000000000000040 /* Resources */,
 				E42000000000000000000030 /* AppIcon.icns */,
 			);
 			path = Sources/EdgeStash;
@@ -556,7 +563,37 @@
 			path = ShakePocket;
 			sourceTree = "<group>";
 		};
+		E23000000000000000000040 /* Resources */ = {
+			isa = PBXGroup;
+			children = (
+				E22000000000000000000040 /* Localizable.strings */,
+				E22000000000000000000041 /* InfoPlist.strings */,
+			);
+			path = Resources;
+			sourceTree = "<group>";
+		};
 /* End PBXGroup section */
+
+/* Begin PBXVariantGroup section */
+		E22000000000000000000040 /* Localizable.strings */ = {
+			isa = PBXVariantGroup;
+			children = (
+				E22000000000000000000042 /* en */,
+				E22000000000000000000043 /* zh-Hans */,
+			);
+			name = Localizable.strings;
+			sourceTree = "<group>";
+		};
+		E22000000000000000000041 /* InfoPlist.strings */ = {
+			isa = PBXVariantGroup;
+			children = (
+				E22000000000000000000044 /* en */,
+				E22000000000000000000045 /* zh-Hans */,
+			);
+			name = InfoPlist.strings;
+			sourceTree = "<group>";
+		};
+/* End PBXVariantGroup section */
 
 /* Begin PBXNativeTarget section */
 		E10000000000000000000050 /* EdgeStash */ = {
@@ -598,6 +635,7 @@
 			hasScannedForEncodings = 0;
 			knownRegions = (
 				en,
+				"zh-Hans",
 				Base,
 			);
 			mainGroup = E10000000000000000000040;
@@ -620,6 +658,8 @@
 			buildActionMask = 2147483647;
 			files = (
 				E41000000000000000000030 /* AppIcon.icns in Resources */,
+				E21000000000000000000040 /* Localizable.strings in Resources */,
+				E21000000000000000000041 /* InfoPlist.strings in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -777,7 +817,7 @@
 				CODE_SIGN_IDENTITY = "-";
 				CODE_SIGN_STYLE = Manual;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 14;
+				CURRENT_PROJECT_VERSION = 15;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Sources/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -785,7 +825,7 @@
 					"@executable_path/../Frameworks",
 				);
 				MACOSX_DEPLOYMENT_TARGET = 12.0;
-				MARKETING_VERSION = 0.1.13;
+				MARKETING_VERSION = "0.2.0-alpha";
 				PRODUCT_BUNDLE_IDENTIFIER = top.whatif.edgestash;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = macosx;
@@ -799,7 +839,7 @@
 				CODE_SIGN_IDENTITY = "-";
 				CODE_SIGN_STYLE = Manual;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 14;
+				CURRENT_PROJECT_VERSION = 15;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Sources/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -807,7 +847,7 @@
 					"@executable_path/../Frameworks",
 				);
 				MACOSX_DEPLOYMENT_TARGET = 12.0;
-				MARKETING_VERSION = 0.1.13;
+				MARKETING_VERSION = "0.2.0-alpha";
 				PRODUCT_BUNDLE_IDENTIFIER = top.whatif.edgestash;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = macosx;

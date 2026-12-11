@@ -4,7 +4,7 @@ status: current
 authority: normative
 implementation: implemented
 verification_status: partial
-updated: 2026-11-22
+updated: 2026-12-11
 supersedes: []
 ---
 
@@ -19,9 +19,10 @@ Recovery persistence, capture admission, and input-source precedence are further
 specified by [Recovery safety and input identity](reliability-and-input-sources.md),
 accepted by the owner on 2026-11-09.
 
-The interface and project text use English under the owner-requested
-[project language policy](project-language.md). `README_cn.md` is the sole
-Chinese-language exception.
+Engineering text uses English while the application interface ships localized
+in English and Simplified Chinese under the owner-requested
+[project language and app localization policy](project-language.md).
+`README_cn.md` remains the Chinese introduction.
 
 ## Purpose
 
@@ -52,7 +53,7 @@ window-stashing behavior, display map, edge halo, and seam beacon.
 - Shared-edge seam beacon
 - Merged strips, pinning, focus return, launch-at-login, Spaces handling, and
   crash rescue
-- Settings for core behavior and opt-in experimental Labs
+- Settings for core behavior and individually switchable Labs
 - Modular core and Labs surfaces declared in the [behavior grammar](behavior-grammar.md)
 
 ### Out of scope
@@ -63,19 +64,33 @@ window-stashing behavior, display map, edge halo, and seam beacon.
 
 ## Architecture
 
-- `Sources/EdgeStashLogic` owns AppKit-free geometry, state, lifecycle, Dock,
-  shortcut, merged-strip, pin, and rescue policies.
-- `Sources/EdgeStash/Engine` owns Accessibility discovery and live window
-  sessions.
-- `Sources/EdgeStash/Overlay` owns markers, halo, merged strips, pin, and transient
-  effects.
-- `Sources/EdgeStash/Appearance` owns shared native material painting and its
-  Settings editor/preview. AppKit-free appearance tokens and presentation plans
-  live in `EdgeStashLogic`; the existing engine executes and commits them.
-- `Sources/EdgeStash/Preferences` owns persisted local settings.
-- `Sources/EdgeStash/Settings` owns the SwiftUI configuration surface.
-- `Tests/EdgeStashLogicTests.swift` verifies the policy layer as a standalone
-  executable.
+`Sources/EdgeStashLogic` contains AppKit-free geometry, state transitions,
+feature dependencies, and gesture and recall policies. Its tests run without
+a desktop. The macOS target under `Sources/EdgeStash` has these boundaries:
+
+- **Engine**: `StashEngine` connects the shared input monitor, window inventory,
+  capture gestures, app activation and seam targeting. Each `StashSession`
+  coordinates its window binding, readback, seam transport, chrome and leave
+  watcher. Each command targets one session lifetime.
+- **Platform**: window control, window-surface, Space and clock ports isolate
+  native calls. Bounded AX lanes serialize each PID independently, reject the
+  app's own PID, and set timeouts on the actual handles used. Display
+  observation and login-item registration also live here.
+- **Storage and Preferences**: `SettingsRepository` owns schema v4: capture
+  scope, global defaults, app overrides, shortcuts, desired Lab settings and
+  per-Lab configuration. `ScreenSetStore` and `RescueJournalStore` own their
+  separate runtime data; editing a preference does not rewrite a rescue record.
+  `Preferences` exposes a shared facade over those three stores.
+- **Features and Labs**: `FeatureCatalog` registers core merge and the Labs.
+  `FeatureHost` resolves parent and prerequisite settings. Disabling a feature
+  synchronously revokes its generation's input, shortcuts, timers and
+  presentation tokens without clearing saved child choices. Labs act through
+  typed engine commands and `PresentationHost`.
+- **Overlay, Appearance and Settings**: core rails, pin, halo and sheen use
+  shared native rendering; the SwiftUI pages are General, Apps, Displays,
+  Shortcuts and Labs, with About in the footer.
+- `Tests` exercises pure policies. `NativeTests` exercises the compiled
+  macOS adapters, sessions and feature host with synthetic inputs.
 
 ## States and triggers
 
@@ -86,7 +101,12 @@ window-stashing behavior, display map, edge halo, and seam beacon.
 | `collapsed-outer` | window reaches an exposed edge segment | window is parked offscreen at zero opacity after its chosen presentation; outer marker remains | reveal action | restore the saved frame |
 | `collapsed-seam` | window reaches a shared edge segment | macOS minimizes the window so it truly leaves the screen; the seam beacon remains | reveal action | display-set events follow `docs/contracts/screen-set-and-window-life.md`; do not write a stale off-set frame |
 | `collapsed-seam-disabled` | a seam stash's owning display is currently showing a native full-screen or split-full-screen Space | the minimized window stays hidden; its beacon remains visible but disabled | the first encounter explains once; later clicks stay silent; switch the display back to an ordinary user Space | never activate the subject app or pull the user to the stash's former Space |
-| `expanded` | a named-stash action opens a stash (rail, beacon, shortcut, thumbnail, show-all, or the per-app all-stashed setting) | window sits on its owning edge | pointer leaves or user collapses | pinning suppresses automatic collapse |
+| `peeking` | an admitted named reveal | window opens on its owning edge and keeps its edge home | collapse, pin or release | an automatic collapse never displaces a newer explicit request |
+| `pinned` | an explicit Pin is accepted | window stays open with its edge home | unpin leaves it peeking; explicit collapse or release still works | pointer leave alone cannot collapse it |
+
+Outer and seam collapse are two presentations of the same `stashed` state.
+Release restores the window to the desktop, clears its edge home and alias,
+and retires a temporary one-off session.
 
 ## Normative invariants
 
@@ -95,10 +115,12 @@ window-stashing behavior, display map, edge halo, and seam beacon.
 - **INV-2 — independent implementation.** Product source, tests, documentation,
   and visual assets in this repository are the EdgeStash implementation.
 - **INV-3 — modular scope.** Core surfaces remain available independently of
-  experimental Labs. Labs are opt-in; all user-facing effects, core or Labs,
+  experimental Labs. Some Labs default on; all user-facing effects, core or Labs,
   must be declared in the [behavior grammar](behavior-grammar.md).
 - **INV-4 — local first.** The app does not use network, telemetry, screen
-  capture, or window-content snapshot APIs.
+  capture, or window-content snapshot APIs. Window titles, document basenames
+  and session aliases stay out of diagnostic logs. Recall surfaces request
+  descriptive metadata only when they need to show it.
 - **INV-5 — permission boundary.** Settings does not start Accessibility
   observers. The engine starts only after trust is already present.
 - **INV-6 — geometry safety.** Exposed segments park completely offscreen
@@ -146,13 +168,16 @@ window-stashing behavior, display map, edge halo, and seam beacon.
   follow `docs/contracts/screen-set-and-window-life.md`. The former rule that
   a topology change releases a stash and writes the old frame back is
   superseded.
-- The Behavior map and live engine use the same display-adjacency policy.
-- The halo ignores mouse events and clears when Settings leaves Behavior or
-  closes.
+- The Displays map and live engine use the same display-adjacency policy.
+  Its halo ignores mouse events and clears on tab change or Settings close.
+- Passive capture defaults to selected apps; All Apps Except uses a separate
+  exclusion list. Stash Window Once targets one eligible window without
+  enabling its app or capturing its siblings.
 - Overlapping same-edge markers may fuse, and an expanded stash may be pinned.
-- Hover reveals a stash only after the reveal-delay dwell, and the reveal
-  activates its app: the dwell is the intent gate, and a true hide (minimized
-  or offscreen siblings) keeps activation from flooding other stashes forward.
+- With Hover Roster active in Roster First mode, dwell opens the roster, not
+  the window. In Direct Expand mode, or when the roster is disabled, direct
+  hover follows the configured reveal delay. The named reveal activates its
+  app without revealing its other hidden stashes.
 - A dwell measures continuous presence in one target, including mouse motion
   within a merged segment. A visit reveals at most once; leaving rearms it.
   Clicks cancel pending hover work before toggling. Hover cannot reveal while
@@ -276,6 +301,14 @@ window-stashing behavior, display map, edge halo, and seam beacon.
   `docs/contracts/screen-set-and-window-life.md`.
 
 ## Change log
+
+- **2026-12-11 — app i18n (`en` / `zh-Hans`) and v4 schema cleanup:** added
+  standard macOS `.lproj` localization resources (`Localizable.strings` and
+  `InfoPlist.strings`) for English and Simplified Chinese, system-locale
+  resolution with a live in-app language picker (`appLanguage` in schema v4),
+  and format-specifier/key parity checks in `scripts/check-project-language.py`.
+  Removed the retired v4 dead fields (`advisedStripOverload`, `languageID`,
+  `ghosts`) and temporary planning scaffolding.
 
 - **2026-11-22 — Route A multi-display consistency and WindowServer performance:**
   owner selected Route A (dual hide strategy with lazy seam-to-outer

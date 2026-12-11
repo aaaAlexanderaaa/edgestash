@@ -6,6 +6,9 @@ root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 if [ "$(uname -s)" != Darwin ]; then echo "native adapter checks require macOS" >&2; exit 2; fi
 if [ -z "${DEVELOPER_DIR:-}" ] && [ -d /Applications/Xcode.app/Contents/Developer ]; then
   export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+elif [ -z "${SDKROOT:-}" ] && [ ! -e /Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/libSwiftUIMacros.dylib ] \
+    && [ -d /Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk ]; then
+  export SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk
 fi
 work=$(mktemp -d "${TMPDIR:-/tmp}/edgestash-adapters.XXXXXX")
 work=$(cd "$work" && pwd -P)
@@ -29,6 +32,10 @@ xcrun clang -target "$(uname -m)-apple-macosx12.0" -fobjc-arc -c \
 xcrun swiftc "${flags[@]}" -parse-as-library -module-name EdgeStashAdapterTests \
   -I "$work" -L "$work" -lEdgeStashLogic "${app_sources[@]}" "$work/bridge.o" \
   "$root/NativeTests/NativeAdapters.swift" -o "$work/native-adapters"
+for lproj in "$root/Sources/EdgeStash/Resources"/*.lproj; do
+  [ -d "$lproj" ] || continue
+  cp -R "$lproj" "$work/$(basename "$lproj")"
+done
 CFFIXED_USER_HOME="$work/home" "$work/native-adapters" "$work/fixtures"
 
 xcrun swiftc "${flags[@]}" -parse-as-library -module-name ScreenSetCoordinatorReplay \

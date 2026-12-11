@@ -1,0 +1,2 @@
+"NSAccessibilityUsageDescription" = "EdgeStash uses Accessibility to stash and restore windows at display edges. It does not capture the screen or send data off this Mac.";
+"NSAppleEventsUsageDescription" = "EdgeStash uses Apple Events only as a fallback to manage the login item on macOS 12.";

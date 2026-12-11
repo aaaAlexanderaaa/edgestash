@@ -92,12 +92,10 @@ struct StoredDocumentV4: Codable, Equatable {
     var transientKey: UInt16?
     var launchAtLogin: Bool?
     var showsMenuBarToggle: Bool?
-    var advisedStripOverload: Bool?
+    var appLanguage: AppLanguage?
     var advisedSeamRevealLimitation: Bool?
-    var languageID: Int?
     var dockClearance: String?
     var edgeMap: [String: DisplayEdgeSelection]?
-    var ghosts: [String]?
 
     static let recorderID = "labs.diagnostics.perfRecorder"
     var diagnosticsRecorderEnabled: Bool? {
@@ -116,8 +114,8 @@ struct StoredDocumentV4: Codable, Equatable {
 
     private enum CodingKeys: String, CodingKey {
         case version, captureScope, excludedBundleIDs, globalDefaults, apps, enabledLabs, labConfigs
-        case expandAllChord, transientMods, transientKey, launchAtLogin, showsMenuBarToggle, advisedStripOverload
-        case advisedSeamRevealLimitation, languageID, dockClearance, edgeMap, ghosts
+        case expandAllChord, transientMods, transientKey, launchAtLogin, showsMenuBarToggle, appLanguage
+        case advisedSeamRevealLimitation, dockClearance, edgeMap
     }
 
     private enum LegacyKeys: String, CodingKey {
@@ -177,12 +175,10 @@ struct StoredDocumentV4: Codable, Equatable {
         transientKey = field(.transientKey)
         launchAtLogin = field(.launchAtLogin)
         showsMenuBarToggle = field(.showsMenuBarToggle)
-        advisedStripOverload = field(.advisedStripOverload)
+        appLanguage = field(.appLanguage)
         advisedSeamRevealLimitation = field(.advisedSeamRevealLimitation)
-        languageID = field(.languageID)
         dockClearance = field(.dockClearance)
         edgeMap = field(.edgeMap)
-        ghosts = field(.ghosts)
         if sourceVersion < Self.currentVersion {
             let legacy = try decoder.container(keyedBy: LegacyKeys.self)
             if let width = read(CGFloat.self, .approachWidth, in: legacy), width >= 0 { globalDefaults.gateSpanX = min(500, width) }

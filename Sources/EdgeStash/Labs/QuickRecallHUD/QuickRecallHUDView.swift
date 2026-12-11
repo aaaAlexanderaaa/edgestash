@@ -92,6 +92,7 @@ struct QuickRecallHUDView: View {
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 13).strokeBorder(Color.primary.opacity(0.15), lineWidth: 0.5)
             .allowsHitTesting(false))
+        .environment(\.locale, L10n.shared.locale)
     }
 }
 

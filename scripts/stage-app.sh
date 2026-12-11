@@ -97,6 +97,10 @@ if [ -d /Applications/Xcode.app/Contents/Developer ]; then
 else
   # CLT build path when full Xcode is not installed.
   toolchain="Apple Command Line Tools"
+  if [ -z "${SDKROOT:-}" ] && [ ! -e /Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/libSwiftUIMacros.dylib ] \
+      && [ -d /Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk ]; then
+    export SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk
+  fi
   architecture="$(uname -m)"
   if "$distribution"; then architecture=arm64; fi
   target="$architecture-apple-macosx12.0"
@@ -127,6 +131,10 @@ else
     -o "$product/Contents/Helpers/$recorder_name"
   cp "$root/Sources/Info.plist" "$product/Contents/Info.plist"
   cp "$root/Sources/EdgeStash/AppIcon.icns" "$product/Contents/Resources/AppIcon.icns"
+  for lproj in "$root/Sources/EdgeStash/Resources"/*.lproj; do
+    [ -d "$lproj" ] || continue
+    ditto "$lproj" "$product/Contents/Resources/$(basename "$lproj")"
+  done
   printf 'APPL????' > "$product/Contents/PkgInfo"
 fi
 
@@ -137,6 +145,14 @@ fi
 
 app="$staged/$app_name"
 ditto "$product" "$app"
+for locale in en zh-Hans; do
+  for table in Localizable.strings InfoPlist.strings; do
+    if [ ! -f "$app/Contents/Resources/$locale.lproj/$table" ]; then
+      echo "packaged localization missing: $locale.lproj/$table" >&2
+      exit 1
+    fi
+  done
+done
 recorder="$app/Contents/Helpers/$recorder_name"
 if [ ! -f "$recorder" ] || [ -L "$recorder" ] || [ ! -x "$recorder" ]; then
   echo "packaged performance recorder is missing or not an executable" >&2

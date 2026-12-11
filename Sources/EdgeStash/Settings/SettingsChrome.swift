@@ -99,31 +99,3 @@ struct SettingsEmptyState: View {
         .padding(.vertical, 20)
     }
 }
-
-struct SettingsFlagRow: View {
-    let title: String
-    let subtitle: String
-    let symbol: String
-    @Binding var isOn: Bool
-
-    var body: some View {
-        Toggle(isOn: $isOn) {
-            HStack(alignment: .center, spacing: 14) {
-                Image(systemName: symbol)
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(SettingsTheme.ColorToken.rail)
-                    .frame(width: 28)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(title).font(.headline)
-                    Text(subtitle).font(.caption).foregroundStyle(.secondary)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
-        }
-        .toggleStyle(.switch)
-        .accessibilityLabel(Text(verbatim: title))
-        .accessibilityHint(Text(verbatim: subtitle))
-    }
-}

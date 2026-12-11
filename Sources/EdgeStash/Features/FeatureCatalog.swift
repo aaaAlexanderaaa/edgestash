@@ -54,7 +54,7 @@ enum FeatureCatalog {
         titleKey: "labs.interactions.springPortal.title", summaryKey: "labs.interactions.springPortal.summary",
         maturity: .lab, defaultEnabled: false)
 
-    static let specs: [FeatureSpec] = [
+    static let allSpecs: [FeatureSpec] = [
         coreMerge,
         branch("labs.capture", enabled: true), insetPocket, directionalThrow, shakePocket,
         branch("labs.recall", enabled: true), hoverRoster, sessionAlias, menuBarCenter, quickHud, targetedPeek,
