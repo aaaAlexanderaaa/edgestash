@@ -9,6 +9,9 @@ enum FeatureCatalog {
     static let perfRecorder = FeatureSpec(id: "labs.diagnostics.perfRecorder", parentID: "labs.diagnostics",
         titleKey: "labs.diagnostics.perfRecorder.title", summaryKey: "labs.diagnostics.perfRecorder.summary",
         maturity: .lab, defaultEnabled: false)
+    static let failureDiagnostics = FeatureSpec(id: "labs.diagnostics.failureDiagnostics", parentID: "labs.diagnostics",
+        titleKey: "labs.diagnostics.failureDiagnostics.title", summaryKey: "labs.diagnostics.failureDiagnostics.summary",
+        maturity: .lab, defaultEnabled: true)
 
     static let insetPocket = FeatureSpec(id: "labs.capture.insetPocket", parentID: "labs.capture",
         titleKey: "labs.capture.insetPocket.title", summaryKey: "labs.capture.insetPocket.summary",
@@ -61,6 +64,7 @@ enum FeatureCatalog {
         branch("labs.interactions", enabled: true), momentaryPeek, focusGuard, smartRestash, springPortal,
         branch("labs.workspaces", enabled: false), spatialDecks,
         branch("labs.diagnostics", enabled: false),
+        failureDiagnostics,
         perfRecorder
     ]
 
@@ -274,6 +278,7 @@ enum FeatureCatalog {
                 }, protect: { protect($0, forPortal: true) },
                    haptic: { NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .now) })
             },
+            failureDiagnostics.id: { FailureDiagnosticsFeature(spec: failureDiagnostics) },
             perfRecorder.id: { PerfRecorderFeature(spec: perfRecorder) }
         ]
     }

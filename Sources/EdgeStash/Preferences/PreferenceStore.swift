@@ -16,6 +16,13 @@ enum PreferenceStore {
     static func reportFailure(_ error: Error) {
         let cause = error as NSError
         NSLog("[EdgeStash] Local persistence failed: %@ %ld", cause.domain, cause.code)
+        StashDiagnostics.recordFailure(
+            category: .persistenceFailed,
+            event: "persistence.failed",
+            reason: "\(cause.domain)_\(cause.code)",
+            details: ["domain": cause.domain, "code": "\(cause.code)"],
+            throttleKey: "persistence:\(cause.domain):\(cause.code)"
+        )
     }
 
     static func readData(at url: URL) throws -> Data? {

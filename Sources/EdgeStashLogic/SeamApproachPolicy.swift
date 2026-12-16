@@ -47,7 +47,10 @@ public enum SeamApproachPolicy {
         let seamX = segment.edge == .left ? display.frame.minX : display.frame.maxX
         let lower = segment.edge == .left ? seamX - overshoot : seamX - bandWidth
         let upper = segment.edge == .left ? seamX + bandWidth : seamX + overshoot
+        // Overshoot is across the seam, never through the top or
+        // bottom of a staggered display into an unrelated desktop.
         return pointer.x >= lower && pointer.x <= upper
+            && pointer.y >= display.frame.minY && pointer.y < display.frame.maxY
             && pointer.y >= segment.minY && pointer.y <= segment.maxY
     }
 

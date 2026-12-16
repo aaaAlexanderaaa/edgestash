@@ -236,8 +236,8 @@ struct EdgeStashLogicTests {
                 isTemporary: false,
                 processStillRunning: false,
                 windowConfirmedGone: true
-            ) == .appDisabled,
-            "periodic sync classifies before it ends, so disable wins over gone-process"
+            ) == .appTerminated,
+            "a simultaneous disable must not send a visibility write to a known-dead process"
         )
         expect(
             SessionLifecyclePolicy.shouldClearRescueRecords(
@@ -2213,56 +2213,6 @@ struct EdgeStashLogicTests {
 
         let leaveNow = Date()
         expect(
-            LeaveCollapsePolicy.countsAsInside(
-                geometricallyOutside: false,
-                pointerInSibling: false,
-                siblingFocused: false,
-                lastSiblingInteractionAt: nil,
-                now: leaveNow
-            ),
-            "inside the geometric buffer always counts as inside"
-        )
-        expect(
-            LeaveCollapsePolicy.countsAsInside(
-                geometricallyOutside: true,
-                pointerInSibling: true,
-                siblingFocused: false,
-                lastSiblingInteractionAt: nil,
-                now: leaveNow
-            ),
-            "the pointer over a sibling window of the same app is not leaving"
-        )
-        expect(
-            LeaveCollapsePolicy.countsAsInside(
-                geometricallyOutside: true,
-                pointerInSibling: false,
-                siblingFocused: true,
-                lastSiblingInteractionAt: nil,
-                now: leaveNow
-            ),
-            "a focused sibling window means the app is still in use"
-        )
-        expect(
-            LeaveCollapsePolicy.countsAsInside(
-                geometricallyOutside: true,
-                pointerInSibling: false,
-                siblingFocused: false,
-                lastSiblingInteractionAt: leaveNow.addingTimeInterval(-1.0),
-                now: leaveNow
-            ),
-            "the post-interaction grace still counts as inside"
-        )
-        expect(
-            !LeaveCollapsePolicy.countsAsInside(
-                geometricallyOutside: true,
-                pointerInSibling: false,
-                siblingFocused: false,
-                lastSiblingInteractionAt: leaveNow.addingTimeInterval(-2.0),
-                now: leaveNow
-            ),
-            "an expired sibling grace no longer blocks the leave"
-        )
-        expect(
             !LeaveCollapsePolicy.shouldCollapse(outsideSince: nil, now: leaveNow),
             "no outside sample means no collapse"
         )
@@ -2961,6 +2911,7 @@ struct EdgeStashLogicTests {
         runAppearancePresentationTests { condition, message in expect(condition, message) }
         runReliabilityTests { condition, message in expect(condition, message) }
         runLocalizationPolicyTests { condition, message in expect(condition, message) }
+        runFailureDiagnosticsTests { condition, message in expect(condition, message) }
 
         if failed > 0 {
             fputs("\(failed) test(s) failed\n", stderr)

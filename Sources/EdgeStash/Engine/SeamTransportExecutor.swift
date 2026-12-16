@@ -59,52 +59,106 @@ final class SeamTransportExecutor {
         }
     }
 
+    enum PreparedReveal {
+        case destination(UInt64), systemRestore, refused(DisplaySpacePreparationError)
+    }
+
     func prepareReveal(for session: StashSession, windowID: UInt32, displayID: CGDirectDisplayID,
-                       operation: UInt,
-                       completion: @escaping (Result<UInt64, DisplaySpacePreparationError>) -> Void) {
+                       operation: UInt, completion: @escaping (PreparedReveal) -> Void) {
         restoringShared = true
         spaceRevealGeneration += 1
         let reveal = spaceRevealGeneration
         let lifecycle = session.lifecycleGeneration
+        let binding = session.windowBindingGeneration
+        var synchronous = true
+        defer { synchronous = false }
         spaces.prepareMinimizedWindow(windowID: windowID, for: displayID) { [weak self, weak session] result in
             guard let self, let session, self.spaceRevealGeneration == reveal,
                   session.lifecycleGeneration == lifecycle, session.presentationRequests.owns(operation: operation),
                   session.phase == .collapsed, session.usingSharedMinimize else { return }
-            completion(result)
+            // A move may complete a second later. Space membership alone
+            // cannot prove that a numeric id still belongs to our window.
+            if !synchronous {
+                guard session.windowBindingGeneration == binding, session.windowID == windowID,
+                      session.services.surface.belongsToProcess(windowID: windowID, pid: session.pid),
+                      let minimized = session.services.control.isMinimized(session.windowElement) else {
+                    session.markWindowControlUnavailable()
+                    return
+                }
+                // No restore has been submitted yet. A transition to visible
+                // while the move was in flight therefore belongs to the system.
+                if !minimized { completion(.systemRestore); return }
+            }
+            switch result {
+            case let .success(space): completion(.destination(space))
+            case let .failure(error): completion(.refused(error))
+            }
         }
     }
 
     @discardableResult
     func compensate(_ session: StashSession) -> Bool {
+        if session.confirmations.compensation?.confirmation != nil { return true }
+        let sawVisible = session.services.control.isMinimized(session.windowElement) == false
         session.lastOwnedMinimizeAt = session.services.clock.now
         session.unconfirmedOwnedMinimize = true
-        return session.submitMinimize(true)
+        // A stale true may predate the outstanding restore. It cannot turn a
+        // rejected inverse into a successful hide.
+        let accepted = session.services.control.requestMinimized(session.windowElement, true)
+        guard accepted || (sawVisible && session.services.control.isMinimized(session.windowElement) == true) else {
+            return false
+        }
+        if session.confirmations.compensation == nil {
+            session.presentationRequests.begin(StashPresentationRequest(expanded: false, source: .recovery))
+        }
+        session.confirmations.compensation = .init(
+            confirmation: WindowWriteConfirmation(now: session.services.clock.uptime),
+            sawDeminimize: sawVisible)
+        session.diagnose("session.compensation-submitted", ["sawVisible": sawVisible])
+        return true
+    }
+
+    private func recordFailure(_ stage: SeamRevealCommit.Failure, for session: StashSession,
+                               displayID: CGDirectDisplayID, spaceID: UInt64) {
+        session.diagnose("session.seam-commit-failed", ["stage": stage.rawValue,
+            "targetSpace": spaceID, "targetDisplay": displayID])
+        StashDiagnostics.recordFailure(
+            category: .seamRevealFailed,
+            event: "session.seam-commit-failed",
+            reason: stage.rawValue,
+            appBundleID: session.bundleID,
+            details: ["targetSpace": "\(spaceID)", "targetDisplay": "\(displayID)"]
+        )
+    }
+
+    private func submitFrame(_ session: StashSession, _ frame: CGRect) -> Bool {
+        if session.services.control.setFrame(session.windowElement, frame) { return true }
+        // A timeout can lose the acknowledgement after the move. An exact
+        // readback still goes through the full placement and Space checks.
+        guard let actual = session.services.control.frame(of: session.windowElement) else { return false }
+        return WindowRecoveryPolicy.framesMatch(actual, frame)
     }
 
     func commit(_ session: StashSession, windowID: UInt32, displayID: CGDirectDisplayID,
-                spaceID: UInt64, frame: CGRect, displayFrame: CGRect, edge: DisplayEdge,
-                alpha: Float = 1) -> SeamRevealCommit.AsyncStartResult {
+                spaceID: UInt64, frame: CGRect, alpha: Float = 1) -> SeamRevealCommit.AsyncStartResult {
         SeamRevealCommit.begin(
             confirmsDestination: { self.spaces.confirmsDestination(windowID: windowID, displayID: displayID, targetSpaceID: spaceID) },
             restoreOpacity: { session.services.surface.setAlpha(windowID: windowID, alpha: alpha) },
             deminimize: { session.submitMinimize(false) },
             isDeminimized: { session.services.control.isMinimized(session.windowElement) == false },
-            placeFrame: { session.placeSeamFrame(frame, on: displayFrame, edge: edge, alpha: alpha) },
+            placeFrame: { self.submitFrame(session, frame) },
             reminimize: { self.compensate(session) },
-            onFailure: { session.diagnose("session.seam-commit-failed", ["stage": $0.rawValue,
-                "targetSpace": spaceID, "targetDisplay": displayID]) }
+            onFailure: { self.recordFailure($0, for: session, displayID: displayID, spaceID: spaceID) }
         )
     }
 
-    func finish(_ session: StashSession, windowID: UInt32, displayID: CGDirectDisplayID,
-                spaceID: UInt64, frame: CGRect, displayFrame: CGRect, edge: DisplayEdge,
-                alpha: Float) -> SeamRevealCommitResult {
+    func finish(_ session: StashSession, pending: ConfirmationDriver.SeamReveal) -> SeamRevealCommitResult {
         SeamRevealCommit.finishAfterDeminimize(
-            confirmsDestination: { self.spaces.confirmsDestination(windowID: windowID, displayID: displayID, targetSpaceID: spaceID) },
-            placeFrame: { session.placeSeamFrame(frame, on: displayFrame, edge: edge, alpha: alpha) },
+            confirmsDestination: { self.spaces.confirmsDestination(windowID: pending.windowID,
+                displayID: pending.displayID, targetSpaceID: pending.spaceID) },
+            placeFrame: { self.submitFrame(session, pending.frame) },
             reminimize: { self.compensate(session) },
-            onFailure: { session.diagnose("session.seam-commit-failed", ["stage": $0.rawValue,
-                "targetSpace": spaceID, "targetDisplay": displayID]) }
+            onFailure: { self.recordFailure($0, for: session, displayID: pending.displayID, spaceID: pending.spaceID) }
         )
     }
 }
@@ -130,7 +184,7 @@ extension StashSession {
         SpaceChangePolicy.shouldBeginSeamDwell(availability: seamSpaceAvailability)
     }
     var needsSeamApproach: Bool {
-        isCollapsed && presentation == .systemMinimize && !awaitingWindowControl && !recoveryEpochActive
+        isCollapsed && railKind == .seamBeacon && !awaitingWindowControl && !recoveryEpochActive
     }
 
     func reconcileMinimized(
@@ -162,7 +216,7 @@ extension StashSession {
     }
 
     func holdMinimizedRecovery(_ intent: ScreenSetRecoveryIntent,
-                                       availability: SeamSpaceAvailability, waiting: Bool) {
+                               availability: SeamSpaceAvailability, waiting: Bool) {
         pendingScreenSetRecovery = intent
         needsScreenSetRepair = true
         recoveryEpochActive = waiting
@@ -176,14 +230,29 @@ extension StashSession {
         notifyChanged()
     }
 
-    /// Migration remains asynchronous and minimized. The existing retry owner
-    /// resumes the same budget after preparation; no placement is attempted on
-    /// an unconfirmed Space, and refusal never scatters an unminimized window.
+    /// A refused destination is not a failed desktop placement. Retain the
+    /// original intent and let the coordinator apply its existing retry budget.
+    func endFailedSeamRecovery(keptMinimized: Bool, availability: SeamSpaceAvailability = .unavailable)
+        -> ScreenSetApplicationResult {
+        restoringShared = false
+        busy = false
+        if confirmations.compensation == nil { presentationRequests.cancel() }
+        guard keptMinimized, let intent = recoveryIntent else { return .failed }
+        holdMinimizedRecovery(intent, availability: availability, waiting: false)
+        return .blockedSpace
+    }
+
+    /// Migration, delayed deminimize and frame readback all belong to one
+    /// operation. Re-entering after migration cannot erase newer named input.
     func repairMinimizedSession(on display: DisplayGeometry, frame: CGRect,
-                                    next: StashCollapsePresentation) -> ScreenSetApplicationResult {
-        guard let intent = recoveryIntent, let windowID,
+                                next: StashCollapsePresentation) -> ScreenSetApplicationResult {
+        guard let intent = recoveryIntent, let windowID, let edge,
               let screen = DisplayCatalog.screen(withID: display.id),
               let cgID = DisplayCatalog.displayID(for: screen) else { return .failed }
+        if presentationRequests.active?.source != .recovery {
+            presentationRequests.begin(StashPresentationRequest(expanded: intent.expanded, source: .recovery))
+        }
+        busy = true
         let target: UInt64
         switch seamTransport.prepareRecovery(for: self, intent: intent, windowID: windowID, displayID: cgID) {
         case let .prepared(space):
@@ -191,84 +260,39 @@ extension StashSession {
         case .pending:
             return .waitingForControl
         case let .refused(reason):
-            holdMinimizedRecovery(intent, availability: reason, waiting: false)
-            return .blockedSpace
+            return endFailedSeamRecovery(keptMinimized: true, availability: reason)
         case .idle:
-            return .failed
+            return endFailedSeamRecovery(keptMinimized: false)
         }
         usingSharedMinimize = true
-        let revealEdge = edge ?? .left
+        restoringShared = true
         let destination = intent.expanded ? frame : CGRect(
-            origin: StashGeometryPolicy.visualHiddenOrigin(edge: revealEdge, frame: frame,
+            origin: StashGeometryPolicy.visualHiddenOrigin(edge: edge, frame: frame,
                 display: display.frame, lockedWidth: frame.width), size: frame.size)
-        let targetAlpha: Float = intent.expanded ? 1 : 0
-        let result = seamTransport.commit(self, windowID: windowID, displayID: cgID, spaceID: target,
-                                     frame: destination, displayFrame: display.frame,
-                                     edge: revealEdge, alpha: targetAlpha)
-        switch result {
+        let recovery = ConfirmationDriver.SeamRecovery(presentation: next, pinned: intent.pinned)
+        let phase: StashSessionPhase = intent.expanded ? .expanded : .collapsed
+        let operation = presentationRequests.operation
+        switch seamTransport.commit(self, windowID: windowID, displayID: cgID, spaceID: target,
+                                    frame: destination, alpha: intent.expanded ? 1 : 0) {
         case .succeeded:
-            phase = intent.expanded ? .expanded : .collapsed
-            isPinned = intent.pinned
-            usingSharedMinimize = false
-            presentation = next
-            if intent.expanded, let observed = self.services.control.frame(of: windowElement),
-               WindowRecoveryPolicy.isUsableFrame(observed) {
-                restoreFrame = observed
-                lockedWidth = observed.width
-            }
-            finishScreenSetRepair()
-            return .succeeded
+            return awaitRevealPlacement(.seam(cgID, target), next: phase, frame: destination,
+                fromDock: false, operation: operation, recovery: recovery)
         case .waitingDeminimize:
-            restoringShared = true
-            busy = true
-            pendingSeamReveal = (
-                WindowWriteConfirmation(now: self.services.clock.uptime),
-                windowID, cgID, target, destination, display.frame, revealEdge, targetAlpha,
-                intent.expanded ? .expanded : .collapsed, false, presentationRequests.operation,
-                true, next, intent.pinned
-            )
+            pendingSeamReveal = .init(confirmation: WindowWriteConfirmation(now: services.clock.uptime),
+                windowID: windowID, displayID: cgID, spaceID: target, frame: destination,
+                next: phase, fromDock: false, operation: operation, recovery: recovery)
             return .waitingForControl
         case .keptMinimized:
-            holdMinimizedRecovery(intent, availability: .unavailable, waiting: false)
-            return .blockedSpace
+            return endFailedSeamRecovery(keptMinimized: true)
         case .releaseRequired:
-            return .failed
+            return endFailedSeamRecovery(keptMinimized: false)
         }
-    }
-
-    fileprivate func placeSeamFrame(_ frame: CGRect, on displayFrame: CGRect,
-                                edge: DisplayEdge, alpha: Float) -> Bool {
-        let written = self.services.control.setFrame(windowElement, frame)
-        let minimized = self.services.control.isMinimized(windowElement)
-        let observed = self.services.control.frame(of: windowElement)
-        let frameOK: Bool
-        if let observed {
-            if alpha >= 0.99 {
-                frameOK = WindowRecoveryPolicy.expandedFrameMatches(
-                    observed, expected: frame, on: displayFrame, edge: edge
-                )
-            } else {
-                frameOK = WindowRecoveryPolicy.framesMatch(observed, frame)
-                    || StashGeometryPolicy.parkedEdge(of: observed, in: displayFrame) == edge
-            }
-        } else {
-            frameOK = false
-        }
-        let confirmed = written && minimized == false && frameOK
-        if !confirmed {
-            diagnose("session.seam-frame-rejected", [
-                "written": written, "minimized": minimized.map { $0 as Any } ?? "unknown",
-                "expectedFrame": [Double(frame.minX), Double(frame.minY), Double(frame.width), Double(frame.height)],
-                "observedFrame": observed.map { [Double($0.minX), Double($0.minY), Double($0.width), Double($0.height)] } ?? []
-            ])
-        }
-        return confirmed
     }
 
     @discardableResult
     func advancePendingSeamReveal() -> ScreenSetApplicationResult {
         guard let pending = pendingSeamReveal else { return .failed }
-        if !pending.forRecovery, !presentationRequests.owns(operation: pending.operation) {
+        guard presentationRequests.owns(operation: pending.operation) else {
             pendingSeamReveal = nil
             return .failed
         }
@@ -281,6 +305,12 @@ extension StashSession {
             "observed": observed.map { $0 as Any } ?? "unknown",
             "forRecovery": pending.forRecovery
         ])
+        if result != .waiting {
+            guard windowID == pending.windowID, services.surface.belongsToProcess(windowID: pending.windowID, pid: pid) else {
+                markWindowControlUnavailable()
+                return .waitingForControl
+            }
+        }
         switch result {
         case .waiting:
             return .waitingForControl
@@ -288,71 +318,29 @@ extension StashSession {
             pendingSeamReveal = nil
             let compensated = seamTransport.compensate(self)
             if pending.forRecovery {
-                restoringShared = false
-                busy = false
-                if compensated, let intent = recoveryIntent {
-                    holdMinimizedRecovery(intent, availability: .unavailable, waiting: false)
-                    return .blockedSpace
-                }
-                return .failed
+                return endFailedSeamRecovery(keptMinimized: compensated)
             }
             if compensated {
                 usingSharedMinimize = true
-                failSharedReveal(availability: .unavailable)
+                failSharedReveal(availability: .unavailable, stage: "deminimizeExpired",
+                                 details: ["observedMinimized": observed.map { $0 ? "true" : "false" } ?? "unknown"])
             } else {
                 shutdown(event: .visibleFallback)
             }
             return .failed
         case .confirmed:
             pendingSeamReveal = nil
-            let commit = seamTransport.finish(self, windowID: pending.windowID, displayID: pending.displayID,
-                                              spaceID: pending.spaceID, frame: pending.frame,
-                                              displayFrame: pending.displayFrame, edge: pending.edge, alpha: pending.alpha)
-            if pending.forRecovery {
-                switch commit {
-                case .succeeded:
-                    phase = pending.next
-                    isPinned = pending.recoveryPinned
-                    usingSharedMinimize = false
-                    restoringShared = false
-                    busy = false
-                    if let nextPresentation = pending.recoveryNext { presentation = nextPresentation }
-                    if pending.next == .expanded, let observedFrame = self.services.control.frame(of: windowElement),
-                       WindowRecoveryPolicy.isUsableFrame(observedFrame) {
-                        restoreFrame = observedFrame
-                        lockedWidth = observedFrame.width
-                    }
-                    finishScreenSetRepair()
-                    return .succeeded
-                case .keptMinimized:
-                    restoringShared = false
-                    busy = false
-                    if let intent = recoveryIntent {
-                        holdMinimizedRecovery(intent, availability: .unavailable, waiting: false)
-                    }
-                    return .blockedSpace
-                case .releaseRequired:
-                    restoringShared = false
-                    busy = false
-                    return .failed
-                }
-            }
-            switch commit {
+            switch seamTransport.finish(self, pending: pending) {
             case .succeeded:
-                usingSharedMinimize = false
-                restoringShared = false
-                let finalFrame = self.services.control.frame(of: windowElement) ?? pending.frame
-                if pending.next == .expanded, WindowRecoveryPolicy.isUsableFrame(finalFrame) {
-                    restoreFrame = finalFrame
-                    lockedWidth = finalFrame.width
-                }
-                finishExpand(next: pending.next, frame: finalFrame, fromDock: pending.fromDock)
-                return .succeeded
+                return awaitRevealPlacement(.seam(pending.displayID, pending.spaceID), next: pending.next,
+                    frame: pending.frame, fromDock: pending.fromDock, operation: pending.operation, recovery: pending.recovery)
             case .keptMinimized:
+                if pending.forRecovery { return endFailedSeamRecovery(keptMinimized: true) }
                 usingSharedMinimize = true
-                failSharedReveal(availability: .unavailable)
+                failSharedReveal(availability: .unavailable, stage: "finishKeptMinimized")
                 return .blockedSpace
             case .releaseRequired:
+                if pending.forRecovery { return endFailedSeamRecovery(keptMinimized: false) }
                 shutdown(event: .visibleFallback)
                 return .failed
             }
@@ -362,6 +350,9 @@ extension StashSession {
     func beginSeamCollapse(next: StashSessionPhase, frame: CGRect, expanded: CGRect,
                            display: DisplayGeometry, edge: DisplayEdge, merged: Bool) -> Bool {
         guard self.services.control.canSetMinimized(windowElement) else { return false }
+        if railKind == .outerStrip {
+            return beginOwnedMinimize(next: next, expanded: expanded, merged: merged)
+        }
         let priorFrame = self.services.control.frame(of: windowElement) ?? frame
         if !services.control.setFrame(windowElement, expanded) {
             guard let actual = services.control.frame(of: windowElement) else { return false }
@@ -372,6 +363,12 @@ extension StashSession {
                 return false
             }
         }
+        return beginOwnedMinimize(next: next, expanded: expanded, merged: merged)
+    }
+
+    /// A clamp already has a saved reveal frame. Do not slide the entire
+    /// window back onto the desktop just to submit a minimize.
+    func beginOwnedMinimize(next: StashSessionPhase, expanded: CGRect, merged: Bool) -> Bool {
         usingSharedMinimize = true
         restoringShared = false
         lastOwnedMinimizeAt = self.services.clock.now
@@ -390,99 +387,102 @@ extension StashSession {
         return true
     }
 
+    @discardableResult
+    private func adoptSystemSeamReveal(next: StashSessionPhase, frame: CGRect) -> Bool {
+        usingSharedMinimize = false
+        restoringShared = false
+        // The user, not EdgeStash, restored this thumbnail. A refused frame
+        // can only lead to visibility recovery, never an inverse minimize.
+        if !services.control.setFrame(windowElement, frame) { diagnose("session.system-restore-frame-unacknowledged") }
+        return awaitRevealPlacement(.system, next: next, frame: frame, fromDock: false,
+                                    operation: presentationRequests.operation) != .failed
+    }
+
     func prepareAndExpandSharedMinimize(
         next: StashSessionPhase,
         restoreFrame: CGRect,
         fromDock: Bool
     ) -> Bool {
+        guard let windowID, services.surface.belongsToProcess(windowID: windowID, pid: pid) else {
+            markWindowControlUnavailable()
+            return false
+        }
         // A system-owned Dock thumbnail may already have deminimized and
         // switched Spaces before EdgeStash receives the AX notification. Do
         // not move a now-visible foreign window; adopt the system result.
         let minimized = self.services.control.isMinimized(windowElement)
         if minimized == false {
-            usingSharedMinimize = false
-            restoringShared = true
-            guard self.services.control.setFrame(windowElement, restoreFrame) else {
-                failSharedRevealAfterDeminimize()
-                return false
-            }
-            restoringShared = false
-            finishExpand(next: next, frame: restoreFrame, fromDock: false, activatesApp: false)
-            return true
+            return adoptSystemSeamReveal(next: next, frame: restoreFrame)
         }
         guard minimized == true else {
             markWindowControlUnavailable()
             return false
         }
 
-        guard let windowID,
-              let displayID,
+        guard let displayID,
               let screen = DisplayCatalog.screen(withID: displayID),
               let cgDisplayID = DisplayCatalog.displayID(for: screen) else {
-            failSharedReveal(availability: .unavailable)
+            failSharedReveal(availability: .unavailable, stage: "displayUnresolved")
             return false
         }
 
         seamSpaceAvailability = seamTransport.spaces.availability(for: cgDisplayID)
         guard canBeginSeamReveal else {
-            failSharedReveal(availability: seamSpaceAvailability)
+            failSharedReveal(availability: seamSpaceAvailability, stage: "spaceNotReady")
             return false
         }
 
         let operation = presentationRequests.operation
-        let displayFrame = DisplayCatalog.adjacencyGeometries()
-            .first(where: { $0.id == displayID })?.frame
-            ?? rescueDisplayFrame
-            ?? restoreFrame
-        let revealEdge = edge ?? .left
-        seamTransport.prepareReveal(for: self, windowID: windowID, displayID: cgDisplayID, operation: operation) { [weak self] result in
+        seamTransport.prepareReveal(for: self, windowID: windowID, displayID: cgDisplayID, operation: operation) {
+            [weak self] result in
             guard let self else { return }
             switch result {
-            case let .success(targetSpaceID):
-                if fromDock { self.focusReturn.rememberPreviousApp() }
+            case .systemRestore:
+                self.adoptSystemSeamReveal(next: next, frame: restoreFrame)
+            case let .destination(targetSpaceID):
+                if fromDock && self.ownsRevealFocus { self.focusReturn.rememberPreviousApp() }
                 switch self.seamTransport.commit(self, windowID: windowID, displayID: cgDisplayID,
-                                             spaceID: targetSpaceID, frame: restoreFrame,
-                                             displayFrame: displayFrame, edge: revealEdge) {
+                                                 spaceID: targetSpaceID, frame: restoreFrame) {
                 case .succeeded:
-                    self.usingSharedMinimize = false
-                    self.restoringShared = false
-                    let finalFrame = self.services.control.frame(of: self.windowElement) ?? restoreFrame
-                    if WindowRecoveryPolicy.isUsableFrame(finalFrame) {
-                        self.restoreFrame = finalFrame
-                        self.lockedWidth = finalFrame.width
-                    }
-                    self.finishExpand(next: next, frame: finalFrame, fromDock: fromDock)
+                    self.awaitRevealPlacement(.seam(cgDisplayID, targetSpaceID), next: next,
+                        frame: restoreFrame, fromDock: fromDock, operation: operation)
                 case .waitingDeminimize:
-                    self.pendingSeamReveal = (
-                        WindowWriteConfirmation(now: self.services.clock.uptime),
-                        windowID, cgDisplayID, targetSpaceID, restoreFrame,
-                        displayFrame, revealEdge, 1, next, fromDock, operation,
-                        false, nil, false
-                    )
+                    self.pendingSeamReveal = .init(confirmation: WindowWriteConfirmation(now: self.services.clock.uptime),
+                        windowID: windowID, displayID: cgDisplayID, spaceID: targetSpaceID, frame: restoreFrame,
+                        next: next, fromDock: fromDock, operation: operation, recovery: nil)
                 case .keptMinimized:
                     self.usingSharedMinimize = true
-                    self.failSharedReveal(availability: .unavailable)
+                    self.failSharedReveal(availability: .unavailable, stage: "commitKeptMinimized")
                 case .releaseRequired:
                     self.shutdown(event: .visibleFallback)
                 }
-            case let .failure(error):
+            case let .refused(error):
                 self.diagnose("session.seam-prepare-failed", ["reason": String(describing: error)])
                 let availability: SeamSpaceAvailability = error == .disabledFullScreen
                     ? .disabledFullScreen
                     : .unavailable
-                self.failSharedReveal(availability: availability)
+                self.failSharedReveal(availability: availability, stage: "prepare:\(error)")
             }
         }
         return true
     }
 
     func cancelPendingSpaceReveal() {
-        let hadPendingDeminimize = pendingSeamReveal != nil
-        pendingSeamReveal = nil
-        if recoverySpacePreparation.state == .pending { onControlReady?(self) }
-        recoverySpacePreparation.cancel()
-        focusReturn.cancel()
         if restoringShared {
+            guard let windowID, services.surface.belongsToProcess(windowID: windowID, pid: pid) else {
+                markWindowControlUnavailable()
+                return
+            }
+        }
+        let recovering = hasPendingSeamRecovery || recoverySpacePreparation.state != .idle
+        let recovery = recovering ? recoveryIntent : nil
+        let uncommittedRestore = pendingSeamReveal != nil || confirmations.reveal?.recovery != nil
+        if case .seam = confirmations.reveal?.route { confirmations.reveal = nil }
+        pendingSeamReveal = nil
+        recoverySpacePreparation.cancel()
+        relinquishRevealFocus()
+        focusReturn.cancel()
+        if restoringShared || recovering {
             presentationRequests.cancel()
         } else {
             // An outer-edge slide keeps its existing completion, but input
@@ -493,29 +493,20 @@ extension StashSession {
         let action = SpaceChangePolicy.pendingSeamRevealCancellation(
             phase: phase,
             revealInFlight: restoringShared,
+            uncommittedRestore: uncommittedRestore,
             observedMinimized: self.services.control.isMinimized(windowElement)
         )
         switch action {
         case .none:
-            return
+            guard recovering else { return }
         case .clearTransaction:
-            if phase == .collapsed {
-                usingSharedMinimize = true
-                if hadPendingDeminimize {
-                    seamTransport.compensate(self)
-                }
-            }
-            restoringShared = false
-            busy = false
+            if phase == .collapsed { usingSharedMinimize = true }
         case .restoreCollapsedMinimizeThenClear:
             // Keep revealInFlight true while issuing the compensating AX write
             // so its asynchronous deminiaturized notification cannot be
             // mistaken for a system-owned Dock reveal.
             usingSharedMinimize = true
-            let reminimized = seamTransport.compensate(self)
-            restoringShared = false
-            busy = false
-            guard reminimized else {
+            guard seamTransport.compensate(self) else {
                 // AX refused the only truthful collapsed presentation. Leave
                 // through the visibility-restoring release path; it keeps the
                 // rescue dossier if AX also refuses to make the window visible.
@@ -523,14 +514,22 @@ extension StashSession {
                 return
             }
         }
+        restoringShared = false
+        busy = false
+        if let recovery {
+            holdMinimizedRecovery(recovery, availability: .unavailable, waiting: true)
+            // The interrupted coordinator has no timer of its own while
+            // waiting. Resume only after a submitted inverse has settled.
+            if confirmations.compensation == nil { onControlReady?(self) }
+        }
     }
 
-    private func failSharedRevealAfterDeminimize() {
+    func failSharedRevealAfterDeminimize(stage: String = "afterDeminimize", details: [String: String] = [:]) {
         cancelPendingSpaceReveal()
         // Cancellation can release the session when re-minimize itself fails.
         // Never recreate a collapsed marker after that visibility fallback.
         guard phase == .collapsed else { return }
-        failSharedReveal(availability: .unavailable)
+        failSharedReveal(availability: .unavailable, stage: stage, details: details)
     }
 
     /// An expanded seam window was minimized outside the collapse() write.
@@ -541,8 +540,10 @@ extension StashSession {
               let frame = restoreFrame else {
             return
         }
-        focusReturn.beginOperation()
+        relinquishRevealFocus()
+        focusReturn.cancel()
         presentationRequests.cancel()
+        isPinned = false
         usingSharedMinimize = true
         lastOwnedMinimizeAt = self.services.clock.now
         restoringShared = false
@@ -566,9 +567,29 @@ extension StashSession {
         seamSpaceAvailability = (read ?? seamTransport.spaces.availability)(cgDisplayID)
     }
 
-    private func failSharedReveal(availability: SeamSpaceAvailability) {
-        diagnose("session.seam-reveal-failed", ["availability": String(describing: availability)])
-        presentationRequests.cancel()
+    private func failSharedReveal(
+        availability: SeamSpaceAvailability,
+        stage: String = "unavailable",
+        details: [String: String] = [:]
+    ) {
+        diagnose("session.seam-reveal-failed", [
+            "availability": String(describing: availability),
+            "stage": stage
+        ])
+        var failureDetails = details
+        failureDetails["display"] = displayID ?? "none"
+        failureDetails["availability"] = String(describing: availability)
+        failureDetails["stage"] = stage
+        StashDiagnostics.recordFailure(
+            category: .seamRevealFailed,
+            event: "session.seam-reveal-failed",
+            reason: stage,
+            appBundleID: bundleID,
+            details: failureDetails
+        )
+        relinquishRevealFocus()
+        focusReturn.cancel()
+        if confirmations.compensation == nil { presentationRequests.cancel() }
         seamSpaceAvailability = availability
         restoringShared = false
         busy = false

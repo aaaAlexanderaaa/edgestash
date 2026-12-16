@@ -4,16 +4,18 @@ import CoreGraphics
 import EdgeStashLogic
 
 enum StashDock {
+    typealias Hit = (bundleID: String?, windowTitle: String?)
     private static var lastDown: (at: Date, inDock: Bool, bundleID: String?, windowTitle: String?, focusedBefore: UInt32?, thumbnailPID: pid_t?)?
     private static let intentWindow: TimeInterval = 0.8
 
-    static func noteMouseDown(at point: CGPoint) {
-        let inDock = isDockPoint(point)
-        if inDock, let hit = hit(at: point) {
+    static func noteMouseDown(atQuartz point: CGPoint, control: WindowControlPort) {
+        let inDock = isDockPoint(StashGeometryPolicy.appKitHitPoint(
+            fromQuartz: point, primaryHeight: DisplayCatalog.primaryHeight()))
+        if inDock, let hit = hit(atQuartz: point, control: control) {
             let focusedBefore: UInt32?
             if hit.windowTitle != nil, let front = NSWorkspace.shared.frontmostApplication,
-               let focused = StashAX.focusedWindow(of: AXUIElementCreateApplication(front.processIdentifier)) {
-                focusedBefore = StashAX.windowID(of: focused)
+               let focused = control.focusedWindow(of: AXUIElementCreateApplication(front.processIdentifier)) {
+                focusedBefore = control.windowID(of: focused)
             } else { focusedBefore = nil }
             lastDown = (Date(), true, hit.bundleID, hit.windowTitle, focusedBefore, nil)
         } else {
@@ -52,30 +54,15 @@ enum StashDock {
 
     /// Best-effort Dock identity: an app icon title matches the running name;
     /// a minimized tile or peek thumbnail uses the window title.
-    private static func hit(at point: CGPoint) -> (bundleID: String?, windowTitle: String?)? {
+    private static func hit(atQuartz point: CGPoint, control: WindowControlPort) -> Hit? {
         guard let dock = NSWorkspace.shared.runningApplications.first(where: {
             $0.bundleIdentifier == dockProcessBundleID
         }) else {
             return nil
         }
         let app = AXUIElementCreateApplication(dock.processIdentifier)
-        let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
-        let quartzY = StashGeometryPolicy.quartzOriginY(
-            appKitY: point.y,
-            height: 1,
-            primaryHeight: primaryHeight
-        )
-        var element: AXUIElement?
-        guard AXUIElementCopyElementAtPosition(app, Float(point.x), Float(quartzY), &element) == .success,
-              let element else {
-            return nil
-        }
         let running = NSWorkspace.shared.runningApplications
-        var current: AXUIElement? = element
-        for _ in 0..<8 {
-            guard let node = current else { break }
-            let subrole = StashAX.string(node, kAXSubroleAttribute as String)
-            let title = StashAX.string(node, kAXTitleAttribute as String)
+        return control.dockHit(in: app, point: point) { subrole, title in
             let matchedApp = title.flatMap { name in
                 running.first { $0.localizedName == name }
             }
@@ -89,23 +76,25 @@ enum StashDock {
             case .windowThumbnail:
                 return (nil, title)
             case .other:
-                break
+                return nil
             }
-            current = StashAX.parent(of: node)
         }
-        return nil
     }
 
     static func isDockPoint(_ point: CGPoint) -> Bool {
-        guard let screen = NSScreen.screens.first(where: { $0.frame.contains(point) }) ?? NSScreen.main else {
-            return false
-        }
+        let screens = NSScreen.screens
+        guard let index = screens.firstIndex(where: { $0.frame.contains(point) }) else { return false }
+        let screen = screens[index]
         guard let side = Preferences.shared.resolvedDockSide() else { return false }
         let depth = reservedDepth(screen: screen, side: side)
         let measurement = DockMeasurement(depth: depth, revealsOnApproach: depth == nil)
-        return DockHitPolicy.contains(point, screenFrame: screen.frame, side: side, measurement: measurement) {
+        let hit = DockHitPolicy.contains(point, screenFrame: screen.frame, side: side, measurement: measurement) {
             dockRun(screen: screen, side: side)
         }
+        guard hit, depth == nil, side == "left" || side == "right" else { return hit }
+        // A parked Dock does not own the first 12pt of every other display.
+        let displays = DisplayCatalog.cgGeometries(screens: screens)
+        return DisplayEdgePolicy.blockedDockSide(for: displays[index], in: displays, dockSide: side) == side
     }
 
     /// Exact depth the visible Dock reserves on this side, read from the gap
@@ -118,7 +107,8 @@ enum StashDock {
             let depth = screen.visibleFrame.minY - screen.frame.minY
             return depth > 1 ? depth : nil
         case "left", "right":
-            let depth = screen.frame.width - screen.visibleFrame.width
+            let depth = side == "left" ? screen.visibleFrame.minX - screen.frame.minX
+                                       : screen.frame.maxX - screen.visibleFrame.maxX
             return depth > 1 ? depth : nil
         default:
             return nil
@@ -136,22 +126,17 @@ enum StashDock {
         let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID)
         guard let windows = list as? [[String: Any]] else { return nil }
 
-        let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
+        let primaryHeight = DisplayCatalog.primaryHeight()
         let railBand = dockRailBand(screen: screen, side: side)
         var union: CGRect?
         for window in windows {
             guard let pid = window[kCGWindowOwnerPID as String] as? Int32,
                   NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == dockProcessBundleID,
-              let layer = window[kCGWindowLayer as String] as? Int, layer < 0,
-              let rawBounds = window[kCGWindowBounds as String] as? [String: CGFloat] else {
-                continue
-            }
-            let bounds = CGRect(
-                x: rawBounds["X"] ?? 0,
-                y: primaryHeight - (rawBounds["Y"] ?? 0) - (rawBounds["Height"] ?? 0),
-                width: rawBounds["Width"] ?? 0,
-                height: rawBounds["Height"] ?? 0
-            )
+                  let layer = window[kCGWindowLayer as String] as? Int, layer < 0,
+                  let rawBounds = window[kCGWindowBounds as String] as? [String: Any],
+                  let frame = CGRect(dictionaryRepresentation: rawBounds as CFDictionary),
+                  WindowRecoveryPolicy.isUsableFrame(frame) else { continue }
+            let bounds = StashGeometryPolicy.appKitRect(fromQuartz: frame, primaryHeight: primaryHeight)
             guard railBand.intersects(bounds) else { continue }
             union = union?.union(bounds) ?? bounds
         }

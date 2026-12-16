@@ -92,6 +92,22 @@ public struct StashPresentationPlan {
     public var changesOpacity: Bool { motion != .slide }
     public var movesDuringAnimation: Bool { motion != .fade }
 
+    /// A successful opacity RPC is only an acknowledgement. Reveals must
+    /// actually be invisible before jumping; exits test the first material
+    /// fade sample, not an imperceptible change from 1 on the first tick.
+    public func needsOpacityCheck(at alpha: CGFloat) -> Bool {
+        changesOpacity && (!collapsing || alpha <= 0.97)
+    }
+
+    public func resolvingOpacity(requested: CGFloat, observed: Float?) -> Self {
+        guard needsOpacityCheck(at: requested) else { return self }
+        if let observed, (0...1).contains(observed),
+           abs(CGFloat(observed) - requested) <= 0.01 { return self }
+        return Self(motion: .slide, origin: origin, destination: destination,
+                    size: size, collapsing: collapsing, edge: edge,
+                    reduceMotion: false, canSetOpacity: false)
+    }
+
     private var nearEdge: CGPoint {
         let anchor = collapsing ? origin : destination
         let dx = motion == .nudge ? Self.nudgeDistance * (edge == .left ? -1 : 1) : 0

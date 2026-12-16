@@ -28,8 +28,29 @@ final class AXNotificationRegistration {
         return true
     }
 
-    func prepare() -> AXObserver? {
-        guard !cancelled.isCancelled else { return nil }
+    struct Preparation {
+        var observer: AXObserver?
+        var timedOut = false
+    }
+
+    /// Unsupported notifications are normal. A timed-out subscription is not:
+    /// installing a partial source would prevent begin() from retrying it.
+    func registerNames(_ add: (String) -> AXError) -> AXError {
+        var registered = false
+        for name in names {
+            guard !cancelled.isCancelled else { return .failure }
+            let status = add(name)
+            switch status {
+            case .success, .notificationAlreadyRegistered: registered = true
+            case .cannotComplete, .invalidUIElement, .apiDisabled: return status
+            default: continue
+            }
+        }
+        return registered ? .success : .notificationUnsupported
+    }
+
+    func prepare() -> Preparation {
+        guard !cancelled.isCancelled else { return Preparation() }
         var created: AXObserver?
         let result = AXObserverCreate(pid, { _, element, name, pointer in
             guard let pointer else { return }
@@ -37,14 +58,11 @@ final class AXNotificationRegistration {
             guard !token.cancelled.isCancelled else { return }
             token.receive(token, element, name as String)
         }, &created)
-        guard result == .success, let created else { return nil }
-        var registered = false
-        for name in names {
-            guard !cancelled.isCancelled else { return nil }
-            if AXObserverAddNotification(created, element, name as CFString,
-                    Unmanaged.passUnretained(self).toOpaque()) == .success { registered = true }
+        guard result == .success, let created else { return Preparation(timedOut: result == .cannotComplete) }
+        let status = registerNames { name in
+            AXObserverAddNotification(created, element, name as CFString, Unmanaged.passUnretained(self).toOpaque())
         }
-        return registered ? created : nil
+        return Preparation(observer: status == .success ? created : nil, timedOut: status == .cannotComplete)
     }
 
     func finish(_ observer: AXObserver?) {
@@ -77,7 +95,7 @@ final class WindowBinding {
     let pid: pid_t
     let application: NSRunningApplication
     let bundleID: String
-    let processLaunchDate: Date?
+    private(set) var processLaunchDate: Date?
     private(set) var appElement: AXUIElement
     private(set) var windowElement: AXUIElement
     var windowID: UInt32?
@@ -110,6 +128,15 @@ final class WindowBinding {
     }
 
     func sameWindow(as element: AXUIElement) -> Bool { CFEqual(windowElement, element) }
+
+    func matchesProcessLifetime(_ app: NSRunningApplication) -> Bool {
+        guard !application.isTerminated, !app.isTerminated, application.isEqual(app),
+              let launch = app.launchDate else { return false }
+        // Launch notifications can precede the timestamp. Only the original
+        // application may fill the gap; never replace a known launch date.
+        if processLaunchDate == nil { processLaunchDate = application.launchDate }
+        return processLaunchDate == launch
+    }
 
     func rebind(appElement: AXUIElement, windowElement: AXUIElement, observe: Bool) {
         uninstallObserver()
@@ -153,20 +180,30 @@ final class WindowBinding {
     func enqueueNotification(_ name: String, element: AXUIElement, generation: UInt) {
         let lifecycle = lifecycleGeneration()
         services.clock.asyncMain { [weak self] in
-            guard let self else { return }
-            guard WindowRecoveryPolicy.acceptsCallback(binding: generation, currentBinding: self.windowBindingGeneration,
-                                                        lifecycle: lifecycle, currentLifecycle: self.lifecycleGeneration()) else {
-                self.diagnose?("session.stale-ax-callback", ["notification": name])
-                return
-            }
-            switch name {
-            case kAXUIElementDestroyedNotification: self.onWindowDestroyed?()
-            case kAXMovedNotification: self.onWindowMoved?()
-            case kAXResizedNotification: self.onWindowResized?()
-            case kAXWindowMiniaturizedNotification: self.onWindowMiniaturized?(element)
-            case kAXWindowDeminiaturizedNotification: self.onWindowDeminiaturized?(element)
-            default: break
-            }
+            self?.deliver(name, element: element, generation: generation, lifecycle: lifecycle, mayDefer: true)
+        }
+    }
+
+    private func deliver(_ name: String, element: AXUIElement, generation: UInt, lifecycle: Int, mayDefer: Bool) {
+        guard WindowRecoveryPolicy.acceptsCallback(binding: generation, currentBinding: windowBindingGeneration,
+                                                    lifecycle: lifecycle, currentLifecycle: lifecycleGeneration()) else {
+            diagnose?("session.stale-ax-callback", ["notification": name])
+            return
+        }
+        // These callbacks need a fresh AXMinimized read. Local contention
+        // must not masquerade as a lost binding. Recheck both generations.
+        if mayDefer && (name == kAXWindowMiniaturizedNotification || name == kAXWindowDeminiaturizedNotification) {
+            if services.control.deferWhileAXBusy(pid: pid, owner: self, { [weak self] in
+                self?.deliver(name, element: element, generation: generation, lifecycle: lifecycle, mayDefer: false)
+            }) { return }
+        }
+        switch name {
+        case kAXUIElementDestroyedNotification: onWindowDestroyed?()
+        case kAXMovedNotification: onWindowMoved?()
+        case kAXResizedNotification: onWindowResized?()
+        case kAXWindowMiniaturizedNotification: onWindowMiniaturized?(element)
+        case kAXWindowDeminiaturizedNotification: onWindowDeminiaturized?(element)
+        default: break
         }
     }
 
@@ -218,6 +255,7 @@ extension StashSession {
     func uninstallObserver() { binding.uninstallObserver() }
 
     func rebindWindow(appElement: AXUIElement, windowElement: AXUIElement) {
+        relinquishRevealFocus()
         binding.rebind(appElement: appElement, windowElement: windowElement, observe: interactsWithWorkspace)
         diagnose("session.control-rebound")
         onControlReady?(self)
@@ -242,8 +280,16 @@ extension StashSession {
 
     func observeWindowID(_ id: UInt32) { windowID = windowID ?? id }
 
-    func resolveWindowID(fallback: UInt32) {
-        windowID = windowID ?? self.services.control.windowID(of: windowElement) ?? fallback
+    /// A unique unnumbered candidate is not proof: the press can be on
+    /// an unobserved sibling of the same process. Never adopt the hit as
+    /// the window's own number without confirmation from the bound element.
+    func resolveCaptureWindowID(matching hitID: UInt32) -> UInt32? {
+        if let windowID { return windowID }
+        let generation = windowBindingGeneration
+        guard let number = services.control.windowID(of: windowElement), number != 0,
+              windowBindingGeneration == generation else { return nil }
+        if number == hitID { observeWindowID(number) }
+        return windowID ?? number
     }
 
     var captureGestureFrame: CGRect? {
@@ -258,6 +304,7 @@ extension StashSession {
         guard phase == .idle, !busy, let frame = eligibleCaptureFrame(movedFrom: initialFrame) else { return false }
         let screens = NSScreen.screens
         let primaryHeight = DisplayCatalog.primaryHeight(screens: screens)
+        let geometries = DisplayCatalog.adjacencyGeometries(screens: screens)
         guard let (display, screen) = owningDisplay(for: frame, screens: screens, primaryHeight: primaryHeight) else {
             return false
         }
@@ -269,11 +316,16 @@ extension StashSession {
                 isMain: DisplayCatalog.displayID(for: screen).map { CGDisplayIsMain($0) != 0 } ?? false
             )
         )
+        let blockedDock = DisplayEdgePolicy.blockedDockSide(
+            for: display,
+            in: geometries,
+            dockSide: Preferences.shared.resolvedDockSide()
+        )
         guard let edge = StashGeometryPolicy.preferredCaptureEdge(
             windowFrame: frame,
             display: display,
             snapSide: Preferences.shared.snapPreference(for: bundleID),
-            blockedDockSide: Preferences.shared.resolvedDockSide(),
+            blockedDockSide: blockedDock,
             selection: selection
         ) else {
             return false
@@ -294,6 +346,7 @@ extension StashSession {
         guard phase == .idle, !busy, let frame = eligibleCaptureFrame() else { return false }
         let screens = NSScreen.screens
         let primaryHeight = DisplayCatalog.primaryHeight(screens: screens)
+        let geometries = DisplayCatalog.adjacencyGeometries(screens: screens)
         guard let (display, screen) = owningDisplay(for: frame, screens: screens, primaryHeight: primaryHeight) else {
             return false
         }
@@ -305,11 +358,16 @@ extension StashSession {
                 isMain: DisplayCatalog.displayID(for: screen).map { CGDisplayIsMain($0) != 0 } ?? false
             )
         )
+        let blockedDock = DisplayEdgePolicy.blockedDockSide(
+            for: display,
+            in: geometries,
+            dockSide: Preferences.shared.resolvedDockSide()
+        )
         guard let edge = StashGeometryPolicy.nearestAllowedEdge(
             windowFrame: frame,
             display: display,
             snapSide: Preferences.shared.snapPreference(for: bundleID),
-            blockedDockSide: Preferences.shared.resolvedDockSide(),
+            blockedDockSide: blockedDock,
             selection: selection
         ) else {
             return false
@@ -318,6 +376,9 @@ extension StashSession {
     }
 
     private func eligibleCaptureFrame(movedFrom initialFrame: CGRect? = nil) -> CGRect? {
+        if needsIdleVisibilityReconciliation {
+            _ = reconcileIdleVisibilityDebt(retireTemporary: false)
+        }
         guard !awaitingWindowControl, !usingSharedMinimize, !environmentGate.state.blocksUserGeometry,
               let frame = self.services.control.frame(of: windowElement) else { return nil }
         if let initialFrame, !StashSessionPolicy.isWindowDrag(from: initialFrame, to: frame) { return nil }
@@ -346,30 +407,77 @@ extension StashSession {
         }
     }
 
+    /// The router validated the click, focused AX window and process identity.
+    /// Preserve that evidence if a compensating write is still outstanding.
+    func noteSystemThumbnailRestore() {
+        guard confirmations.compensation != nil, isCollapsed, usingSharedMinimize else { return }
+        _ = expand(fromDock: false, source: .system)
+    }
+
     func noteDirectInteraction() {
+        relinquishRevealFocus()
         focusReturn.cancel()
     }
 
-    /// Full app activation plus AX main/focused writes. Reserved for
-    /// deliberate reveals and for a presented window the pointer has entered —
-    /// activation raises the app's whole window stack, so a passing hover must
-    /// never trigger it.
-    func activateApp() {
+    var ownsRevealFocus: Bool {
+        guard let claim = environmentGate.revealFocus else { return false }
+        return claim.sessionID == mergeID && claim.binding == windowBindingGeneration
+    }
+
+    func reserveRevealFocus() {
+        environmentGate.revealFocus = RevealFocusClaim(session: self, front: NSWorkspace.shared.frontmostApplication)
+    }
+
+    func relinquishRevealFocus() {
+        if environmentGate.revealFocus?.sessionID == mergeID { environmentGate.revealFocus = nil }
+    }
+
+    /// Only the selected member may activate after physical placement.
+    /// A different foreground application or a later input supersedes it.
+    @discardableResult
+    func activateApp() -> Bool {
+        guard ownsRevealFocus, let choice = environmentGate.revealFocus,
+              !environmentGate.state.blocksUserGeometry, !awaitingWindowControl else { return false }
+        if let current = NSWorkspace.shared.frontmostApplication,
+           !current.isEqual(application), choice.front?.isEqual(current) != true {
+            relinquishRevealFocus()
+            return false
+        }
+        diagnose("session.focus-requested")
         guard interactsWithWorkspace, !application.isTerminated,
-              NSRunningApplication(processIdentifier: pid)?.isEqual(application) == true else { return }
+              NSRunningApplication(processIdentifier: pid)?.isEqual(application) == true else {
+            relinquishRevealFocus()
+            return false
+        }
         if !application.isActive { StashOwnedActivation.note(pid) }
         application.activate(options: .activateIgnoringOtherApps)
-        _ = self.services.control.setBool(windowElement, kAXMainAttribute as String, true)
-        _ = self.services.control.setBool(windowElement, kAXFocusedAttribute as String, true)
-        _ = self.services.control.raise(windowElement)
+        services.control.requestFocus(windowElement)
+        // Observe the selected window separately from the app's activation.
+        // Never re-raise after user takeover or a failed verification.
+        services.clock.scheduleMain(after: 0.1) { [weak self, weak choice] in
+            guard let self, let choice, self.environmentGate.revealFocus === choice else { return }
+            defer {
+                if self.environmentGate.revealFocus === choice { self.relinquishRevealFocus() }
+            }
+            guard self.ownsRevealFocus, self.isExpanded, !self.busy, !self.awaitingWindowControl else {
+                self.focusReturn.cancel()
+                return
+            }
+            let focused = NSWorkspace.shared.frontmostApplication?.isEqual(self.application) == true
+                && self.services.control.focusedWindow(of: self.appElement).map(self.sameWindow(as:)) == true
+            guard self.environmentGate.revealFocus === choice else { return }
+            self.diagnose("session.focus-confirmed", ["focused": focused])
+            if !focused { self.focusReturn.cancel() }
+        }
+        return true
     }
 
     private func handleWindowGeometryNotification() {
         guard !ignoringGeometryNotifications, !environmentGate.state.blocksUserGeometry, !awaitingWindowControl,
-              !busy, isManaged else { return }
+              !busy, confirmations.compensation == nil, isManaged else { return }
         leaveFrameSample = nil
         if environmentGate.onReconcileUnannouncedTopology?() == true { return }
-        externalGeometryWasDragged = externalGeometryWasDragged || (NSEvent.pressedMouseButtons & 1) != 0
+        // Only finishManagedGeometryGesture can attribute a drag to this window.
         scheduleDeferredGeometryReconciliation()
     }
 
@@ -378,9 +486,12 @@ extension StashSession {
         let name = minimizeNotification == .miniaturized ? kAXWindowMiniaturizedNotification : kAXWindowDeminiaturizedNotification
         // Settle an owned capture before classifying this as an external transition.
         if reconcilePendingWindowWrites() { return }
-        // Native minimize on a window we only observe is not a stash event.
-        guard ownsWindowPresentation || isTemporary || recoveryEpochActive
-                || pendingScreenSetRecovery != nil else { return }
+        // A late notification after release is not a new minimize command.
+        // Even an idle window with outstanding debt can only settle by readback.
+        guard isManaged else {
+            _ = reconcileIdleVisibilityDebt()
+            return
+        }
         let observedMinimized = self.services.control.isMinimized(element)
         guard observedMinimized != nil else { markWindowControlUnavailable(); return }
         // Environment recovery owns presentation until it has verified

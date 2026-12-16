@@ -9,6 +9,9 @@
 "general.roster" = "Show window roster";
 "general.expand" = "Expand directly";
 "general.system" = "System";
+"general.fallbackMinimizeClamped" = "Minimize windows that cannot move off-screen";
+"general.fallbackMinimizeClampedNote" = "If an app clamps a window onto the screen at an outer edge, hide it with system minimization instead of returning it to the desktop.";
+"general.fallbackMinimizeClampedUnavailable" = "Requires macOS 26.4 or later with display-Space support.";
 
 // Apps & appearance
 "apps.exclude" = "Exclude from edge stash";
@@ -147,10 +150,12 @@
 "labs.workspaces.title" = "Workspaces";
 "labs.workspaces.summary" = "Group windows for the displays you use together.";
 "labs.diagnostics.title" = "Diagnostics";
-"labs.diagnostics.summary" = "Inspect performance when you need to troubleshoot.";
+"labs.diagnostics.summary" = "Inspect stashing failures, local logs, and performance when troubleshooting.";
 
 "core.merge.title" = "Merged strips";
 "core.merge.summary" = "Combine overlapping markers on the same edge.";
+"labs.diagnostics.failureDiagnostics.title" = "Failure Diagnostics";
+"labs.diagnostics.failureDiagnostics.summary" = "Inspect recent stashing and shortcut failures, export a local Markdown report, or turn on timed file logging.";
 "labs.diagnostics.perfRecorder.title" = "Performance Recorder";
 "labs.diagnostics.perfRecorder.summary" = "Record local CPU use to diagnose a slowdown.";
 "labs.pausedParent" = "Paused · enable %@";
@@ -316,6 +321,28 @@
 "performance.noReport" = "This recording didn’t produce a readable report.";
 "performance.saveFailed" = "Couldn’t save to that location. Choose Save Last Performance Report to try another folder.";
 "performance.ok" = "OK";
+"diagnostics.failure.title" = "Failure Diagnostics";
+"diagnostics.failure.export" = "Export Failure Report…";
+"diagnostics.failure.clear" = "Clear";
+"diagnostics.failure.anonymize" = "Anonymize app IDs in exported report";
+"diagnostics.failure.empty" = "No failures recorded in this session.";
+"diagnostics.failure.count" = "%d failure events recorded in memory.";
+"diagnostics.failure.latest" = "Latest: %@ — %@";
+"diagnostics.failure.timedLogStart" = "Start 15-Min File Log";
+"diagnostics.failure.timedLogStop" = "Stop File Log";
+"diagnostics.failure.timedLogActive" = "Logging to ~/Library/Logs/EdgeStash/ (~%d min left)";
+"diagnostics.failure.timedLogNote" = "Writes local JSONL logs for 15 minutes, then stops automatically.";
+"diagnostics.failure.saveFailed" = "Couldn’t save the failure report to that location. Try another folder.";
+"diagnostics.failure.category.captureRejected" = "Capture refused";
+"diagnostics.failure.category.shortcutFailed" = "Shortcut failed";
+"diagnostics.failure.category.outerParkRejected" = "Outer-edge stash failed";
+"diagnostics.failure.category.outerParkFallbackMinimize" = "Clamped fallback to minimize";
+"diagnostics.failure.category.seamRevealFailed" = "Shared-edge reveal failed";
+"diagnostics.failure.category.axError" = "Accessibility error";
+"diagnostics.failure.category.axLaneBusy" = "Accessibility queue busy";
+"diagnostics.failure.category.inputMonitorDegraded" = "Input monitor degraded";
+"diagnostics.failure.category.recoveryFailed" = "Recovery failed";
+"diagnostics.failure.category.persistenceFailed" = "Settings save failed";
 "menu.settings" = "EdgeStash Settings…";
 "menu.quit" = "Quit EdgeStash";
 

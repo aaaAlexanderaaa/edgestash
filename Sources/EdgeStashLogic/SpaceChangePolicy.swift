@@ -273,6 +273,23 @@ public enum SpaceChangePolicy {
             && membershipConfirmed
     }
 
+    public enum MoveReadback: Equatable {
+        case confirmed, waiting, destinationChanged, membershipUnreadable, timedOut
+    }
+
+    /// A queued main-thread poll can run well after its deadline. A late
+    /// positive read must not complete the old move or authorize activation.
+    public static func moveReadback(
+        target: UInt64, availability: SeamSpaceAvailability, membership: Bool?,
+        now: TimeInterval, deadline: TimeInterval
+    ) -> MoveReadback {
+        guard target != 0, availability == .ready(spaceID: target) else { return .destinationChanged }
+        guard let membership else { return .membershipUnreadable }
+        guard now <= deadline else { return .timedOut }
+        if membership { return .confirmed }
+        return now < deadline ? .waiting : .timedOut
+    }
+
     /// A Space notification can arrive after AX deminimization succeeds but
     /// before the next-main-turn expand commit. Cancellation follows the live
     /// transaction, phase, and current AX state; it must not depend on the old
@@ -280,9 +297,13 @@ public enum SpaceChangePolicy {
     public static func pendingSeamRevealCancellation(
         phase: StashSessionPhase,
         revealInFlight: Bool,
+        uncommittedRestore: Bool = false,
         observedMinimized: @autoclosure () -> Bool?
     ) -> PendingSeamRevealCancellationAction {
         guard revealInFlight else { return .none }
+        // A recovery can still have phase == expanded from its saved intent.
+        // A true AX read can predate the submitted restore in either route.
+        if uncommittedRestore { return .restoreCollapsedMinimizeThenClear }
         guard phase == .collapsed else { return .clearTransaction }
         guard observedMinimized() == true else {
             // An unreadable value is not evidence that a collapsed window is

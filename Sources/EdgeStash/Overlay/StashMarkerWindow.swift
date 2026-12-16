@@ -78,6 +78,7 @@ final class StashMarkerWindow: NSPanel, SpringPortalRail {
         backgroundColor = .clear
         hasShadow = false
         ignoresMouseEvents = true
+        animationBehavior = .none
         level = .mainMenu
         // The marker is a permanent signal above every app's windows:
         // canJoinAllSpaces + fullScreenAuxiliary keep it visible on any Space
@@ -129,6 +130,7 @@ final class StashMarkerWindow: NSPanel, SpringPortalRail {
         if interactionEnabled, !enabled, pointerInside {
             onHoverExited?()
         }
+        if !interactionEnabled && enabled { pointerInside = false }
         interactionEnabled = enabled
         self.disabledExplanation = disabledExplanation
         currentEdge = edge
@@ -459,7 +461,7 @@ private final class StashMarkerView: SpringPortalRailView {
 
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
-        guard kind == .seamBeacon, !enabled else { return }
+        guard !enabled else { return }
         let mark = StashGeometryPolicy.visibleRailRect(kind: kind, edge: edge, in: bounds)
         guard !mark.isEmpty else { return }
         effectiveAppearance.performAsCurrentDrawingAppearance {

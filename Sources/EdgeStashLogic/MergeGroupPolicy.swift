@@ -11,7 +11,7 @@ public struct MergeMember: Equatable {
     public let visibleMaxY: CGFloat
     public let windowHeight: CGFloat
     public let title: String
-    public let presentation: StashCollapsePresentation
+    public let railKind: StashOverlayKind
 
     public init(
         id: String,
@@ -21,7 +21,7 @@ public struct MergeMember: Equatable {
         visibleMaxY: CGFloat,
         windowHeight: CGFloat,
         title: String,
-        presentation: StashCollapsePresentation = .slideOffscreen
+        railKind: StashOverlayKind = .outerStrip
     ) {
         self.id = id
         self.edge = edge
@@ -30,7 +30,7 @@ public struct MergeMember: Equatable {
         self.visibleMaxY = visibleMaxY
         self.windowHeight = windowHeight
         self.title = title
-        self.presentation = presentation
+        self.railKind = railKind
     }
 }
 
@@ -81,8 +81,8 @@ public struct MergeStripPresentation: Equatable {
 /// Overlapping markers on one edge of one logical display merge into one
 /// strip. Geometry derives from platform metrics instead of bespoke pixels:
 /// the track is 5pt wide to match the glass rail; hitPad keeps the target, the
-/// panel overhangs the screen edge by 6pt so the track sits within two grid
-/// units of the physical edge, the panel width keeps every label column
+/// outer panel overhangs the bezel just enough to keep the full rail
+/// one point inside the display, the panel width keeps every label column
 /// inside 384pt so it still reads as a strip, and the vertical bleed is one
 /// 28pt title-bar height plus the track's own width per end.
 ///
@@ -92,7 +92,7 @@ public struct MergeStripPresentation: Equatable {
 public enum MergeGroupPolicy {
     public static let trackWidth: CGFloat = 5
     public static let trackInset: CGFloat = 4
-    public static let edgeOverhang: CGFloat = 6
+    public static let edgeOverhang = trackInset - StashGeometryPolicy.outerOnScreenClearance
     public static let minimumPanelWidth: CGFloat = 240
     public static let maximumPanelWidth: CGFloat = 384
     public static let labelGutter: CGFloat = 16
@@ -185,9 +185,13 @@ public enum MergeGroupPolicy {
             return lhsMid < rhsMid
         }
         let screen = group.screenFrame
-        let unionMinY = members.map(\.visibleMinY).min() ?? screen.minY
-        let unionMaxY = members.map(\.visibleMaxY).max() ?? screen.maxY
-        let unionHeight = max(1, unionMaxY - unionMinY)
+        // A window can straddle the top or bottom of this display. Split
+        // the *visible* span so no member's entire slot lands off-screen.
+        let start = members.map(\.visibleMinY).min() ?? screen.minY
+        let end = members.map(\.visibleMaxY).max() ?? screen.maxY
+        let unionMinY = min(max(start, screen.minY), screen.maxY - 1)
+        let unionMaxY = max(min(end, screen.maxY), unionMinY + 1)
+        let unionHeight = unionMaxY - unionMinY
         let tallestWindow = members.map(\.windowHeight).max() ?? unionHeight
 
         let widestLabel = labelWidths.max() ?? minimumSegmentSpan
@@ -197,7 +201,7 @@ public enum MergeGroupPolicy {
         let panelHeight = min(screen.height, max(unionHeight, tallestWindow) + heightBleed)
         let midY = (unionMinY + unionMaxY) / 2
         let panelY = min(max(midY - panelHeight / 2, screen.minY), screen.maxY - panelHeight)
-        let hasSeam = members.contains { $0.presentation == .systemMinimize }
+        let hasSeam = members.contains { $0.railKind == .seamBeacon }
         let overhang = hasSeam ? 0 : edgeOverhang
         let panelX = group.edge == .left
             ? screen.minX - overhang
@@ -213,11 +217,13 @@ public enum MergeGroupPolicy {
         let trackRect = CGRect(x: trackX, y: unionMinY - panelY, width: trackWidth, height: unionHeight)
 
         let hitWidth = mouseOpaqueWidth
+        let hitBottom = max(0, trackRect.minY - hitPad)
+        let hitTop = min(panelHeight, trackRect.maxY + hitPad)
         let hitRect = CGRect(
             x: group.edge == .left ? 0 : panelWidth - hitWidth,
-            y: max(0, trackRect.minY - hitPad),
+            y: hitBottom,
             width: hitWidth,
-            height: min(panelHeight, trackRect.height + hitPad * 2)
+            height: hitTop - hitBottom
         )
         let mouseOpaque = mouseOpaqueFrame(panelFrame: panelFrame, hitRect: hitRect)
 

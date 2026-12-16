@@ -60,8 +60,28 @@ func runReliabilityTests(_ expect: (Bool, String) -> Void) {
            "a relaunch needs one plausible shape across all candidate processes, not one per process")
     expect(relaunchMatch([12, 16], complete: false, original: true) == .matched(12),
            "unreadable siblings do not discredit a verified current-process window number")
+    expect(relaunchMatch([12, 12], complete: true, original: true) == .unresolved,
+           "duplicate AX references cannot authorize restoration by number")
+    let recordedAt = Date(timeIntervalSince1970: 200)
+    func identity(_ exists: Bool?, terminated: Bool = false, bundle: Bool? = true,
+                  launch: TimeInterval? = 100) -> RescueMatching.ProcessIdentity {
+        RescueMatching.processIdentity(exists: exists, terminated: terminated, bundleMatches: bundle,
+            launchedAt: launch.map(Date.init(timeIntervalSince1970:)), recordedAt: recordedAt)
+    }
+    expect(identity(true) == .original && identity(true, launch: nil) == .unknown
+        && identity(nil, bundle: nil, launch: nil) == .unknown && identity(true, bundle: nil) == .unknown,
+        "missing workspace and launch metadata cannot admit a geometric relaunch search")
+    expect(identity(false, bundle: nil, launch: nil) == .gone && identity(true, terminated: true) == .gone
+        && identity(true, bundle: false) == .gone && identity(true, launch: 201) == .gone,
+        "exit, termination, reassigned PID and a later launch retire original-process rights")
 
     let desktop = RescueDesktop([laptop])
+    let ordinary = CGRect(x: 120, y: 100, width: 500, height: 300)
+    expect(RescueMatching.hasOpaqueLanding(axFrame: ordinary, surfaceFrame: ordinary, alpha: 1, displays: [laptop])
+        && !RescueMatching.hasOpaqueLanding(axFrame: ordinary, surfaceFrame: shape, alpha: 1, displays: [laptop])
+        && !RescueMatching.hasOpaqueLanding(axFrame: ordinary, surfaceFrame: ordinary, alpha: nil, displays: [laptop])
+        && !RescueMatching.hasOpaqueLanding(axFrame: nil, surfaceFrame: ordinary, alpha: 1, displays: [laptop]),
+        "an opaque landing needs positive AX and alpha observations and no contradictory surface")
     let firstKey = ScreenSetWindowKey(windowNumber: 41, bundleID: "one"), secondKey = ScreenSetWindowKey(windowNumber: 42, bundleID: "two")
     let untouched = CGRect(x: 37, y: 81, width: 845, height: 500)
     expect(desktop.exitFrame(untouched, key: firstKey, displayID: "gone", edge: .right) == untouched,
@@ -222,6 +242,23 @@ func runReliabilityTests(_ expect: (Bool, String) -> Void) {
            "the two post-write Space checks retain their separate failure stages")
     expect(replay(fail: "frame", compensation: false).2 == [.frame, .compensation],
            "failed compensation preserves the original failure as well as the release reason")
+
+    func move(_ member: Bool?, _ now: TimeInterval, _ space: SeamSpaceAvailability = .ready(spaceID: 7))
+        -> SpaceChangePolicy.MoveReadback {
+        SpaceChangePolicy.moveReadback(target: 7, availability: space, membership: member, now: now, deadline: 1)
+    }
+    expect(move(true, 0.9) == .confirmed && move(false, 0.9) == .waiting && move(nil, 0.9) == .membershipUnreadable,
+           "a move needs a readable positive membership; missing Space data cannot count as another Space")
+    expect(move(false, 1) == .timedOut && move(true, 1.01) == .timedOut,
+           "a late poll cannot approve an expired migration even if membership has since changed")
+    expect(move(true, 0.5, .ready(spaceID: 8)) == .destinationChanged
+           && move(true, 0.5, .disabledFullScreen) == .destinationChanged,
+           "identical membership is insufficient if the owning display left the ordinary target")
+    for phase in [StashSessionPhase.collapsed, .captured, .expanded] {
+        expect(SpaceChangePolicy.pendingSeamRevealCancellation(phase: phase, revealInFlight: true,
+            uncommittedRestore: true, observedMinimized: true) == .restoreCollapsedMinimizeThenClear,
+               "neither a stale minimized read nor saved expanded intent releases an outstanding restore")
+    }
 
     var preparation = SeamRecoveryPreparation()
     let first = ScreenSetPlacement(windowNumber: 42, bundleID: "test.app", displayID: "one", edge: 0)

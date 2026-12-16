@@ -79,10 +79,14 @@ activation, queued intent, screen ownership, minimization, and recovery.
 Slide retains its full physical path. Nudge/Fade only change the presentation
 of an exposed-edge transition: revealing hides before repositioning near the
 expanded frame; collapsing fades before parking at the same physical hidden
-destination. Hidden alpha remains exactly zero. A checked final frame and
-opacity are required before success. Any failed write uses existing failure
-recovery; cancellation never commits a phase. Without an identified window
-for opacity writes, use Slide. Reduce Motion keeps the immediate path.
+destination. Request zero alpha for a park; a completely offscreen window
+does not rely on alpha. A clamped lip requires measured zero opacity under
+INV-6. Acknowledgement alone is insufficient. On reveal verify zero before
+preparation; on collapse verify the first significant fade sample. If an
+acknowledged change is ineffective, restore opacity and use the full Slide
+path on the original clock. Keep the selected preference for capable windows.
+Failed writes still use recovery; cancellation never commits a phase.
+Without an identified opacity target, use Slide. Reduce Motion stays immediate.
 Shared seams still use system minimization and the existing confirmed Space
 transport; their window motion is not replaced by these choices.
 

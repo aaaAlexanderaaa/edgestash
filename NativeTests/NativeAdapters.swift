@@ -6,6 +6,10 @@ import EdgeStashLogic
 
 @main struct NativeAdapters {
     @MainActor static func main() throws {
+        if CommandLine.arguments.dropFirst().first == LiveWindowServer.helperArgument {
+            LiveWindowServer.runHelper()
+            return
+        }
         let root = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         var failures = 0
@@ -82,6 +86,7 @@ import EdgeStashLogic
         checkFeatureLifecycle { expect($0, $1) }
         checkFullCatalog(at: store("catalog-lifecycle")) { expect($0, $1) }
         checkCaptureLabs(at: store("capture-labs")) { expect($0, $1) }
+        checkPocketGeometry(at: store("pocket-geometry")) { expect($0, $1) }
         checkRosterLabs { expect($0, $1) }
         checkMenuBarCenter { expect($0, $1) }
         checkQuickRecall(at: store("quick-recall")) { expect($0, $1) }
@@ -342,8 +347,11 @@ import EdgeStashLogic
                && assign(transientChordTarget, reserved.mods, reserved.key) == nil,
                "clearing the reserved chord releases it without changing the disabled profile")
 
-        // Own AppKit panels only.
+        // Only windows owned by this test and its isolated helper.
         _ = NSApplication.shared
+        checkLiveWindowSurface { expect($0, $1) }
+        try LiveWindowServer.check { expect($0, $1) }
+        checkClampedFallbackPersistence(at: store("clamped-fallback")) { expect($0, $1) }
         let delegate = AppDelegate()
         let parent = "labs.diagnostics", child = "labs.diagnostics.perfRecorder"
         let recorderSpecs = FeatureCatalog.allSpecs.filter { $0.id == parent || $0.id == child }
@@ -606,8 +614,8 @@ private final class LifecycleFeature: EdgeStashFeature {
     let branches = ["labs.capture", "labs.recall", "labs.interactions", "labs.workspaces", "labs.diagnostics"]
     let labs = specs.filter { $0.maturity == .lab }
     let leaves = Set(labs.filter { $0.parentID != nil }.map(\.id))
-    expect(Set(labs.filter { $0.parentID == nil }.map(\.id)) == Set(branches) && leaves.count == 14,
-           "all five Labs branches and fourteen implementations are present")
+    expect(Set(labs.filter { $0.parentID == nil }.map(\.id)) == Set(branches) && leaves.count == 15,
+           "all five Labs branches and fifteen implementations are present")
 
     let settings = SettingsRepository(at: url), gate = EnvironmentGate(), displays = DisplayEnvironment()
     let input = InputMonitorService(sources: .init(tap: { _ in .init(enable: {}, remove: {}) },
@@ -802,8 +810,8 @@ private final class LifecycleFeature: EdgeStashFeature {
     var window = initial, opened = 0, closed = 0, edges: [DisplayEdge] = []
     let surfaces = PresentationHost(presentSurface: { intent in
         if case let .panel(frame, ignores, acceptsKey) = intent.placement {
-            expect(intent.surfaceID == .insetPocket && frame.width == 32 && ignores && !acceptsKey,
-                   "the capture pocket uses the click-through, nonactivating 32-point surface")
+            expect(intent.surfaceID == .insetPocket && frame.width == InsetPocketPolicy.pocketWidth && ignores && !acceptsKey,
+                   "the capture pocket uses the click-through, nonactivating 44-point surface")
         } else { expect(false, "the capture pocket is not a popover") }
         opened += 1
         return { closed += 1 }
@@ -893,6 +901,106 @@ private final class LifecycleFeature: EdgeStashFeature {
     expect(edges.count == 5 && edges.last == .left && move == nil && opened == closed,
            "a fast Shift-drag released in the pocket does not depend on an earlier coalesced motion callback")
 
+    // Leaving the 8-52pt pocket band and re-entering must keep the Shift-drag alive and commit on release.
+    window = initial
+    emit(.leftDown(down, 16), shift)
+    window.origin.x = 60
+    move?(CGPoint(x: 120, y: 140)) // Outside pocket band -> preview stays visible, does not cancel
+    drainMotion()
+    expect(move != nil && surfaces.activeTokenCount == 1,
+           "Shift-drag immediately shows a visible pocket preview even before cursor enters 8-52pt")
+    window.origin.x = -8
+    move?(near)
+    drainMotion()
+    move?(CGPoint(x: 120, y: 140)) // Wobble out of the band
+    drainMotion()
+    move?(near) // Re-enter the band
+    drainMotion()
+    emit(.leftUp(near, 17), shift)
+    expect(edges.count == 6 && edges.last == .left && move == nil && opened == closed,
+           "wobbling out of the 8-52pt pocket and re-entering commits cleanly without cancelling the gesture")
+
+    // Mid-drag Shift press (start dragging normally, press Shift mid-drag) reveals the pocket immediately.
+    host.shutdown()
+    var livePointer = CGPoint(x: 170, y: 140)
+    var committedDisplays: [(DisplayEdge, String)] = []
+    let displayB = DisplayGeometry(id: "test.display.b", frame: CGRect(x: 800, y: 0, width: 800, height: 600))
+    let multiHost = FeatureHost(specs: FeatureCatalog.allSpecs, factories: [
+        pocket.id: { InsetPocketFeature(spec: pocket, modifierFlags: { $0.modifierFlags },
+            currentPointer: { livePointer },
+            lockDrag: { _ in
+                .init(display: display, enabledEdges: .init(leftEnabled: true, rightEnabled: true),
+                      initialFrame: window, currentFrame: { window },
+                      resolveScreen: { pt in
+                          let target = pt.x >= 800 ? displayB : display
+                          return InsetPocketPolicy.ScreenContext(
+                              display: target,
+                              enabledEdges: .init(leftEnabled: true, rightEnabled: true),
+                              dockEdge: nil
+                          )
+                      },
+                      panelFrame: { $0 },
+                      commitOnDisplay: { edge, displayID, _ in committedDisplays.append((edge, displayID)) })
+            }) }
+    ], input: input, presentation: surfaces, snapshots: { _ in [] }, perform: { _ in }, settings: settings)
+    defer { multiHost.shutdown() }
+    multiHost.reconcile(desired: [:])
+    window = initial
+    emit(.flagsChanged(56, 0, 18), 0)
+    emit(.leftDown(down, 19), 0)
+    window.origin.x = 1280
+    livePointer = CGPoint(x: 1570, y: 140) // Inside display B's right 8-52pt band (1548..1592)
+    emit(.flagsChanged(56, shift, 20), shift)
+    expect(surfaces.activeTokenCount == 1,
+           "pressing Shift mid-drag evaluates the current pointer and presents the pocket immediately")
+    emit(.leftUp(livePointer, 21), shift)
+    expect(committedDisplays.count == 1 && committedDisplays[0].0 == .right && committedDisplays[0].1 == "test.display.b",
+           "multi-display Shift-drag resolves and commits on the destination display")
+
+    // Transient nil bounds read during drag preserves the gesture; process termination cancels it.
+    multiHost.shutdown()
+    var transientAlive = true
+    var transientFrame: CGRect? = initial
+    var transientCommits: [(DisplayEdge, String)] = []
+    let resilientHost = FeatureHost(specs: FeatureCatalog.allSpecs, factories: [
+        pocket.id: { InsetPocketFeature(spec: pocket, modifierFlags: { $0.modifierFlags },
+            currentPointer: { livePointer },
+            lockDrag: { _ in
+                .init(display: display, enabledEdges: .init(leftEnabled: true, rightEnabled: true),
+                      initialFrame: initial, isAlive: { transientAlive }, currentFrame: { transientFrame },
+                      resolveScreen: { pt in
+                          let target = pt.x >= 800 ? displayB : display
+                          return InsetPocketPolicy.ScreenContext(
+                              display: target,
+                              enabledEdges: .init(leftEnabled: true, rightEnabled: true),
+                              dockEdge: nil
+                          )
+                      },
+                      panelFrame: { $0 },
+                      commitOnDisplay: { edge, displayID, _ in transientCommits.append((edge, displayID)) })
+            }) }
+    ], input: input, presentation: surfaces, snapshots: { _ in [] }, perform: { _ in }, settings: settings)
+    defer { resilientHost.shutdown() }
+    resilientHost.reconcile(desired: [:])
+    transientFrame = initial
+    emit(.leftDown(down, 22), shift)
+    transientFrame = CGRect(x: -8, y: 90, width: 440, height: 500)
+    move?(near)
+    drainMotion()
+    transientFrame = nil // Single-frame CGWindowList miss
+    move?(near)
+    drainMotion()
+    expect(surfaces.activeTokenCount == 1, "a single transient nil bounds read does not cancel the active Shift-drag")
+    emit(.leftUp(near, 23), shift)
+    expect(transientCommits.count == 1 && transientCommits[0].0 == .left,
+           "Shift-drag still commits after a transient nil bounds read")
+    transientFrame = initial
+    emit(.leftDown(down, 24), shift)
+    transientAlive = false
+    move?(near)
+    drainMotion()
+    expect(surfaces.activeTokenCount == 0, "process termination immediately cancels the active Shift-drag")
+
 }
 
 private final class RosterTestClock: ClockPort {
@@ -939,7 +1047,7 @@ private final class RosterTestClock: ClockPort {
     func snapshot(_ id: String) -> SessionSnapshot {
         SessionSnapshot(id: id, pid: .max, bundleID: "test.roster", appName: "Fixture", windowID: 17,
             windowTitle: "Synthetic", documentName: nil, sessionAlias: nil, visualState: id == "second" ? .pinned : .stashed,
-            displayID: "fixture-display", edge: .left, presentation: .slideOffscreen, restoreFrame: nil,
+            displayID: "fixture-display", edge: .left, presentation: .slideOffscreen, railKind: .outerStrip, restoreFrame: nil,
             markerFrame: rail, isTemporaryOneOff: false, isControllable: true, tint: .blue, material: .glass)
     }
     var opens = 0, closes = 0, aliasWrites = 0, editingPanel = false
@@ -1100,7 +1208,7 @@ private final class RosterTestClock: ClockPort {
     func snapshot(_ id: String, _ display: String, _ state: WindowVisualState, title: String? = nil, alias: String? = nil) -> SessionSnapshot {
         .init(id: id, pid: .max, bundleID: "fixture.menu", appName: "Fixture App", windowID: nil,
               windowTitle: title, documentName: nil, sessionAlias: alias, visualState: state,
-              displayID: display, edge: .left, presentation: nil, restoreFrame: nil, markerFrame: nil,
+              displayID: display, edge: .left, presentation: nil, railKind: .outerStrip, restoreFrame: nil, markerFrame: nil,
               isTemporaryOneOff: false, isControllable: true, tint: .blue, material: .glass)
     }
     func invoke(_ target: NSObject?, _ action: Selector?, _ item: NSMenuItem?) {
@@ -1221,7 +1329,7 @@ private final class RosterTestClock: ClockPort {
     func snapshot(_ id: String, _ state: WindowVisualState = .stashed) -> SessionSnapshot {
         .init(id: id, pid: .max, bundleID: "fixture.recall", appName: "Fixture", windowID: nil,
               windowTitle: id, documentName: nil, sessionAlias: nil, visualState: state, displayID: display.id,
-              edge: .left, presentation: nil, restoreFrame: nil, markerFrame: nil, isTemporaryOneOff: false,
+              edge: .left, presentation: nil, railKind: .outerStrip, restoreFrame: nil, markerFrame: nil, isTemporaryOneOff: false,
               isControllable: true, tint: .blue, material: .glass)
     }
     var windows = [snapshot("alpha"), snapshot("bravo")]
@@ -1382,6 +1490,7 @@ private final class RosterTestClock: ClockPort {
               windowID: id == "A" ? 11 : 22, windowTitle: nil, documentName: nil, sessionAlias: nil,
               visualState: state, displayID: "fixture", edge: .left,
               presentation: seamIDs.contains(id) ? .systemMinimize : .slideOffscreen,
+              railKind: seamIDs.contains(id) ? .seamBeacon : .outerStrip,
               restoreFrame: CGRect(x: 20, y: 20, width: 300, height: 200), markerFrame: nil,
               isTemporaryOneOff: false, isControllable: true, tint: .blue, material: .glass)
     }
@@ -1580,7 +1689,7 @@ private final class RosterTestClock: ClockPort {
         return states.map { id, state in
             SessionSnapshot(id: id, pid: 123, bundleID: "fixture.portal", appName: "Fixture",
                 windowID: id == "A" ? 1 : 2, windowTitle: nil, documentName: nil, sessionAlias: nil,
-                visualState: state, displayID: "fixture", edge: .left, presentation: .slideOffscreen,
+                visualState: state, displayID: "fixture", edge: .left, presentation: .slideOffscreen, railKind: .outerStrip,
                 restoreFrame: nil, markerFrame: nil, isTemporaryOneOff: false,
                 isControllable: true, tint: .blue, material: .glass)
         }
@@ -1692,7 +1801,7 @@ private final class RosterTestClock: ClockPort {
         return states.map { id, state in
             .init(id: id, pid: 123, bundleID: "fixture.deck", appName: "Fixture", windowID: nil,
                   windowTitle: nil, documentName: nil, sessionAlias: nil, visualState: state,
-                  displayID: "display", edge: .left, presentation: .slideOffscreen, restoreFrame: nil,
+                  displayID: "display", edge: .left, presentation: .slideOffscreen, railKind: .outerStrip, restoreFrame: nil,
                   markerFrame: nil, isTemporaryOneOff: false, isControllable: true, tint: .blue, material: .glass)
         }
     }, perform: { command in
@@ -1800,7 +1909,7 @@ private final class RosterTestClock: ClockPort {
         },
         shake.id: { ShakePocketFeature(spec: shake, inset: { mounted }, now: { now }, claimDrag: { claims += 1 }) }
     ], input: input, presentation: surfaces, snapshots: { _ in [] }, perform: { command in
-        if case let .stashSession(id, edge, screen, true) = command, id == "clicked", screen == display.id {
+        if case let .stashSession(id, edge, screen, true, _) = command, id == "clicked", screen == display.id {
             committed.append(edge)
         } else { expect(false, "a shake drop commits only its locked window on its original display") }
     }, settings: settings)
@@ -1906,4 +2015,104 @@ private final class RosterTestClock: ClockPort {
     expect(SettingsRepository(at: liveURL).document.appLanguage == nil && preferences.appLanguage == .system,
            "returning to Follow system omits the override in schema v4")
     token.cancel()
+}
+
+@MainActor private func checkLiveWindowSurface(expect: @escaping (Bool, String) -> Void) {
+    let probe = LiveWindowServer.ProbeWindow(
+        contentRect: NSRect(x: 80, y: 80, width: 240, height: 150),
+        styleMask: [.borderless],
+        backing: .buffered,
+        defer: false
+    )
+    probe.allowOffscreen = true
+    probe.isReleasedWhenClosed = false
+    probe.hasShadow = false
+    probe.ignoresMouseEvents = true
+    probe.animationBehavior = .none
+    probe.orderBack(nil)
+    defer { probe.orderOut(nil); probe.close() }
+
+    guard let wid = UInt32(exactly: probe.windowNumber), wid > 0 else {
+        expect(false, "live WindowServer probe window gets a non-zero CGWindowID")
+        return
+    }
+    let pid = getpid()
+    let early = StashSurface.recoveryWindows(from: [[
+        kCGWindowNumber as String: wid, kCGWindowOwnerPID as String: pid,
+        kCGWindowBounds as String: CGRect.zero.dictionaryRepresentation, kCGWindowAlpha as String: 1.5
+    ]])?.first
+    expect(early?.windowID == wid && early?.pid == pid && early?.frame == nil && early?.alpha == nil,
+           "an early zero-sized rectangle and invalid opacity are not placement evidence or lost ownership")
+    guard LiveWindowServer.wait(until: {
+        StashSurface.belongsToProcess(windowID: wid, pid: pid)
+            && StashSurface.windowBounds(windowID: wid, pid: pid) != nil
+    }) else {
+        expect(false, "the live CGWindowID resolves to our process and a usable frame")
+        return
+    }
+    expect(!StashSurface.belongsToProcess(windowID: wid, pid: pid + 1)
+        && !StashSurface.belongsToProcess(windowID: 0, pid: pid),
+           "StashSurface.belongsToProcess rejects wrong PIDs and kCGNullWindowID")
+
+    let initial = StashSurface.recoverySurface(windowID: wid, pid: pid)
+    expect(initial?.windowID == wid && initial?.pid == pid && (initial?.alpha ?? -1) >= 0.99,
+           "StashSurface.recoverySurface reads live alpha for a single CGWindowID")
+
+    let hid = StashSurface.setAlpha(windowID: wid, alpha: 0)
+    expect(hid && LiveWindowServer.wait {
+        (StashSurface.recoverySurface(windowID: wid, pid: pid)?.alpha ?? 1) <= 0.01
+    },
+           "StashSurface.recoverySurface observes zero opacity after own-window CGSSetWindowAlpha(0)")
+
+    let restored = StashSurface.setAlpha(windowID: wid, alpha: 1)
+    expect(restored && LiveWindowServer.wait {
+        (StashSurface.recoverySurface(windowID: wid, pid: pid)?.alpha ?? 0) >= 0.99
+    },
+           "StashSurface.recoverySurface observes restored opacity after CGSSetWindowAlpha(1)")
+
+    let bounds = StashSurface.windowBounds(windowID: wid, pid: pid)
+    expect(bounds != nil && abs((bounds?.width ?? 0) - 240) <= 2 && abs((bounds?.height ?? 0) - 150) <= 2,
+           "StashSurface.windowBounds reads live single-window Quartz bounds")
+    expect(StashSurface.windowBounds(windowID: wid, pid: pid + 1) == nil
+        && StashSurface.windowBounds(windowID: 0, pid: pid) == nil,
+           "StashSurface.windowBounds rejects wrong PIDs and kCGNullWindowID")
+
+    let height = DisplayCatalog.primaryHeight()
+    let negative = CGRect(x: -70, y: -50, width: 240, height: 150)
+    probe.setFrame(StashGeometryPolicy.appKitRect(fromQuartz: negative, primaryHeight: height), display: false)
+    expect(LiveWindowServer.wait {
+        guard let observed = StashSurface.windowBounds(windowID: wid, pid: pid) else { return false }
+        return WindowRecoveryPolicy.framesMatch(observed, negative)
+            && WindowRecoveryPolicy.framesMatch(StashGeometryPolicy.cgRect(fromAppKit: probe.frame,
+                                                                          primaryHeight: height), observed)
+    }, "WindowServer reports negative Quartz X and Y after real AppKit placement")
+}
+
+@MainActor private func checkClampedFallbackPersistence(at url: URL,
+                                                        expect: @escaping (Bool, String) -> Void) {
+    do {
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let alphaStore: [String: Any] = [
+            "version": 4,
+            "globalDefaults": [
+                "fallbackToMinimizeWhenClamped": false,
+                "motion": "nudge"
+            ]
+        ]
+        try JSONSerialization.data(withJSONObject: alphaStore).write(to: url, options: .atomic)
+    } catch {
+        expect(false, "failed to seed pre-fix alpha store fixture")
+        return
+    }
+    let repo = SettingsRepository(at: url)
+    expect(repo.document.globalDefaults.fallbackToMinimizeWhenClamped == true
+        && repo.document.globalDefaults.motion == .nudge,
+           "early opt-in alpha fallbackToMinimizeWhenClamped=false does not poison the default-on preference")
+    expect(repo.update { $0.globalDefaults.fallbackToMinimizeWhenClamped = false },
+           "explicitly disabling clamped minimize fallback persists cleanly")
+    expect(SettingsRepository(at: url).document.globalDefaults.fallbackToMinimizeWhenClamped == false,
+           "explicitly disabled clamped minimize fallback reloads as false")
+    expect(repo.update { $0.globalDefaults.fallbackToMinimizeWhenClamped = true }
+        && SettingsRepository(at: url).document.globalDefaults.fallbackToMinimizeWhenClamped == true,
+           "re-enabling clamped minimize fallback reloads as true")
 }

@@ -46,9 +46,9 @@ public enum RescueMatching {
         allowRecordedNumberMatch: Bool = true,
         inventoryIsComplete: Bool = true
     ) -> Verdict {
-        if allowRecordedNumberMatch,
-           let kept = candidates.first(where: { $0.windowID == recordedNumber }), let windowID = kept.windowID {
-            return .matched(windowID)
+        if allowRecordedNumberMatch {
+            let exact = candidates.filter { $0.windowID == recordedNumber }
+            if !exact.isEmpty { return exact.count == 1 ? .matched(recordedNumber) : .unresolved }
         }
 
         guard inventoryIsComplete else { return .unresolved }
@@ -61,17 +61,32 @@ public enum RescueMatching {
         let plausible = candidates.filter { candidate in
             candidate.windowID != nil && resemblesRecordedWindow(frame: candidate.frame, record: record)
         }
-        guard plausible.count == 1, let windowID = plausible[0].windowID else {
+        guard plausible.count == 1, let windowID = plausible[0].windowID,
+              candidates.filter({ $0.windowID == windowID }).count == 1 else {
             return .unresolved
         }
         return .matched(windowID)
     }
 
+    public enum ProcessIdentity { case original, gone, unknown }
+
+    /// Only a confirmed departure admits a geometric search in a relaunched app.
+    /// A missing launch date is not evidence that the original process left.
+    public static func processIdentity(
+        exists: Bool?, terminated: Bool, bundleMatches: Bool?, launchedAt: Date?, recordedAt: Date
+    ) -> ProcessIdentity {
+        if WindowRecoveryPolicy.processConfirmedGone(exists: exists, terminated: terminated,
+            bundleMatches: bundleMatches, launchMatches: launchedAt.map { $0 <= recordedAt }) {
+            return .gone
+        }
+        return bundleMatches == true && launchedAt != nil ? .original : .unknown
+    }
+
     public static func recordedProcessIsStillSame(
         bundleMatches: Bool, launchedAt: Date?, recordedAt: Date
     ) -> Bool {
-        guard bundleMatches, let launchedAt else { return false }
-        return launchedAt <= recordedAt
+        processIdentity(exists: nil, terminated: false, bundleMatches: bundleMatches,
+                        launchedAt: launchedAt, recordedAt: recordedAt) == .original
     }
 
     /// A size-only AX write is not a restore. Drop the record only when the
@@ -147,6 +162,18 @@ public enum RescueMatching {
         return visible.width > 1 && visible.height > 1
             && visible.width >= min(frame.width, display.width) - 8
             && visible.height >= min(frame.height, display.height) - 8
+    }
+
+    /// A usable AX frame cannot overrule a WindowServer frame still parked
+    /// off screen. If both are published they must agree on a usable display.
+    public static func hasOpaqueLanding(
+        axFrame: CGRect?, surfaceFrame: CGRect?, alpha: Float?, displays: [DisplayGeometry]
+    ) -> Bool {
+        guard let axFrame, let alpha, (0.99...1).contains(alpha) else { return false }
+        return displays.contains { display in
+            hasUsablePlacement(axFrame, on: display.visibleFrame)
+                && (surfaceFrame.map { hasUsablePlacement($0, on: display.visibleFrame) } ?? true)
+        }
     }
 
     /// Kept as the value type threading recorded facts through the match.

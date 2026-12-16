@@ -54,9 +54,13 @@ public enum PinControlPolicy {
         windowAppKit: CGRect,
         screenAppKit: CGRect
     ) -> PinControlFrames {
+        // An oversized or partly off-screen window can have its real
+        // corner on a neighboring display. Anchor to the visible corner.
+        let visible = windowAppKit.intersection(screenAppKit)
+        let anchor = visible.isEmpty ? windowAppKit : visible
         let preferred = preferredSide(for: edge)
-        let fitsLeft = clearsOnLeft(windowAppKit, screen: screenAppKit)
-        let fitsRight = clearsOnRight(windowAppKit, screen: screenAppKit)
+        let fitsLeft = clearsOnLeft(anchor, screen: screenAppKit)
+        let fitsRight = clearsOnRight(anchor, screen: screenAppKit)
         let side: DisplayEdge
         switch preferred {
         case .left:
@@ -66,16 +70,16 @@ public enum PinControlPolicy {
         }
 
         // Parked slot: half the disc buried in the window edge at the top.
-        let restingY = windowAppKit.maxY - buttonSize - topInset
+        let restingY = anchor.maxY - buttonSize - topInset
         let buriedDepth = buttonSize * hiddenEmbedFraction
         let slotX: CGFloat
         let placedX: CGFloat
         if side == .right {
-            slotX = windowAppKit.maxX - buriedDepth
-            placedX = windowAppKit.maxX + sideGap
+            slotX = anchor.maxX - buriedDepth
+            placedX = anchor.maxX + sideGap
         } else {
-            slotX = windowAppKit.minX - buttonSize + buriedDepth
-            placedX = windowAppKit.minX - sideGap - buttonSize
+            slotX = anchor.minX - buttonSize + buriedDepth
+            placedX = anchor.minX - sideGap - buttonSize
         }
 
         // Keep the placed slot on screen when the window abuts an edge.
@@ -88,7 +92,11 @@ public enum PinControlPolicy {
             screenAppKit.maxY - buttonSize - minEdgePadding
         )
         let placed = CGRect(x: placedXClamped, y: placedYClamped, width: buttonSize, height: buttonSize)
-        let parked = CGRect(x: slotX, y: restingY, width: buttonSize, height: buttonSize)
+        let parked = CGRect(
+            x: min(max(slotX, screenAppKit.minX), screenAppKit.maxX - buttonSize),
+            y: min(max(restingY, screenAppKit.minY), screenAppKit.maxY - buttonSize),
+            width: buttonSize, height: buttonSize
+        )
 
         // The pointer's welcome mat: the travel corridor between parked and
         // placed, grown by the reach on every side.
@@ -102,15 +110,15 @@ public enum PinControlPolicy {
         let triggerRect: CGRect
         if side == .right {
             triggerRect = CGRect(
-                x: windowAppKit.maxX - cornerSpan,
-                y: windowAppKit.maxY - cornerSpan,
+                x: anchor.maxX - cornerSpan,
+                y: anchor.maxY - cornerSpan,
                 width: cornerSpan,
                 height: cornerSpan
             )
         } else {
             triggerRect = CGRect(
-                x: windowAppKit.minX,
-                y: windowAppKit.maxY - cornerSpan,
+                x: anchor.minX,
+                y: anchor.maxY - cornerSpan,
                 width: cornerSpan,
                 height: cornerSpan
             )
@@ -119,8 +127,8 @@ public enum PinControlPolicy {
         return PinControlFrames(
             buttonFrame: placed,
             hiddenFrame: parked,
-            triggerRect: triggerRect,
-            safeRect: corridor
+            triggerRect: triggerRect.intersection(screenAppKit),
+            safeRect: corridor.intersection(screenAppKit)
         )
     }
 

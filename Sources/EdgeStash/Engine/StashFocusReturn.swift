@@ -2,6 +2,22 @@ import AppKit
 import ApplicationServices
 import EdgeStashLogic
 
+/// One foreground choice per engine. The identity of this object also
+/// invalidates any delayed readback when the next command takes over.
+final class RevealFocusClaim {
+    let sessionID: String
+    let binding: UInt
+    let issuedAt: TimeInterval
+    let front: NSRunningApplication?
+
+    init(session: StashSession, front: NSRunningApplication?) {
+        sessionID = session.mergeID
+        binding = session.windowBindingGeneration
+        issuedAt = session.services.clock.uptime
+        self.front = front
+    }
+}
+
 /// Each stash owns its return target. The workspace observation is shared so a
 /// Dock activation that arrived before the reveal still has a previous app.
 final class StashFocusReturn {

@@ -76,12 +76,7 @@ final class DisplaySpaceTransport {
         )
         switch preparation {
         case .reveal:
-            let currentSpaceID = ESCurrentSpaceForDisplay(displayID)
-            guard SpaceChangePolicy.mayCommitSeamReveal(
-                targetSpaceID: targetSpaceID,
-                currentDisplaySpaceID: currentSpaceID,
-                membershipConfirmed: true
-            ) else {
+            guard self.availability(for: displayID) == availability else {
                 completion(.failure(.destinationChanged))
                 return
             }
@@ -89,6 +84,11 @@ final class DisplaySpaceTransport {
         case .refuse:
             completion(.failure(.membershipUnreadable))
         case .migrate:
+            guard self.availability(for: displayID) == availability else {
+                completion(.failure(.destinationChanged))
+                return
+            }
+            let deadline = ProcessInfo.processInfo.systemUptime + Self.confirmationTimeout
             guard ESMoveWindowToSpace(windowID, targetSpaceID) else {
                 completion(.failure(.moveRejected))
                 return
@@ -97,7 +97,7 @@ final class DisplaySpaceTransport {
                 windowID: windowID,
                 displayID: displayID,
                 targetSpaceID: targetSpaceID,
-                deadline: ProcessInfo.processInfo.systemUptime + Self.confirmationTimeout,
+                deadline: deadline,
                 completion: completion
             )
         }
@@ -111,26 +111,24 @@ final class DisplaySpaceTransport {
         completion: @escaping (Result<UInt64, DisplaySpacePreparationError>) -> Void
     ) {
         let membership = ESWindowSpaceMembership(windowID, targetSpaceID)
-        let currentSpaceID = ESCurrentSpaceForDisplay(displayID)
-        if SpaceChangePolicy.mayCommitSeamReveal(
-            targetSpaceID: targetSpaceID,
-            currentDisplaySpaceID: currentSpaceID,
-            membershipConfirmed: membership == 1
+        switch SpaceChangePolicy.moveReadback(
+            target: targetSpaceID, availability: availability(for: displayID),
+            membership: membership < 0 ? nil : membership == 1,
+            now: ProcessInfo.processInfo.systemUptime, deadline: deadline
         ) {
+        case .confirmed:
             completion(.success(targetSpaceID))
             return
-        }
-        guard currentSpaceID == targetSpaceID else {
+        case .destinationChanged:
             completion(.failure(.destinationChanged))
             return
-        }
-        guard membership == 0 else {
+        case .membershipUnreadable:
             completion(.failure(.membershipUnreadable))
             return
-        }
-        guard ProcessInfo.processInfo.systemUptime < deadline else {
+        case .timedOut:
             completion(.failure(.confirmationTimedOut))
             return
+        case .waiting: break
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.pollInterval) { [weak self] in
             self?.pollForConfirmation(

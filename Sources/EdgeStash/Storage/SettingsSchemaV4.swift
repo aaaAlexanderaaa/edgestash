@@ -23,6 +23,14 @@ struct GlobalStashDefaults: Codable, Equatable {
     var gateSpanY: CGFloat = 60
     var decoratesSlides = true
     var mergesStrips = true
+    var fallbackToMinimizeWhenClamped = true
+
+    private enum CodingKeys: String, CodingKey {
+        case material, tint, motion, sides, hoverMode, revealDelayMS, gateSpanX, gateSpanY
+        case decoratesSlides, mergesStrips
+        // Distinct key from early opt-in alpha builds that persisted `false` by default.
+        case fallbackToMinimizeWhenClamped = "minimizeClampedOuterWindows"
+    }
 
     init() {}
 
@@ -42,6 +50,7 @@ struct GlobalStashDefaults: Codable, Equatable {
         gateSpanY = max(0, min(500, fields.optional(CGFloat.self, forKey: .gateSpanY, onDamage: onDamage) ?? gateSpanY))
         decoratesSlides = fields.optional(Bool.self, forKey: .decoratesSlides, onDamage: onDamage) ?? decoratesSlides
         mergesStrips = fields.optional(Bool.self, forKey: .mergesStrips, onDamage: onDamage) ?? mergesStrips
+        fallbackToMinimizeWhenClamped = fields.optional(Bool.self, forKey: .fallbackToMinimizeWhenClamped, onDamage: onDamage) ?? fallbackToMinimizeWhenClamped
     }
 }
 

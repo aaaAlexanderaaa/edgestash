@@ -40,4 +40,17 @@ func runShakeGestureTests(_ expect: (Bool, String) -> Void) {
     p.end()
     p.begin(x: 0, at: 1.4)
     expect(stroke(1.4), "a new deliberate shake can trigger after cooldown")
+
+    var lagged = ShakeGesturePolicy()
+    lagged.begin(x: 0, at: 0)
+    let unverified = pattern.enumerated().map { index, x in
+        lagged.sample(x: x, at: fast[index + 1], windowMoved: false)
+    }
+    expect(!unverified.contains(true), "an unconfirmed window cannot claim a shake or consume its cooldown")
+    lagged.begin(x: 0, at: 0.4)
+    let verified = pattern.enumerated().map { index, x in
+        lagged.sample(x: x, at: 0.4 + fast[index + 1], windowMoved: index > 0)
+    }
+    expect(verified == [false, false, false, true],
+           "a delayed first window frame does not erase the first stroke of a real drag")
 }

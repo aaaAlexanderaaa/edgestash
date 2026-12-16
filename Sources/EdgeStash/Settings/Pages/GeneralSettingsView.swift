@@ -65,6 +65,16 @@ struct GeneralSettingsView: View {
                     .help(L10n.systemEffectsNote)
                 Toggle(L10n.systemMergedStrip, isOn: model.setting(\.mergesStrips)).toggleStyle(.switch)
                     .help(L10n.systemMergedStripNote)
+                VStack(alignment: .leading, spacing: 4) {
+                    Toggle(L10n.text("general.fallbackMinimizeClamped"),
+                           isOn: model.setting(\.fallbackToMinimizeWhenClamped))
+                        .toggleStyle(.switch)
+                        .disabled(!DisplaySpaceTransport.shared.isAvailable)
+                    Text(DisplaySpaceTransport.shared.isAvailable
+                         ? L10n.text("general.fallbackMinimizeClampedNote")
+                         : L10n.text("general.fallbackMinimizeClampedUnavailable"))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
             }
             GeneralSystemCard(hasAccess: access.state != .permissionRequired)
         }

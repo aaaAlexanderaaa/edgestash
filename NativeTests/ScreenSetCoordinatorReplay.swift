@@ -15,6 +15,7 @@ struct LaneReplay {
             release.wait()
         })
         precondition(entered.wait(timeout: .now() + 2) == .success)
+        precondition(lanes.hasPendingWork(pid: pid + 1) && !lanes.hasPendingWork(pid: pid + 2))
         precondition(lanes.enqueue(pid: pid + 1, priority: .interactive) { next.signal() })
         precondition(!lanes.enqueue(pid: pid + 1, priority: .discovery) { fatalError("Discovery exceeded its budget") })
         precondition(lanes.enqueue(pid: pid + 2, priority: .discovery) { other.signal() })
@@ -32,7 +33,22 @@ struct LaneReplay {
         precondition(crossPID.wait(timeout: .now() + 2) == .success)
         let ownHandle = AXUIElementCreateApplication(pid)
         precondition(!lanes.access(ownHandle, unavailable: false) { true })
-        print("AX lane replay passed: independent PIDs, same-PID serialization, load bound, own PID refusal")
+        // Result handlers may schedule the next registration or issue control
+        // immediately. Neither must race a still-reserved discovery slot.
+        let handoff = AXProcessLanes { _, _ in .success }
+        var delivered = false
+        precondition(handoff.enqueue(pid: pid + 2, priority: .discovery, onMain: { value in
+            precondition(Thread.isMainThread && value == 42)
+            precondition(!handoff.hasPendingWork(pid: pid + 2))
+            precondition(handoff.access(foreignHandle, unavailable: false) { true })
+            delivered = true
+        }) { 42 })
+        let deadline = Date(timeIntervalSinceNow: 1)
+        while !delivered && Date() < deadline {
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.001))
+        }
+        precondition(delivered)
+        print("AX lane replay passed: independent PIDs, same-PID serialization, load bound, own PID refusal, main handoff")
     }
 }
 #else
@@ -64,6 +80,14 @@ final class ScreenSetStore {
 enum StashDiagnostics {
     static let isEnabled = false
     static func record(_ event: String, _ fields: [String: Any]) {}
+    static func recordFailure(
+        category: FailureDiagnosticCategory,
+        event: String,
+        reason: String,
+        appBundleID: String? = nil,
+        details: [String: String] = [:],
+        throttleKey: String? = nil
+    ) {}
 }
 
 enum ScreenSetApplicationResult: Equatable { case succeeded, waitingForControl, waitingForPersistence, blockedSpace, failed }
@@ -94,6 +118,10 @@ final class StashSession {
     var needsScreenSetRepair = false
     var awaitingWindowControl = false
     var usingSharedMinimize = false
+    var minimizeReleaseAttempted = false
+    var ownsWindowPresentation: Bool { usingSharedMinimize || idleVisibilityReconcilable }
+    var idleVisibilityReconcilable = false
+    var idleReconciles = 0
     var restoreFrame: CGRect? = CGRect(x: 80, y: 80, width: 640, height: 480)
     var rescueDisplayFrame: CGRect? = CGRect(x: 0, y: 0, width: 1920, height: 1080)
     var outcome: ScreenSetApplicationResult = .succeeded
@@ -114,6 +142,16 @@ final class StashSession {
     }
 
     func prepareForScreenSetChange() {}
+    @discardableResult
+    func reconcileIdleVisibilityDebt(retireTemporary: Bool = true, desktop: RescueDesktop? = nil) -> Bool {
+        idleReconciles += 1
+        if idleVisibilityReconcilable {
+            usingSharedMinimize = false
+            idleVisibilityReconcilable = false
+            return true
+        }
+        return false
+    }
     func shutdown(event: SessionLifecyclePolicy.Event) {
         shutdowns += 1
         screenSetSlot = nil
@@ -596,6 +634,32 @@ struct AdapterReplay {
             check(incCoordinator.replayPending.contains(where: { $0.key == allSlots[0].key }),
                   "quiet increment preserves surviving-display pending retries")
             incCoordinator.invalidate()
+            reliabilityTimelines += 1
+
+            // Rebinding reconciles debt but cannot manufacture a new release attempt.
+            DisplayCatalog.show([displays[0]])
+            let debtSession = StashSession(allSlots[0], managed: false)
+            debtSession.usingSharedMinimize = true
+            debtSession.idleVisibilityReconcilable = true
+            let debtCoordinator = ScreenSetCoordinator()
+            debtCoordinator.captureReplayBaseline([debtSession])
+            debtCoordinator.controlBecameReady(debtSession)
+            check(debtSession.idleReconciles == 1 && !debtSession.usingSharedMinimize && debtSession.shutdowns == 0,
+                  "controlBecameReady reconciles idle visibility debt when window is already visible without forcing shutdown")
+            debtSession.usingSharedMinimize = true
+            debtSession.idleVisibilityReconcilable = false
+            debtSession.minimizeReleaseAttempted = true
+            for _ in 0..<3 { debtCoordinator.controlBecameReady(debtSession) }
+            check(debtSession.idleReconciles == 4 && debtSession.usingSharedMinimize && debtSession.shutdowns == 0,
+                  "repeated rebinds leave an unconfirmed release outstanding without new inverse writes")
+            debtSession.pendingVisibleFallbackOrigin = CGPoint(x: 42, y: 64)
+            debtCoordinator.environmentGate.state.isQuiet = true
+            debtCoordinator.controlBecameReady(debtSession)
+            check(debtSession.pendingVisibleFallbackOrigin != nil, "rebind cannot touch a frozen desktop")
+            debtCoordinator.environmentGate.state.isQuiet = false
+            debtCoordinator.controlBecameReady(debtSession)
+            check(debtSession.pendingVisibleFallbackOrigin == nil, "a pending first landing resumes after rebind")
+            debtCoordinator.invalidate()
             reliabilityTimelines += 1
         }
         if !failures.isEmpty {

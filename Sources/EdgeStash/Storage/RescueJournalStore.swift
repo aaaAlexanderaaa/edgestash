@@ -78,18 +78,26 @@ final class RescueJournalStore: ObservableObject {
     }
 
     @discardableResult
-    func upsert(_ dossier: RescueDossier) -> Bool {
+    func upsert(_ dossier: RescueDossier, replacing expected: RescueDossier? = nil) -> Bool {
         let previous = records
         var next = previous
-        if let i = next.firstIndex(where: { $0.subject.processID == dossier.subject.processID
-            && $0.subject.windowNumber == dossier.subject.windowNumber }) { next[i] = dossier }
-        else { next.append(dossier) }
+        if let expected {
+            guard expected.subject == dossier.subject, let i = next.firstIndex(of: expected) else { return false }
+            next[i] = dossier
+        } else if !next.contains(dossier) {
+            next.append(dossier)
+        }
         return saveRescues(next, replacing: previous)
     }
 
-    func remove(processID: pid_t, windowNumber: UInt32) {
+    /// A delayed completion may retire only its own acknowledged record.
+    /// The same PID/window numbers can belong to a later process.
+    @discardableResult
+    func remove(_ expected: RescueDossier) -> Bool {
         let previous = records
-        let next = previous.filter { $0.subject.processID != processID || $0.subject.windowNumber != windowNumber }
-        if next != previous { saveRescues(next, replacing: previous) }
+        guard let index = previous.firstIndex(of: expected) else { return false }
+        var next = previous
+        next.remove(at: index)
+        return saveRescues(next, replacing: previous)
     }
 }

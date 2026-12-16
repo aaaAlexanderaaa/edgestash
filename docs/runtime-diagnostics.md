@@ -1,4 +1,57 @@
-# Window operations and recovery: diagnostic Release builds
+# Window operations, failure diagnostics, and recovery
+
+## Always-on Failure Diagnostics (in-memory ring buffer)
+
+EdgeStash maintains an always-on, fixed-capacity (512 entries) in-memory ring
+buffer for failure and graceful-fallback events with zero routine disk I/O.
+Records contain structured timestamps, category, event name, reason, optional
+app bundle identifier, and sanitized numeric/enum metadata. Window titles,
+document names, session aliases, keystrokes, and pixel data are never stored.
+
+Under **Settings → Labs → Diagnostics → Failure Diagnostics**, the owner can:
+
+- View the recent failure count and latest incident summary.
+- **Export Failure Report…** as a local Markdown file (with an optional
+  **Anonymize app IDs** toggle that replaces bundle identifiers with stable
+  opaque labels inside the exported report).
+- **Clear** the in-memory ring buffer.
+- Toggle **Timed file logging (15 min)** to enable the local rotating
+  `~/Library/Logs/EdgeStash/runtime.jsonl` writer in an ordinary Release build
+  for 15 minutes; the writer flushes and stops automatically when the timer
+  expires or when turned off.
+
+### Failure diagnostic categories
+
+| Category | Meaning |
+|---|---|
+| `captureRejected` | Window capture refused (ineligible role, fullscreen, unreadable frame, already managed, or disallowed edge). |
+| `shortcutFailed` | Global/app hotkey registration failure, empty target, or capture refusal on shortcut dispatch. |
+| `outerParkRejected` | Exposed outer-edge collapse failed placement, bled onto a neighbor display, failed alpha write, or clamped beyond tolerance without fallback. |
+| `outerParkFallbackMinimize` | An exposed edge selected INV-9 minimization after a clamp or refused park. Check the subsequent minimize confirmation for the result. |
+| `seamRevealFailed` | Display-anchored seam reveal refused or cancelled (Space unavailable, full-screen Space, move timeout, or commit rollback). |
+| `axError` | Accessibility attribute/action failure beyond normal absent-attribute checks. |
+| `axLaneBusy` | Main-thread interactive AX request rejected because the target PID's AX lane already had work in flight. |
+| `inputMonitorDegraded` | Event tap disabled by timeout or system and fell back to secondary monitor. |
+| `recoveryFailed` | Post-write recovery confirmation expired or restoration retries exhausted. |
+| `persistenceFailed` | Settings or rescue journal write/read failure. |
+
+## Reading 0.2.4-alpha (20) failures
+
+- `outer-park-observed` compares AX with the same window number and PID
+  from WindowServer. A zero or stale rectangle can mean publication is
+  still pending. `alphaSet=true` is an acknowledgement, not opacity evidence.
+  A 40pt lip with observed alpha 1 is visible. A fully offscreen frame with
+  alpha 1 can still be safely parked. `lateClamp` and `recovery` identify
+  subsequent fallback paths. The rail stays an outer strip in all three.
+- Compare `ax.lane-busy` (local contention) with `ax.failure` and
+  `axError_-25204` (a native operation did not complete). Do not infer a
+  dead window from either. An empty membership result is unknown, not proof
+  of another Space. A delayed placement is checked without repeating it.
+- The rescue count is a count of unresolved records, not necessarily closed
+  windows. A matching sibling does not replace a missing original. Delayed
+  restoration, unreadable geometry or a changed journal can retain a record.
+
+## Diagnostic Release builds and rotating JSONL logs
 
 Version 0.1.13 (14) retains explicit local diagnostics in the optimized Release
 package. `blockedSpace` means environment recovery was refused by the current
@@ -6,7 +59,9 @@ Space safety gate. The window stays minimized, preserves its original expanded
 or pinned recovery intent, and uses the existing bounded retry budget. It cannot
 bypass refusal through a deminimized desktop fallback. Completing Space
 preparation resumes that same budget without adding a background polling clock.
-Physical macOS 27 multi-display wake and WindowServer acceptance remain open.
+The native gate exercises WindowServer with real helper windows. It reports
+missing Accessibility or display conditions separately. Physical mixed-display
+sleep and wake still need a Mac with the corresponding layout.
 
 ## Reconstructing a 0.1.13 operation
 
@@ -103,17 +158,19 @@ A missing log entry can also result from log rotation or write failure.
 | `session.control-wait` / `session.binding-check` / `session.control-rebound` | Unavailable reference, enumeration success/failure/completeness, exact candidate count, server ownership, previous/current process launch time, waiting, and rebinding. |
 | `session.stale-ax-callback` | Rejected notification from an old binding or environment; snapshots also include binding/lifecycle generations. |
 | `session.recovery-observed` / `session.recovery-unchanged` | Pre-write frame/minimized/alpha, computed versus effective Route A presentation, and healthy windows that need no placement write. |
-| `session.recovery-readback` / `session.outer-park-observed` | Post-write readback confirmation (`waiting`, `confirmed`, `expired`), expected/observed frames, and `visibleOverlap` (0pt confirms offscreen occlusion; clamped lips confirm after acknowledged zero-alpha write). |
+| `session.recovery-readback` / `session.outer-park-observed` | Post-write confirmation, observed alpha and `visibleOverlap`. A clamped lip requires both a successful write and measured opacity at or below 0.01. |
 | `session.minimize-confirmation` / `session.minimize-release-confirmation` / `session.seam-deminimize-confirmation` | Delayed capture confirmation, async seam deminimize confirmation (`seamRevealPending`), and settled cancellation of an unconfirmed hide. |
 | `session.external-geometry` | Observed frame, minimized state and geometry decision. `ignore` prevents minimized bounds from overwriting the saved desktop location. |
-| `session.seam-prepare-failed` / `session.seam-reveal-failed` | Exact preparation refusal and resulting availability for a named reveal. |
+| `session.seam-prepare-failed` / `session.seam-reveal-failed` | Exact preparation refusal, failure stage (`displayUnresolved`, `spaceNotReady`, `prepare:*`, `commitKeptMinimized`, `deminimizeExpired`, `finishKeptMinimized`, `alreadyDeminimizedSetFrameFailed`, `revealPlacementFailed`), readback state, and resulting availability for a named reveal. |
 | `session.seam-commit-failed` / `session.seam-frame-rejected` | Commit stage, target display/Space, and expected versus observed frame. Separates deminimization failure, frame mismatch, changed destination, and failed compensation. Added in 0.1.11. |
 | `session.restore-result` / `session.refresh-result` / `session.retry-result` | `succeeded`, `waitingForControl`, `waitingForPersistence`, `blockedSpace`, or `failed`; `remainingAttempts` is the remaining write budget and becomes -1 after successful queue removal. |
 | `session.scatter-fallback` / `session.fallback-waits-for-control` | Visible desktop fallback or deferral until a verified binding; intent is distinct from idle appearance. |
 | `session.recovery-exhausted` | Initial recovery plus three retries failed; automatic writes stop while the original target remains. Space/persistence refusal retains its existing presentation rather than forcing desktop fallback. |
 | `session.shutdown` / `session.shutdown-result` / `memory.forget` | Actual release reason, visibility restoration result, and whether memory was removed. |
 | `session.leave-gate` / `session.auto-collapse` | Changes in automatic-collapse guards and attempts; the 0.1-second observer does not log every tick. |
-| `shortcut.*` | Idle/collapsed/expanded counts at the gesture and whether an idle window was captured again. |
+| `shortcut.*` | Idle/collapsed/expanded counts at the gesture, registration failure status, and whether an idle window was captured again. |
+| `session.outer-park-fallback` / `session.outer-park-rejected` | Clamped outer-edge failure reason (`frameUnreadable`, `alphaWriteFailed`, `alphaIneffective`, `clampedBeyondTolerance`, `bledOntoNeighbor`), observed/expected frames, observed alpha, visible overlap, and whether INV-9 minimize fallback ran. |
+| `ax.lane-busy` / `input.monitor-degraded` | Contended main-thread AX lane drops and event-tap fallback transitions. |
 | `engine.trust-lost` / `engine.start` / `app.start` / `app.stop` | Permission suspension/recovery and app lifecycle events. |
 
 `ax.slow` records calls longer than 0.25 seconds; it changes logging, not the AX

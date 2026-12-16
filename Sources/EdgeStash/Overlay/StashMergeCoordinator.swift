@@ -112,7 +112,7 @@ final class StashMergeCoordinator {
             groupSessions[key] = Dictionary(uniqueKeysWithValues: group.members.compactMap { member in
                 lookup[member.id].map { (member.id, $0) }
             })
-            if group.members.contains(where: { $0.presentation == .systemMinimize }) {
+            if group.members.contains(where: { $0.railKind == .seamBeacon }) {
                 approachGroups.insert(key)
             } else {
                 approachGroups.remove(key)
@@ -122,13 +122,16 @@ final class StashMergeCoordinator {
                 // Cache geometry, not momentary button/busy admission. Mouse-up
                 // must not need a five-second reconcile to recover this band.
                 guard let session = lookup[slot.id], session.isCollapsed,
-                      session.presentation == .systemMinimize, session.canBeginSeamReveal,
+                      session.railKind == .seamBeacon, session.canBeginSeamReveal,
                       let displayID = session.displayID else { return nil }
                 let desktop = slot.slotRect.offsetBy(dx: presented.windowFrame.minX, dy: presented.windowFrame.minY)
+                let top = index == presented.segments.count - 1 ? presented.windowFrame.maxY : desktop.maxY
+                let bottom = index == 0 ? presented.windowFrame.minY : desktop.minY
+                // AppKit slots include their bottom, not their top. Keep
+                // that same owner at a divider after reversing the Y axis.
                 return SeamApproachSegment(
                     id: slot.id, displayID: displayID, edge: group.edge,
-                    minY: primaryHeight - desktop.maxY - (index == presented.segments.count - 1 ? MergeGroupPolicy.hitPad : 0),
-                    maxY: primaryHeight - desktop.minY + (index == 0 ? MergeGroupPolicy.hitPad : 0)
+                    minY: (primaryHeight - top).nextUp, maxY: primaryHeight - bottom
                 )
             }
             func segments(_ slots: [MergeSegmentLayout]) -> [StashMergeSegmentModel] {
@@ -140,7 +143,7 @@ final class StashMergeCoordinator {
                         material: Preferences.shared.appearance(for: session.bundleID).resolvedMaterial,
                         title: member.title, icon: session.applicationIcon,
                         slotRect: slot.slotRect,
-                        kind: session.presentation == .systemMinimize ? .seamBeacon : .outerStrip
+                        kind: member.railKind
                     )
                 }
             }
@@ -201,7 +204,7 @@ final class StashMergeCoordinator {
             let panelTarget = overlays[key]?.strip.segmentAtPointer()
             let selected: ObjectIdentifier?
             if let panelTarget, let session = session(panelTarget, in: lookup),
-               !(session.isCollapsed && session.presentation == .systemMinimize) {
+               !(session.isCollapsed && session.railKind == .seamBeacon) {
                 selected = panelTarget
             } else {
                 selected = target

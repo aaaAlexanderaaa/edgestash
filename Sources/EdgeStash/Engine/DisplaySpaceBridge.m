@@ -103,14 +103,18 @@ int32_t ESWindowSpaceMembership(uint32_t windowID, uint64_t spaceID) {
     CFRelease(windows);
     if (!result) return -1;
 
-    int32_t membership = 0;
+    // SkyLight also returns a non-nil empty list for an unregistered or
+    // vanished window. Only a positive Space id proves non-membership.
+    int32_t membership = -1;
     CFIndex count = CFArrayGetCount(result);
     for (CFIndex index = 0; index < count; index++) {
         CFTypeRef item = CFArrayGetValueAtIndex(result, index);
         if (!item || CFGetTypeID(item) != CFNumberGetTypeID()) continue;
-        uint64_t candidate = 0;
-        if (CFNumberGetValue((CFNumberRef)item, kCFNumberSInt64Type, &candidate) &&
-            candidate == spaceID) {
+        int64_t candidate = 0;
+        if (!CFNumberGetValue((CFNumberRef)item, kCFNumberSInt64Type, &candidate) ||
+            candidate <= 0) continue;
+        membership = 0;
+        if ((uint64_t)candidate == spaceID) {
             membership = 1;
             break;
         }

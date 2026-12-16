@@ -29,6 +29,12 @@ func runScreenSetMemoryTests(_ expect: (Bool, String) -> Void) {
         let lower = slot(200, "A", edge: 2), upper = slot(201, "A", edge: 2)
         let lowerFrame = CGRect(x: 940, y: 550, width: 500, height: 300)
         let upperFrame = CGRect(x: 940, y: 50, width: 500, height: 200)
+        let acrossGap = DisplayGeometry(id: "far", frame: CGRect(x: 1830, y: 500, width: 1200, height: 800))
+        var gap = ScreenSetMemoryCoordinator(baseline: before)
+        let addedAcrossGap = gap.settle(on: ScreenSetObservation(displays: [owner, top, acrossGap]),
+            configurations: [], live: [lower, upper], windowFrames: [lower.key: lowerFrame, upper.key: upperFrame])
+        expect(addedAcrossGap.refreshReasons[lower.key] == .windowSegment && addedAcrossGap.refreshReasons[upper.key] == nil,
+               "a newly occupied parking rectangle refreshes only the affected window across a gap")
         for after in [ScreenSetObservation(displays: [owner, moved]), ScreenSetObservation(displays: [owner, top, added])] {
             var memory = ScreenSetMemoryCoordinator(baseline: before)
             let frames = [lower.key: lowerFrame, upper.key: upperFrame]

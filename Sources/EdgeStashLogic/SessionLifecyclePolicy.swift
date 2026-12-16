@@ -78,14 +78,16 @@ public enum SessionLifecyclePolicy {
         processStillRunning: Bool,
         windowConfirmedGone: Bool
     ) -> Event? {
-        if !stashActive, !isTemporary {
-            return .appDisabled
-        }
+        // Disable restores live windows. Death must win a simultaneous
+        // disable so a recycled number never receives those visibility writes.
         if !processStillRunning {
             return .appTerminated
         }
         if windowConfirmedGone {
             return .windowDestroyed
+        }
+        if !stashActive, !isTemporary {
+            return .appDisabled
         }
         return nil
     }

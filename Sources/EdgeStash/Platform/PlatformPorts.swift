@@ -38,45 +38,90 @@ protocol WindowControlPort {
     func focusedTopLevelRole(in app: AXUIElement) -> String?
     func attachedSheet(on window: AXUIElement) -> Bool?
     func readMetadata(_ element: AXUIElement, attribute: String) -> String?
-    func registerNotifications(_ requests: [AXNotificationRegistration])
+    func registerNotifications(_ requests: [AXNotificationRegistration], whileIdle: @escaping () -> Bool)
     func windowID(of element: AXUIElement) -> UInt32?
-    func raise(_ element: AXUIElement) -> Bool
+    func requestFocus(_ element: AXUIElement)
     func windowsResult(of element: AXUIElement) -> StashAXRead<[AXUIElement]>
-    func roleAlive(_ element: AXUIElement) -> AXError
+    func windowsForCapture(of element: AXUIElement) -> StashAXRead<[AXUIElement]>
+    func hasPendingAXWork(pid: pid_t) -> Bool
+    func deferWhileAXBusy(pid: pid_t, owner: AnyObject, _ work: @escaping () -> Void) -> Bool
+    /// No observation (the lane was busy) is distinct from a failed AX read.
+    func roleAlive(_ element: AXUIElement) -> AXError?
     func focusedWindow(of element: AXUIElement) -> AXUIElement?
-    func setBool(_ element: AXUIElement, _ attribute: String, _ flag: Bool) -> Bool
+    func focusedWindowForDiscovery(of element: AXUIElement) -> AXUIElement?
+    func windowIDResult(of element: AXUIElement, priority: AXProcessLanes.Priority) -> StashAXRead<UInt32>
+    func subroleResult(of element: AXUIElement, priority: AXProcessLanes.Priority) -> StashAXRead<String>
+    func frameResult(of element: AXUIElement, priority: AXProcessLanes.Priority) -> StashAXRead<CGRect>
+    func dockHit(in app: AXUIElement, point: CGPoint, classify: (String?, String?) -> StashDock.Hit?) -> StashDock.Hit?
 }
 
 extension WindowControlPort {
     func focusedTopLevelRole(in app: AXUIElement) -> String? { nil }
     func attachedSheet(on window: AXUIElement) -> Bool? { nil }
-    func registerNotifications(_ requests: [AXNotificationRegistration]) {}
+    func registerNotifications(_ requests: [AXNotificationRegistration], whileIdle: @escaping () -> Bool) {}
     func readMetadata(_ element: AXUIElement, attribute: String) -> String? { nil }
+    func windowsForCapture(of element: AXUIElement) -> StashAXRead<[AXUIElement]> { windowsResult(of: element) }
+    func hasPendingAXWork(pid: pid_t) -> Bool { false }
+    func deferWhileAXBusy(pid: pid_t, owner: AnyObject, _ work: @escaping () -> Void) -> Bool { false }
+    func focusedWindowForDiscovery(of element: AXUIElement) -> AXUIElement? { focusedWindow(of: element) }
+    func windowIDResult(of element: AXUIElement, priority: AXProcessLanes.Priority) -> StashAXRead<UInt32> {
+        windowID(of: element).map { .value($0) } ?? .failure(.noValue)
+    }
+    func subroleResult(of element: AXUIElement, priority: AXProcessLanes.Priority) -> StashAXRead<String> {
+        subrole(of: element).map { .value($0) } ?? .failure(.noValue)
+    }
+    func frameResult(of element: AXUIElement, priority: AXProcessLanes.Priority) -> StashAXRead<CGRect> {
+        frameResult(of: element)
+    }
+    func dockHit(in app: AXUIElement, point: CGPoint, classify: (String?, String?) -> StashDock.Hit?) -> StashDock.Hit? { nil }
 }
 
 struct LiveWindowControlPort: WindowControlPort {
     private let lanes: AXProcessLanes
-    init(lanes: AXProcessLanes = AXProcessLanes()) { self.lanes = lanes }
-    func registerNotifications(_ requests: [AXNotificationRegistration]) {
+    init(lanes: AXProcessLanes = AXProcessLanes()) {
+        self.lanes = lanes
+        if lanes.onIdleOnlyRejected == nil {
+            lanes.onIdleOnlyRejected = { pid in
+                let bundleID = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier
+                StashDiagnostics.recordFailure(
+                    category: .axLaneBusy,
+                    event: "ax.lane-busy",
+                    reason: "mainThreadRejectedWhileLaneBusy",
+                    appBundleID: bundleID,
+                    details: ["pid": "\(pid)"],
+                    throttleKey: "ax.lane-busy:\(pid)"
+                )
+            }
+        }
+    }
+    func registerNotifications(_ requests: [AXNotificationRegistration], whileIdle: @escaping () -> Bool = { true }) {
         let batch = requests.filter { $0.begin() }
-        guard let pid = batch.first?.pid else { return }
-        if !lanes.enqueue(pid: pid, priority: .discovery, {
-            for request in batch {
-                let observer = lanes.access(request.element, priority: .discovery, unavailable: nil as AXObserver?) {
-                    request.prepare()
-                }
-                DispatchQueue.main.async { request.finish(observer) }
+        for group in Dictionary(grouping: batch, by: \.pid).values {
+            registerNext(group[...], whileIdle: whileIdle)
+        }
+    }
+
+    private func registerNext(_ group: ArraySlice<AXNotificationRegistration>, whileIdle: @escaping () -> Bool) {
+        guard let request = group.first else { return }
+        let submitted = whileIdle() && lanes.enqueue(pid: request.pid, priority: .discovery, onMain: { result in
+            request.finish(result.observer)
+            // A stalled app must not consume another timeout for each of its windows.
+            if result.timedOut {
+                group.dropFirst().forEach { $0.finish(nil) }
+            } else {
+                registerNext(group.dropFirst(), whileIdle: whileIdle)
             }
         }) {
-            // A busy lane is retried by the next scan, never behind interactive work.
-            batch.forEach { $0.finish(nil) }
+            lanes.access(request.element, priority: .discovery, unavailable: AXNotificationRegistration.Preparation(),
+                         configurationFailure: { .init(timedOut: $0 == .cannotComplete) }) { request.prepare() }
         }
+        if !submitted { group.forEach { $0.finish(nil) } }
     }
     func frame(of element: AXUIElement) -> CGRect? {
         lanes.access(element, unavailable: nil) { StashAX.frame(of: element) }
     }
     func frameResult(of element: AXUIElement) -> StashAXRead<CGRect> {
-        lanes.access(element, priority: .discovery, unavailable: .failure(.cannotComplete)) { StashAX.frameResult(of: element) }
+        frameResult(of: element, priority: .discovery)
     }
     func applyFrame(_ element: AXUIElement, _ frame: CGRect) -> (sized: Bool, moved: Bool) {
         lanes.access(element, unavailable: (false, false)) {
@@ -90,10 +135,10 @@ struct LiveWindowControlPort: WindowControlPort {
         return result.sized && result.moved
     }
     func setPositionStatus(_ element: AXUIElement, _ origin: CGPoint) -> AXError {
-        lanes.access(element, unavailable: .cannotComplete) { StashAX.setPositionStatus(element, origin) }
+        lanes.access(element, priority: .animation, unavailable: .cannotComplete) { StashAX.setPositionStatus(element, origin) }
     }
     func setSize(_ element: AXUIElement, _ size: CGSize) -> Bool {
-        lanes.access(element, unavailable: false) { StashAX.setSize(element, size) }
+        lanes.access(element, priority: .animation, unavailable: false) { StashAX.setSize(element, size) }
     }
     func isMinimized(_ element: AXUIElement) -> Bool? {
         lanes.access(element, unavailable: nil) { StashAX.isMinimized(element) }
@@ -117,26 +162,30 @@ struct LiveWindowControlPort: WindowControlPort {
         lanes.access(element, unavailable: false) { StashAX.isStandardWindow(element) }
     }
     func windowID(of element: AXUIElement) -> UInt32? {
-        lanes.access(element, unavailable: nil) { StashAX.windowID(of: element) }
+        windowIDResult(of: element, priority: .interactive).value
     }
-    func raise(_ element: AXUIElement) -> Bool {
-        lanes.access(element, unavailable: false) { StashAX.raise(element) }
+    func requestFocus(_ element: AXUIElement) {
+        lanes.access(element, unavailable: ()) { StashAX.requestFocus(element) }
     }
     func windowsResult(of element: AXUIElement) -> StashAXRead<[AXUIElement]> {
         lanes.access(element, priority: .discovery, unavailable: .failure(.cannotComplete)) { StashAX.windowsResult(of: element) }
     }
-    func roleAlive(_ element: AXUIElement) -> AXError {
-        lanes.access(element, priority: .discovery, unavailable: .cannotComplete) { StashAX.roleAlive(element) }
+    func windowsForCapture(of element: AXUIElement) -> StashAXRead<[AXUIElement]> {
+        lanes.access(element, unavailable: .failure(.cannotComplete)) { StashAX.windowsResult(of: element) }
+    }
+    func hasPendingAXWork(pid: pid_t) -> Bool { lanes.hasPendingWork(pid: pid) }
+    func deferWhileAXBusy(pid: pid_t, owner: AnyObject, _ work: @escaping () -> Void) -> Bool {
+        lanes.deferIfBusy(pid: pid, owner: owner, work)
+    }
+    func roleAlive(_ element: AXUIElement) -> AXError? {
+        lanes.access(element, priority: .discovery, unavailable: nil,
+                     configurationFailure: { $0 }) { StashAX.roleAlive(element) }
     }
     func focusedTopLevelRole(in app: AXUIElement) -> String? {
         lanes.access(app, priority: .discovery, unavailable: nil) {
-            func element(_ value: CFTypeRef?) -> AXUIElement? {
-                guard let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
-                return (value as! AXUIElement)
-            }
-            guard let focused = element(StashAX.copy(app, kAXFocusedUIElementAttribute as String)) else { return nil }
+            guard let focused = StashAX.element(StashAX.copy(app, kAXFocusedUIElementAttribute as String)) else { return nil }
             return lanes.access(focused, priority: .discovery, unavailable: nil) {
-                guard let top = element(StashAX.copy(focused, kAXTopLevelUIElementAttribute as String)) else { return nil }
+                guard let top = StashAX.element(StashAX.copy(focused, kAXTopLevelUIElementAttribute as String)) else { return nil }
                 return lanes.access(top, priority: .discovery, unavailable: nil) {
                     StashAX.string(top, kAXRoleAttribute as String)
                 }
@@ -170,7 +219,7 @@ struct LiveWindowControlPort: WindowControlPort {
     }
 
     func subrole(of element: AXUIElement) -> String? {
-        lanes.access(element, priority: .discovery, unavailable: nil) { StashAX.string(element, kAXSubroleAttribute as String) }
+        subroleResult(of: element, priority: .discovery).value
     }
     func readMetadata(_ element: AXUIElement, attribute: String) -> String? {
         guard attribute == kAXTitleAttribute as String || attribute == kAXDocumentAttribute as String else { return nil }
@@ -183,8 +232,51 @@ struct LiveWindowControlPort: WindowControlPort {
     func focusedWindow(of element: AXUIElement) -> AXUIElement? {
         lanes.access(element, unavailable: nil) { StashAX.focusedWindow(of: element) }
     }
-    func setBool(_ element: AXUIElement, _ attribute: String, _ flag: Bool) -> Bool {
-        lanes.access(element, unavailable: false) { StashAX.setBool(element, attribute, flag) }
+    func focusedWindowForDiscovery(of element: AXUIElement) -> AXUIElement? {
+        lanes.access(element, priority: .discovery, unavailable: nil) { StashAX.focusedWindow(of: element) }
+    }
+    func windowIDResult(of element: AXUIElement, priority: AXProcessLanes.Priority) -> StashAXRead<UInt32> {
+        lanes.access(element, priority: priority, unavailable: .failure(.cannotComplete),
+                     configurationFailure: { .failure($0) }) { StashAX.windowIDResult(of: element) }
+    }
+    func subroleResult(of element: AXUIElement, priority: AXProcessLanes.Priority) -> StashAXRead<String> {
+        lanes.access(element, priority: priority, unavailable: .failure(.cannotComplete),
+                     configurationFailure: { .failure($0) }) {
+            switch StashAX.read(element, kAXSubroleAttribute as String) {
+            case let .failure(status): return .failure(status)
+            case let .value(value): return (value as? String).map { .value($0) } ?? .failure(.illegalArgument)
+            }
+        }
+    }
+    func frameResult(of element: AXUIElement, priority: AXProcessLanes.Priority) -> StashAXRead<CGRect> {
+        lanes.access(element, priority: priority, unavailable: .failure(.cannotComplete),
+                     configurationFailure: { .failure($0) }) { StashAX.frameResult(of: element) }
+    }
+    func dockHit(in app: AXUIElement, point: CGPoint,
+                 classify: (String?, String?) -> StashDock.Hit?) -> StashDock.Hit? {
+        lanes.access(app, unavailable: nil) {
+            var current: AXUIElement?
+            guard AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &current) == .success else {
+                return nil
+            }
+            for _ in 0..<8 {
+                guard let node = current else { break }
+                current = nil
+                // Configure each concrete handle and never follow a reference
+                // to a different process returned by hit testing.
+                let hit: StashDock.Hit? = lanes.access(node, unavailable: nil) {
+                    let role = StashAX.read(node, kAXSubroleAttribute as String)
+                    guard !StashAX.transportFailed(role.status) else { return nil }
+                    let title = StashAX.read(node, kAXTitleAttribute as String)
+                    guard !StashAX.transportFailed(title.status) else { return nil }
+                    if let hit = classify(role.value as? String, title.value as? String) { return hit }
+                    current = StashAX.parent(of: node)
+                    return nil
+                }
+                if let hit { return hit }
+            }
+            return nil
+        }
     }
 }
 
@@ -250,6 +342,8 @@ struct EnvironmentGateState {
 
 /// Mutated by the coordinator on the main thread; shared only with its own sessions.
 final class EnvironmentGate {
+    var revealFocus: RevealFocusClaim?
+
     var state = EnvironmentGateState() {
         willSet { dispatchPrecondition(condition: .onQueue(.main)) }
     }

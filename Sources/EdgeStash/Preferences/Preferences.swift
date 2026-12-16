@@ -54,6 +54,10 @@ final class Preferences: ObservableObject {
         get { defaults.decoratesSlides }
         set { repository.update { $0.globalDefaults.decoratesSlides = newValue } }
     }
+    var fallbackToMinimizeWhenClamped: Bool {
+        get { defaults.fallbackToMinimizeWhenClamped }
+        set { repository.update { $0.globalDefaults.fallbackToMinimizeWhenClamped = newValue } }
+    }
     var menuBarItemVisible: Bool {
         get { document.showsMenuBarToggle ?? true }
         set { repository.update { $0.showsMenuBarToggle = newValue } }
@@ -74,9 +78,8 @@ final class Preferences: ObservableObject {
     var storedScreenSets: [StoredScreenSet] { screenSets.storedScreenSets }
     var rescueDossiers: [RescueDossier] { rescue.records }
     func hasPendingRescueDossiers() -> Bool { !rescue.records.isEmpty }
-    @discardableResult func upsertRescueDossier(_ dossier: RescueDossier) -> Bool { rescue.upsert(dossier) }
-    func removeRescueDossier(processID: pid_t, windowNumber: UInt32) {
-        rescue.remove(processID: processID, windowNumber: windowNumber)
+    @discardableResult func upsertRescueDossier(_ dossier: RescueDossier, replacing expected: RescueDossier? = nil) -> Bool {
+        rescue.upsert(dossier, replacing: expected)
     }
 
     var appProfiles: [String: AppStashProfile] { document.apps }

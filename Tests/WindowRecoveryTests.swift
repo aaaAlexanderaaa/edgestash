@@ -5,6 +5,32 @@ import CoreGraphics
 import EdgeStashLogic
 
 func runWindowRecoveryTests(_ expect: (Bool, String) -> Void) {
+    do {
+        let home = CGRect(x: 1440, y: -960, width: 2000, height: 1200)
+        let appKitHome = StashGeometryPolicy.appKitRect(fromQuartz: home, primaryHeight: 1080)
+        for y in [home.minY - 0.25, home.minY, home.minY + 0.25, home.maxY - 0.25, home.maxY] {
+            let quartz = CGPoint(x: home.midX, y: y)
+            let hit = StashGeometryPolicy.appKitHitPoint(fromQuartz: quartz, primaryHeight: 1080)
+            expect(home.contains(quartz) == appKitHome.contains(hit),
+                   "a Dock hit at a stacked display boundary keeps the original half-open screen owner")
+        }
+        let expanded = CGRect(x: 3087, y: -879, width: 353, height: 169)
+        let clamped = CGRect(x: 3400, y: -879, width: 353, height: 169)
+        for mode in [StashCollapsePresentation.slideOffscreen, .systemMinimize] {
+            func matches(_ physical: CGRect?) -> Bool {
+                WindowRecoveryPolicy.presentationAgrees(phase: .expanded, presentation: mode,
+                    expectedFrame: expanded, actualFrame: expanded, surfaceFrame: physical,
+                    minimized: false, alpha: 1, displayFrame: home, edge: .right)
+            }
+            expect(!matches(nil) && !matches(.zero) && !matches(clamped)
+                   && matches(expanded.offsetBy(dx: -2, dy: 22)),
+                   "activate only when both AX and the real surface have reached the intended edge")
+        }
+        expect(WindowRecoveryPolicy.presentationAgrees(phase: .collapsed, presentation: .systemMinimize,
+                expectedFrame: expanded, actualFrame: nil, surfaceFrame: nil, minimized: true,
+                alpha: nil, displayFrame: home, edge: .right),
+               "a confirmed minimized session does not require visible geometry")
+    }
     // MARK: window_recovery transport, exact identity and callback lifetime.
     expect(!WindowRecoveryPolicy.processConfirmedGone(exists: nil, terminated: false,
                 bundleMatches: nil, launchMatches: nil),
@@ -321,22 +347,30 @@ func runWindowRecoveryTests(_ expect: (Bool, String) -> Void) {
     expect(WindowRecoveryPolicy.presentationMatches(
         phase: .collapsed, presentation: .slideOffscreen, expectedFrame: zeroParkedLeft,
         actualFrame: zeroParkedLeft, minimized: false, alpha: 1,
-        displayFrame: display.frame, edge: .left, requiresZeroAlphaReadback: true),
+        displayFrame: display.frame, edge: .left),
            "zero-overlap offscreen parking confirms even when CGWindowList reports alpha == 1")
     expect(!WindowRecoveryPolicy.presentationMatches(
         phase: .collapsed, presentation: .slideOffscreen, expectedFrame: zeroParkedLeft,
         actualFrame: clampedLeft, minimized: false, alpha: 1,
-        displayFrame: display.frame, edge: .left, requiresZeroAlphaReadback: true),
+        displayFrame: display.frame, edge: .left),
            "wake inspection still re-applies alpha=0 when an app clamps a lip onto screen")
     expect(WindowRecoveryPolicy.presentationMatches(
         phase: .collapsed, presentation: .slideOffscreen, expectedFrame: zeroParkedLeft,
-        actualFrame: clampedLeft, minimized: false, alpha: 1,
-        displayFrame: display.frame, edge: .left, requiresZeroAlphaReadback: false),
-           "post-write confirmation accepts a clamped parked lip after acknowledged setAlpha(0)")
+        actualFrame: clampedLeft, minimized: false, alpha: 0.01,
+        displayFrame: display.frame, edge: .left),
+           "a clamped lip has exactly the same opacity tolerance in recovery and first placement")
+    expect(!WindowRecoveryPolicy.presentationMatches(
+        phase: .collapsed, presentation: .slideOffscreen, expectedFrame: zeroParkedLeft,
+        actualFrame: zeroParkedLeft, minimized: false, alpha: 0,
+        displayFrame: display.frame, edge: .left, otherDisplayFrames: [zeroParkedLeft]),
+           "even an exact transparent park cannot intersect another display")
+    expect(!WindowRecoveryPolicy.expandedFrameMatches(zeroParkedLeft, expected: zeroParkedLeft,
+                                                      on: display.frame, edge: .left),
+           "an exact match against stale offscreen coordinates cannot confirm a reveal")
     expect(!WindowRecoveryPolicy.presentationMatches(
         phase: .collapsed, presentation: .slideOffscreen, expectedFrame: zeroParkedLeft,
         actualFrame: centered, minimized: false, alpha: 1,
-        displayFrame: display.frame, edge: .left, requiresZeroAlphaReadback: false),
+        displayFrame: display.frame, edge: .left),
            "post-write confirmation still rejects a window that remained on screen")
 
     let notchedClamped = CGRect(x: 0, y: 88, width: 496, height: 392)

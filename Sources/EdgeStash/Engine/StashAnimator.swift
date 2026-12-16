@@ -13,7 +13,8 @@ import Foundation
 /// there, so a slide cannot race session teardown. All motion math — spans,
 /// easing, write budgets, stall refunds — lives in StashMotionPolicy.
 final class StashAnimator {
-    /// One slide of one window, immutable for its lifetime.
+    /// Endpoints are immutable. An unreflected opacity write can select
+    /// the equivalent full-distance slide once, without restarting its clock.
     struct Slide {
         let target: AXUIElement
         let span: TimeInterval
@@ -21,16 +22,17 @@ final class StashAnimator {
         /// `StashMotionPolicy.stallPause`. Merged strips switch without it:
         /// switching latency matters more there than a finished glide.
         let refundsClock: Bool
-        let plan: StashPresentationPlan
+        var plan: StashPresentationPlan
         let windowID: UInt32?
         let services: PlatformServices
+        let pid: pid_t?
 
         init(
             target: AXUIElement,
             span: TimeInterval,
             refundsClock: Bool,
             plan: StashPresentationPlan,
-            windowID: UInt32?, services: PlatformServices = .live
+            windowID: UInt32?, services: PlatformServices = .live, pid: pid_t? = nil
         ) {
             self.target = target
             self.span = span
@@ -38,6 +40,7 @@ final class StashAnimator {
             self.plan = plan
             self.windowID = windowID
             self.services = services
+            self.pid = pid
         }
     }
 
@@ -67,17 +70,23 @@ final class StashAnimator {
     private var writes = 0
     private var settled: ((Bool) -> Void)?
     private var finalPlacementSucceeded = false
+    private var testedOpacity = false
 
     deinit { abort() }
 
     /// Starts a slide, replacing any run in flight. A zero span (reduced
     /// motion) places the window directly and settles immediately.
-    func begin(_ slide: Slide, onSettled: @escaping (Bool) -> Void) {
+    func begin(_ requested: Slide, onSettled: @escaping (Bool) -> Void) {
         abort()
+        var slide = requested
+        testedOpacity = false
         finalPlacementSucceeded = false
-        guard perform(slide.plan.preparation, slide: slide) else {
-            onSettled(false)
-            return
+        if slide.plan.changesOpacity && !slide.plan.collapsing {
+            guard writeOpacity(0, slide: &slide),
+                  perform(Array(slide.plan.preparation.dropFirst()), slide: slide) else {
+                onSettled(false)
+                return
+            }
         }
         if slide.span <= 0 {
             onSettled(perform(slide.plan.completion, slide: slide))
@@ -85,7 +94,7 @@ final class StashAnimator {
         }
         active = slide
         settled = onSettled
-        beganAt = CFAbsoluteTimeGetCurrent()
+        beganAt = ProcessInfo.processInfo.systemUptime
         clockCredit = 0
         nextWriteAt = 0
         lastWakeAt = 0
@@ -111,6 +120,10 @@ final class StashAnimator {
             finish()
             return
         }
+        // A link can start but stop delivering frames when its display
+        // disappears. The same run identity and normal completion still apply.
+        let deadline = slide.span * (1 + StashMotionPolicy.stallFraction) + 1.0 / 30
+        DispatchQueue.main.asyncAfter(deadline: .now() + deadline) { [weak proxy] in proxy?.enqueue() }
     }
 
     /// Drops the run in flight without settling: the completion belongs to a
@@ -124,7 +137,7 @@ final class StashAnimator {
     /// derived from.
     private func wake() {
         guard active != nil else { return }
-        let now = CFAbsoluteTimeGetCurrent()
+        let now = ProcessInfo.processInfo.systemUptime
         if lastWakeAt > 0 {
             let gap = now - lastWakeAt
             wakeGap = wakeGap == 0 ? gap : (wakeGap + gap) / 2
@@ -137,7 +150,7 @@ final class StashAnimator {
 
     /// Presents the next frame; true once the slide has reached its end.
     private func advance(now: CFAbsoluteTime) -> Bool {
-        guard let slide = active else { return true }
+        guard var slide = active else { return true }
         let healthy = max(0, now - beganAt - clockCredit)
         let fraction = max(
             StashMotionPolicy.progress(elapsed: healthy, span: slide.span),
@@ -157,17 +170,25 @@ final class StashAnimator {
         if !finished && now < nextWriteAt { return false }
         nextWriteAt = now + budget
 
-        let sample = slide.plan.sample(fraction)
-        let writeBegan = CFAbsoluteTimeGetCurrent()
+        let writeBegan = ProcessInfo.processInfo.systemUptime
         if slide.plan.changesOpacity {
-            var writes: [StashPresentationPlan.Write] = []
-            if slide.plan.movesDuringAnimation { writes.append(.position(sample.position)) }
-            writes.append(.alpha(sample.alpha))
-            guard perform(writes, slide: slide) else { return true }
-        } else {
-            _ = slide.services.control.setPositionStatus(slide.target, sample.position)
+            let alpha = slide.plan.sample(fraction).alpha
+            if testedOpacity || slide.plan.needsOpacityCheck(at: alpha) {
+                guard writeOpacity(alpha, slide: &slide) else { return true }
+                active = slide
+            }
         }
-        let writeSeconds = CFAbsoluteTimeGetCurrent() - writeBegan
+        if slide.plan.movesDuringAnimation {
+            let status = slide.services.control.setPositionStatus(slide.target, slide.plan.sample(fraction).position)
+            if StashAX.transportFailed(status) {
+                // A stalled position must not immediately trigger a size RPC
+                // and a backlog of animation samples. Keep only the checked
+                // destination, at the original end of the run.
+                nextWriteAt = .infinity
+                return false
+            }
+        }
+        let writeSeconds = ProcessInfo.processInfo.systemUptime - writeBegan
         if slide.refundsClock {
             clockCredit += StashMotionPolicy.stallPause(
                 writeSeconds: writeSeconds,
@@ -181,6 +202,16 @@ final class StashAnimator {
         }
         writes += 1
         return finished
+    }
+
+    private func writeOpacity(_ alpha: CGFloat, slide: inout Slide) -> Bool {
+        guard let id = slide.windowID, let pid = slide.pid,
+              perform([.alpha(alpha)], slide: slide) else { return false }
+        guard !testedOpacity else { return true }
+        testedOpacity = true
+        guard let surface = slide.services.surface.recoverySurface(windowID: id, pid: pid) else { return false }
+        slide.plan = slide.plan.resolvingOpacity(requested: alpha, observed: surface.alpha)
+        return slide.plan.changesOpacity || perform([.alpha(1)], slide: slide)
     }
 
     private func finish() {
@@ -197,7 +228,8 @@ final class StashAnimator {
             case let .frame(frame): return slide.services.control.setFrame(slide.target, frame)
             case let .position(point): return slide.services.control.setPositionStatus(slide.target, point) == .success
             case let .alpha(alpha):
-                guard let windowID = slide.windowID else { return false }
+                guard let windowID = slide.windowID, let pid = slide.pid,
+                      slide.services.surface.belongsToProcess(windowID: windowID, pid: pid) else { return false }
                 return slide.services.surface.setAlpha(windowID: windowID, alpha: Float(alpha))
             }
         }

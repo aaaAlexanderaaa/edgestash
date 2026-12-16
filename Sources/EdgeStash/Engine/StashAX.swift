@@ -51,11 +51,31 @@ enum StashAX {
 
     @discardableResult
     static func set(_ element: AXUIElement, _ attribute: String, value: CFTypeRef) -> Bool {
-        guard !isOwnProcess(element) else { return false }
+        setStatus(element, attribute, value: value) == .success
+    }
+
+    private static func setStatus(_ element: AXUIElement, _ attribute: String, value: CFTypeRef) -> AXError {
+        guard !isOwnProcess(element) else { return .cannotComplete }
         let start = StashDiagnostics.isEnabled ? ProcessInfo.processInfo.systemUptime : nil
         let status = AXUIElementSetAttributeValue(element, attribute as CFString, value)
         diagnoseResult(status, element: element, operation: "write", attribute: attribute, started: start)
-        return status == .success
+        return status
+    }
+
+    static func transportFailed(_ status: AXError) -> Bool {
+        status == .cannotComplete || status == .apiDisabled || status == .invalidUIElement
+    }
+
+    /// Some apps support only one of the focus attributes. Unsupported is
+    /// not a timeout; once transport fails, don't issue two more stalled IPCs.
+    static func requestFocus(_ element: AXUIElement,
+                             write: (AXUIElement, String, CFTypeRef) -> AXError = setStatus,
+                             raiseWindow: (AXUIElement) -> Bool = raise) {
+        guard !isOwnProcess(element) else { return }
+        for attribute in [kAXMainAttribute as String, kAXFocusedAttribute as String] {
+            if transportFailed(write(element, attribute, kCFBooleanTrue)) { return }
+        }
+        _ = raiseWindow(element)
     }
 
     static func string(_ element: AXUIElement, _ attribute: String) -> String? {
@@ -115,20 +135,20 @@ enum StashAX {
 
     @discardableResult
     static func setPositionStatus(_ element: AXUIElement, _ origin: CGPoint) -> AXError {
-        guard !isOwnProcess(element) else { return .cannotComplete }
         var point = origin
         guard let value = AXValueCreate(.cgPoint, &point) else { return .failure }
-        let start = StashDiagnostics.isEnabled ? ProcessInfo.processInfo.systemUptime : nil
-        let status = AXUIElementSetAttributeValue(element, kAXPositionAttribute as CFString, value)
-        diagnoseResult(status, element: element, operation: "write", attribute: kAXPositionAttribute as String, started: start)
-        return status
+        return setStatus(element, kAXPositionAttribute as String, value: value)
     }
 
     @discardableResult
     static func setSize(_ element: AXUIElement, _ size: CGSize) -> Bool {
+        setSizeStatus(element, size) == .success
+    }
+
+    private static func setSizeStatus(_ element: AXUIElement, _ size: CGSize) -> AXError {
         var next = size
-        guard let value = AXValueCreate(.cgSize, &next) else { return false }
-        return set(element, kAXSizeAttribute as String, value: value)
+        guard let value = AXValueCreate(.cgSize, &next) else { return .failure }
+        return setStatus(element, kAXSizeAttribute as String, value: value)
     }
 
     /// Cross-display safe frame application. Disables AXEnhancedUserInterface
@@ -156,7 +176,18 @@ enum StashAX {
             }
         }
 
-        let current = self.frame(of: element)
+        return applyOrderedFrame(frame, read: { frameResult(of: element) },
+                                 move: { setPositionStatus(element, frame.origin) },
+                                 resize: { setSizeStatus(element, frame.size) })
+    }
+
+    /// Stop a frame transaction at the first transport failure. An unsupported
+    /// resize is different: a fixed-size window may already have the right size.
+    static func applyOrderedFrame(_ frame: CGRect, read: () -> StashAXRead<CGRect>,
+                                  move: () -> AXError, resize: () -> AXError) -> (sized: Bool, moved: Bool) {
+        let before = read()
+        guard !transportFailed(before.status) else { return (false, false) }
+        let current = before.value
         let crossesOrGrows: Bool
         if let current {
             crossesOrGrows = frame.width > current.width + 1
@@ -167,21 +198,43 @@ enum StashAX {
             crossesOrGrows = true
         }
 
+        let sizeMatches: (CGRect?) -> Bool = { rect in
+            guard let rect else { return false }
+            return abs(rect.width - frame.width) <= 1 && abs(rect.height - frame.height) <= 1
+        }
+        var moved = false
         if crossesOrGrows {
-            let movedFirst = setPosition(element, frame.origin)
-            var sized = setSize(element, frame.size)
-            var moved = setPosition(element, frame.origin) || movedFirst
+            let first = move()
+            guard !transportFailed(first) else { return (false, false) }
+            moved = first == .success
+        }
+        let size = resize()
+        guard !transportFailed(size) else { return (false, moved) }
+        let position = move()
+        var sized = size == .success
+        guard !transportFailed(position) else { return (sized, moved) }
+        if position == .success { moved = true }
+        var observed: CGRect?
+        if crossesOrGrows {
             // Aspect-ratio flips (e.g. portrait <-> landscape) can clamp one
             // axis on the first resize before the window finishes relocating.
-            if let after = self.frame(of: element),
+            let afterRead = read()
+            guard !transportFailed(afterRead.status) else { return (sized, moved) }
+            observed = afterRead.value
+            if let after = observed,
                abs(after.width - frame.width) > 4 || abs(after.height - frame.height) > 4 {
-                if setSize(element, frame.size) { sized = true }
-                if setPosition(element, frame.origin) { moved = true }
+                observed = nil
+                let retrySize = resize()
+                guard !transportFailed(retrySize) else { return (sized, moved) }
+                if retrySize == .success { sized = true }
+                let retryPosition = move()
+                guard !transportFailed(retryPosition) else { return (sized, moved) }
+                if retryPosition == .success { moved = true }
             }
-            return (sized, moved)
         }
-        let sized = setSize(element, frame.size)
-        let moved = setPosition(element, frame.origin)
+        if !sized, sizeMatches(current), sizeMatches(observed ?? read().value) {
+            sized = true
+        }
         return (sized, moved)
     }
 
@@ -204,23 +257,30 @@ enum StashAX {
         }
     }
 
+    static func element(_ value: CFTypeRef?) -> AXUIElement? {
+        guard let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+        return (value as! AXUIElement)
+    }
+
     static func focusedWindow(of app: AXUIElement) -> AXUIElement? {
-        copy(app, kAXFocusedWindowAttribute as String).map { $0 as! AXUIElement }
+        element(copy(app, kAXFocusedWindowAttribute as String))
     }
 
     static func parent(of element: AXUIElement) -> AXUIElement? {
-        copy(element, kAXParentAttribute as String).map { $0 as! AXUIElement }
+        Self.element(copy(element, kAXParentAttribute as String))
     }
 
     static func windowID(of element: AXUIElement) -> UInt32? {
+        windowIDResult(of: element).value
+    }
+
+    static func windowIDResult(of element: AXUIElement) -> StashAXRead<UInt32> {
         var identifier: CGWindowID = 0
         let start = StashDiagnostics.isEnabled ? ProcessInfo.processInfo.systemUptime : nil
         let status = _AXUIElementGetWindow(element, &identifier)
         diagnoseResult(status, element: element, operation: "resolve", attribute: "windowNumber", started: start)
-        guard status == .success, identifier != 0 else {
-            return nil
-        }
-        return identifier
+        guard status == .success else { return .failure(status) }
+        return identifier == 0 ? .failure(.noValue) : .value(identifier)
     }
 
     static func isMinimized(_ element: AXUIElement) -> Bool? {
@@ -228,7 +288,14 @@ enum StashAX {
     }
 
     static func isFullScreen(_ element: AXUIElement) -> Bool? {
-        bool(element, "AXFullScreen")
+        switch boolResult(element, "AXFullScreen") {
+        case let .value(flag):
+            return flag
+        case .failure(.attributeUnsupported), .failure(.noValue):
+            return false
+        case .failure:
+            return nil
+        }
     }
 
     static func canSetMinimized(_ element: AXUIElement) -> Bool {
@@ -267,12 +334,33 @@ enum StashAX {
 
     private static func diagnoseResult(_ status: AXError, element: AXUIElement, operation: String,
                                        attribute: String, started: TimeInterval? = nil) {
-        guard StashDiagnostics.isEnabled else { return }
         let elapsed = started.map { ProcessInfo.processInfo.systemUptime - $0 } ?? 0
+        let key = "\(CFHash(element)):\(operation):\(attribute):\(status.rawValue)"
+        if status != .success,
+           status != .attributeUnsupported,
+           status != .noValue,
+           attribute != "AXEnhancedUserInterface",
+           attribute != "AXFullScreen",
+           attribute != (kAXDocumentAttribute as String) {
+            var pid: pid_t = 0
+            let pidText = AXUIElementGetPid(element, &pid) == .success ? "\(pid)" : "unknown"
+            StashDiagnostics.recordFailure(
+                category: .axError,
+                event: "ax.failure",
+                reason: "axError_\(status.rawValue)",
+                details: [
+                    "operation": operation,
+                    "attribute": attribute,
+                    "error": "\(status.rawValue)",
+                    "pid": pidText
+                ],
+                throttleKey: key
+            )
+        }
+        guard StashDiagnostics.isEnabled else { return }
         // Diagnostic threshold only: one quarter of display stability's 1s;
         // no transport timeout or runtime behavior is changed.
         guard status != .success || elapsed >= 0.25 else { return }
-        let key = "\(CFHash(element)):\(operation):\(attribute):\(status.rawValue)"
         StashDiagnostics.record(status == .success ? "ax.slow" : "ax.failure",
                                 ["ax": String(CFHash(element)), "operation": operation,
                                  "attribute": attribute, "error": status.rawValue, "elapsed": elapsed], throttleKey: key)

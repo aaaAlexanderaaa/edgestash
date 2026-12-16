@@ -314,9 +314,13 @@ public struct ScreenSetMemoryCoordinator {
         if previous.scales[slot.displayID] != current.scales[slot.displayID] { return .scale }
         if let frame = windowFrame, frame.width > 0, frame.height > 0,
            [frame.minX, frame.minY, frame.width, frame.height].allSatisfy(\.isFinite) {
-            return DisplayEdgePolicy.collapseStrategy(at: edge, of: before, windowFrame: frame, in: previous.displays)
-                != DisplayEdgePolicy.collapseStrategy(at: edge, of: after, windowFrame: frame, in: current.displays)
-                ? .windowSegment : nil
+            let prior = DisplayEdgePolicy.collapseStrategy(at: edge, of: before, windowFrame: frame, in: previous.displays)
+            let next = DisplayEdgePolicy.collapseStrategy(at: edge, of: after, windowFrame: frame, in: current.displays)
+            if prior != next { return .windowSegment }
+            if next == .slideOffscreen,
+               OuterParkPolicy.canPark(frame, at: edge, on: before, in: previous.displays)
+                != OuterParkPolicy.canPark(frame, at: edge, on: after, in: current.displays) { return .windowSegment }
+            return nil
         }
         // Without saved window bounds, retain the complete adjacency
         // intervals. A whole-edge Boolean loses changes on partial seams.

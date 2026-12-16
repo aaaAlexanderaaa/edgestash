@@ -49,6 +49,11 @@ Recovery uses the same window controls as ordinary stashing. The
   by another pending record. Do not unhide an unrelated copy to search for a
   candidate. A hidden original that omits its AX windows can be shown when
   WindowServer still confirms the recorded window number and process.
+- Never use a same-shaped sibling to replace an unresolved original in a
+  still-running process. Late readback removes only the record actually
+  restored, not a newer record with the same window number. Wait for a
+  requested restore before placing the window. Rebinding or a display pause
+  does not repeat an inverse already submitted.
 - Crash recovery chooses the current display with the largest overlap with
   the recorded display. A neighboring screen's border does not count. Placement
   and its visibility check use that same screen's current usable area; a
@@ -72,6 +77,12 @@ Recovery uses the same window controls as ordinary stashing. The
 - Drag capture belongs to the window under the press and the point where the
   pointer was released. A click is not a drag; late window geometry cannot
   borrow a later pointer movement or a distant display's bezel.
+- An early empty WindowServer frame is not a motion sample. Shift and Shake
+  use the same 8–52pt inset. Recheck a missing motion sample or a locally
+  occupied capture lane only for the original gesture, at most at 50, 120
+  and 220ms from the initiating event. Do not retry an ambiguous identity,
+  an actual remote timeout, or a write. A recognized pocket gesture cannot
+  also fire passive capture. A held button alone does not identify a drag.
 - An application shortcut operates its configured managed-window scope whenever
   that application has a stash. Only when it has no stash may it capture an
   eligible ordinary window.
@@ -83,6 +94,9 @@ Recovery uses the same window controls as ordinary stashing. The
   the queued request. Expiry retains the newest desired appearance for the
   existing control-validation and bounded recovery path; it cannot release an
   unconfirmed hide as an ordinary idle window.
+- A display pause invalidates the old placement, not the remaining settle
+  time for a submitted minimize. A second pause cannot restart that clock.
+  Recovery never claims a user-minimized ordinary slide as a system hide.
 - Cancelling an unconfirmed owned hide submits its inverse even when an
   immediate AX read still says not minimized. That same read cannot clear the
   rescue dossier. The existing observation pass waits through the settle bound
@@ -143,6 +157,11 @@ Recovery uses the same window controls as ordinary stashing. The
   observer and application lifetime. Stopping control retires observers before
   restoring window visibility. A disabled app has no standing focus observer
   unless an actual temporary stash owns one.
+- Local AX contention is not a timeout reported by another process. A busy
+  lane can retain only the newest notification per binding and must recheck
+  its generation on delivery. After a real transport failure, stop that
+  focus or discovery chain. A stalled animation drops intermediate writes
+  but retains one checked placement at its deadline.
 - A Dock title is not a window identity. A title fallback must be unique; system
   deminiaturization and verified focused-window observations address their exact
   managed window. Ambiguous title matches never open an additional stash.

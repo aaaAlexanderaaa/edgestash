@@ -68,7 +68,7 @@ enum DisplayCatalog {
     }
 
     static func cgGeometries(screens: [NSScreen] = NSScreen.screens) -> [DisplayGeometry] {
-        let primaryHeight = screens.first?.frame.height ?? 0
+        let primaryHeight = primaryHeight(screens: screens)
         return screens.map { screen in
             let id = identifier(for: screen, screens: screens)
             let fallbackFull = StashGeometryPolicy.cgRect(fromAppKit: screen.frame, primaryHeight: primaryHeight)
@@ -128,7 +128,11 @@ enum DisplayCatalog {
     }
 
     static func primaryHeight(screens: [NSScreen] = NSScreen.screens) -> CGFloat {
-        screens.first?.frame.height ?? 900
+        // The shared origin is the bottom-left of the menu-bar display.
+        // Neither NSScreen.main nor the first item of a filtered list is
+        // necessarily that display. A mirrored/partial list may omit it.
+        screens.first(where: { $0.frame.origin == .zero })?.frame.height
+            ?? CGDisplayBounds(CGMainDisplayID()).height
     }
 
     static func invalidateIdentifierCache() {

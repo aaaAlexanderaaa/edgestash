@@ -87,7 +87,7 @@ final class MenuBarCenterFeature: NSObject, EdgeStashFeature {
         let rows = WindowRosterPolicy.rows(managed.map {
             WindowRosterPolicy.Window(sessionID: $0.id, appName: $0.appName, windowTitle: $0.windowTitle,
                 sessionAlias: $0.sessionAlias, isPinned: $0.visualState == .pinned,
-                isSeam: $0.presentation == .systemMinimize, isOneOff: $0.isTemporaryOneOff)
+                isSeam: $0.railKind == .seamBeacon, isOneOff: $0.isTemporaryOneOff)
         })
         let byID = Dictionary(uniqueKeysWithValues: managed.map { ($0.id, $0) })
         let screenIDs = Set(screens.map(\.id))

@@ -12,6 +12,7 @@ struct StashRecoverySurface {
     let windowID: UInt32
     let pid: pid_t
     let alpha: Float?
+    var frame: CGRect? = nil
 }
 
 enum StashSurface {
@@ -60,23 +61,47 @@ enum StashSurface {
             // cannot export bounds. Unknown alpha is not an observed value 1.
             let alpha = (info[kCGWindowAlpha as String] as? NSNumber)?.floatValue
             windows.append(StashRecoverySurface(windowID: id, pid: pid,
-                                                 alpha: alpha.flatMap { $0.isFinite ? $0 : nil }))
+                alpha: alpha.flatMap { $0.isFinite && (0...1).contains($0) ? $0 : nil },
+                frame: usableBounds(from: info)))
         }
         return windows
     }
 
+    /// `CGWindowListCreateDescriptionFromArray` expects a CFArray of raw
+    /// `CGWindowID` values cast to `void *` (nil callbacks), never `CFNumber`
+    /// objects. Passing `[NSNumber]` hands WindowServer an object heap pointer
+    /// and silently returns an empty array.
+    private static func windowDescriptions(for windowID: UInt32) -> [[String: Any]]? {
+        guard windowID != 0, let raw = UnsafeRawPointer(bitPattern: UInt(windowID)) else { return nil }
+        var pointer: UnsafeRawPointer? = raw
+        guard let windowArray = CFArrayCreate(kCFAllocatorDefault, &pointer, 1, nil) else { return nil }
+        return CGWindowListCreateDescriptionFromArray(windowArray) as? [[String: Any]]
+    }
+
     static func recoverySurface(windowID: UInt32, pid: pid_t) -> StashRecoverySurface? {
-        guard let list = CGWindowListCopyWindowInfo(.optionIncludingWindow, windowID) as? [[String: Any]]
-        else { return nil }
+        guard let list = windowDescriptions(for: windowID) else { return nil }
         return recoveryWindows(from: list)?.first { $0.windowID == windowID && $0.pid == pid }
     }
 
     static func belongsToProcess(windowID: UInt32, pid: pid_t) -> Bool {
-        let list = CGWindowListCopyWindowInfo(.optionIncludingWindow, windowID) as? [[String: Any]] ?? []
+        guard let list = windowDescriptions(for: windowID) else { return false }
         return list.contains {
             ($0[kCGWindowNumber as String] as? UInt32) == windowID
                 && ($0[kCGWindowOwnerPID as String] as? pid_t) == pid
         }
+    }
+
+    // A window number can exist a few refreshes before a usable rectangle.
+    // Keep the owner in the inventory, never synthesize an origin at (0,0).
+    private static func usableBounds(from info: [String: Any]) -> CGRect? {
+        guard let bounds = info[kCGWindowBounds as String] as? NSDictionary,
+              let rect = CGRect(dictionaryRepresentation: bounds),
+              WindowRecoveryPolicy.isUsableFrame(rect) else { return nil }
+        return rect
+    }
+
+    static func windowBounds(windowID: UInt32, pid: pid_t) -> CGRect? {
+        recoverySurface(windowID: windowID, pid: pid)?.frame
     }
 
     static func frontmostWindow(atQuartz point: CGPoint) -> (windowID: UInt32, pid: pid_t)? {
@@ -93,15 +118,9 @@ enum StashSurface {
             guard let layer = info[kCGWindowLayer as String] as? Int,
                   let pid = info[kCGWindowOwnerPID as String] as? pid_t,
                   let windowID = info[kCGWindowNumber as String] as? UInt32,
-                  let bounds = info[kCGWindowBounds as String] as? [String: Any] else {
+                  let frame = usableBounds(from: info) else {
                 return nil
             }
-            let frame = CGRect(
-                x: bounds["X"] as? CGFloat ?? 0,
-                y: bounds["Y"] as? CGFloat ?? 0,
-                width: bounds["Width"] as? CGFloat ?? 0,
-                height: bounds["Height"] as? CGFloat ?? 0
-            )
             return WindowSurfaceHit(
                 windowID: windowID, pid: pid, frame: frame, layer: layer,
                 alpha: info[kCGWindowAlpha as String] as? CGFloat ?? 1
@@ -111,24 +130,22 @@ enum StashSurface {
 
     @discardableResult
     static func setAlpha(windowID: UInt32, alpha: Float) -> Bool {
-        let status = CGSSetWindowAlpha(CGSMainConnectionID(), CInt(windowID), alpha)
+        guard windowID != 0, alpha.isFinite, (0...1).contains(alpha) else { return false }
+        let status = CGSSetWindowAlpha(CGSMainConnectionID(), CInt(bitPattern: windowID), alpha)
         if status != .success {
-            StashDiagnostics.record("surface.alpha-failed", ["window": windowID, "alpha": alpha, "error": status.rawValue],
-                                    throttleKey: "alpha:\(windowID):\(status.rawValue)")
+            StashDiagnostics.recordFailure(
+                category: .axError,
+                event: "surface.alpha-failed",
+                reason: "cgsError_\(status.rawValue)",
+                details: [
+                    "window": "\(windowID)",
+                    "alpha": String(format: "%.2f", alpha),
+                    "error": "\(status.rawValue)"
+                ],
+                throttleKey: "alpha:\(windowID):\(status.rawValue)"
+            )
         }
         return status == .success
-    }
-
-    /// Only the topmost visible document window under the pointer counts.
-    /// A sibling covered by another app cannot extend the leave grace.
-    static func isPointerInSiblingWindow(
-        pid: pid_t,
-        excluding windowID: UInt32?,
-        atQuartz point: CGPoint
-    ) -> Bool {
-        WindowSurfacePolicy.isPointerInSiblingWindow(
-            pid: pid, excluding: windowID, at: point, in: onScreenWindows() ?? []
-        )
     }
 
     static func onScreenBounds(windowID: UInt32, pid: pid_t) -> CGRect? {

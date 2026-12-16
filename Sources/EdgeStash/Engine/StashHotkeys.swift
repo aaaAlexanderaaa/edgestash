@@ -24,6 +24,8 @@ final class StashHotkeys {
     private var wanted: [(Target, AppChord)] = []
     private var lastRegistrationID: UInt32 = 0
     private var monitorRun: UInt = 0
+    private(set) var failedRegistrationCount = 0
+    var registeredCount: Int { registrations.count }
 
     var onAppShortcut: ((String) -> Void)?
     var prepareTemporaryShortcut: (() -> (() -> Void)?)?
@@ -55,6 +57,7 @@ final class StashHotkeys {
     func reload(document: StoredDocumentV4) {
         // Without a handler, the event monitors must remain free to receive the chord.
         wanted = Self.shortcuts(in: document)
+        failedRegistrationCount = 0
         guard handlerRef != nil else { return }
         for (target, registration) in registrations where !wanted.contains(where: { $0.0 == target && $0.1 == registration.chord }) {
             unregister(target)
@@ -73,7 +76,31 @@ final class StashHotkeys {
                 OptionBits(kEventHotKeyNoOptions),
                 &hotkeyRef
             )
-            guard status == noErr, let hotkeyRef else { continue }
+            guard status == noErr, let hotkeyRef else {
+                failedRegistrationCount += 1
+                let targetKind: String
+                let bundleID: String?
+                switch target {
+                case .oneOff:
+                    targetKind = "oneOff"
+                    bundleID = nil
+                case .expandAll:
+                    targetKind = "expandAll"
+                    bundleID = nil
+                case let .app(id):
+                    targetKind = "app"
+                    bundleID = id
+                }
+                StashDiagnostics.recordFailure(
+                    category: .shortcutFailed,
+                    event: "shortcut.register-failed",
+                    reason: "osStatus_\(status)",
+                    appBundleID: bundleID,
+                    details: ["target": targetKind, "status": "\(status)"],
+                    throttleKey: "hotkey.reg:\(targetKind):\(bundleID ?? "global"):\(status)"
+                )
+                continue
+            }
             registrations[target] = Registration(chord: chord, id: identifier, ref: hotkeyRef)
             targetsByID[identifier] = target
         }
@@ -82,6 +109,7 @@ final class StashHotkeys {
     func stop() {
         monitorRun &+= 1
         wanted.removeAll()
+        failedRegistrationCount = 0
         for target in Array(registrations.keys) { unregister(target) }
         if let handlerRef {
             RemoveEventHandler(handlerRef)
@@ -114,6 +142,13 @@ final class StashHotkeys {
         )
         if status != noErr {
             handlerRef = nil
+            StashDiagnostics.recordFailure(
+                category: .shortcutFailed,
+                event: "shortcut.handler-failed",
+                reason: "osStatus_\(status)",
+                details: ["status": "\(status)"],
+                throttleKey: "hotkey.handler:\(status)"
+            )
         }
     }
 

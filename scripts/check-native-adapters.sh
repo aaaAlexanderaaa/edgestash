@@ -31,12 +31,13 @@ xcrun clang -target "$(uname -m)-apple-macosx12.0" -fobjc-arc -c \
   "$root/Sources/EdgeStash/Engine/DisplaySpaceBridge.m" -o "$work/bridge.o"
 xcrun swiftc "${flags[@]}" -parse-as-library -module-name EdgeStashAdapterTests \
   -I "$work" -L "$work" -lEdgeStashLogic "${app_sources[@]}" "$work/bridge.o" \
-  "$root/NativeTests/NativeAdapters.swift" -o "$work/native-adapters"
+  "$root/NativeTests/NativeAdapters.swift" "$root/NativeTests/LiveWindowServer.swift" \
+  "$root/NativeTests/PocketGeometry.swift" -o "$work/native-adapters"
 for lproj in "$root/Sources/EdgeStash/Resources"/*.lproj; do
   [ -d "$lproj" ] || continue
   cp -R "$lproj" "$work/$(basename "$lproj")"
 done
-CFFIXED_USER_HOME="$work/home" "$work/native-adapters" "$work/fixtures"
+HOME="$work/home" CFFIXED_USER_HOME="$work/home" TMPDIR="$work" "$work/native-adapters" "$work/fixtures"
 
 xcrun swiftc "${flags[@]}" -parse-as-library -module-name ScreenSetCoordinatorReplay \
   -I "$work" -L "$work" -lEdgeStashLogic \

@@ -86,6 +86,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         HaloController.shared.clear()
+        FailureDiagnosticsController.shared.environmentProvider = nil
         engine?.shutdown()
         engine = nil
         StashDiagnostics.record("app.stop")
@@ -180,6 +181,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             }
         }
         engine = result
+        FailureDiagnosticsController.shared.environmentProvider = { [weak result] in
+            result?.diagnosticEnvironmentSnapshot() ?? FailureDiagnosticEnvironmentSnapshot(
+                appVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown",
+                buildNumber: Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown",
+                osVersion: ProcessInfo.processInfo.operatingSystemVersionString,
+                accessibilityTrusted: AccessibilityGrant.isTrusted(prompt: false),
+                spaceTransportAvailable: DisplaySpaceTransport.shared.isAvailable,
+                fallbackToMinimizeWhenClamped: Preferences.shared.fallbackToMinimizeWhenClamped,
+                timedFileLoggingActive: StashDiagnostics.isTimedFileLoggingActive,
+                displayCount: DisplayEnvironment.shared.geometries.count,
+                managedSessionCount: 0,
+                hotkeysRegistered: 0,
+                hotkeysFailed: 0,
+                inputMonitorStatus: "stopped",
+                rescueRecordCount: Preferences.shared.rescueDossiers.count
+            )
+        }
         return result
     }
 

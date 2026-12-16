@@ -71,6 +71,7 @@
 		E51000000000000000000001 /* StashMaterialPainter.swift in Sources */ = {isa = PBXBuildFile; fileRef = E52000000000000000000001 /* StashMaterialPainter.swift */; };
 		E51000000000000000000002 /* StashAppearanceEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = E52000000000000000000002 /* StashAppearanceEditor.swift */; };
 		E90000000000000000000002 /* PerformanceRecordingController.swift in Sources */ = {isa = PBXBuildFile; fileRef = E90000000000000000000001; };
+		E90000000000000000000022 /* FailureDiagnosticsController.swift in Sources */ = {isa = PBXBuildFile; fileRef = E90000000000000000000021 /* FailureDiagnosticsController.swift */; };
 		E90000000000000000000004 /* WindowServerIncident.swift in Sources */ = {isa = PBXBuildFile; fileRef = E90000000000000000000003; };
 		E90000000000000000000006 /* PerformanceRecorderMain.swift in Sources */ = {isa = PBXBuildFile; fileRef = E90000000000000000000005; };
 		E9000000000000000000000D /* EdgeStashPerformanceRecorder in Helpers */ = {isa = PBXBuildFile; fileRef = E90000000000000000000007; settings = {ATTRIBUTES = (CodeSignOnCopy, ); }; };
@@ -89,6 +90,7 @@
 		D44000000000000000000004 /* PresentationHost.swift in Sources */ = {isa = PBXBuildFile; fileRef = D44100000000000000000004 /* PresentationHost.swift */; };
 		D45000000000000000000001 /* CoreMergeFeature.swift in Sources */ = {isa = PBXBuildFile; fileRef = D45100000000000000000001 /* CoreMergeFeature.swift */; };
 		D45000000000000000000002 /* PerfRecorderFeature.swift in Sources */ = {isa = PBXBuildFile; fileRef = D45100000000000000000002 /* PerfRecorderFeature.swift */; };
+		D45000000000000000000021 /* FailureDiagnosticsFeature.swift in Sources */ = {isa = PBXBuildFile; fileRef = D45100000000000000000021 /* FailureDiagnosticsFeature.swift */; };
 		D45000000000000000000003 /* LabsSettingsModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = D45100000000000000000003 /* LabsSettingsModel.swift */; };
 		D55000000000000000000007 /* ShortcutsSettingsModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = D55100000000000000000007 /* ShortcutsSettingsModel.swift */; };
 		D55000000000000000000006 /* DisplaysSettingsModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = D55100000000000000000006 /* DisplaysSettingsModel.swift */; };
@@ -193,6 +195,7 @@
 		E52000000000000000000001 /* StashMaterialPainter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StashMaterialPainter.swift; sourceTree = "<group>"; };
 		E52000000000000000000002 /* StashAppearanceEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StashAppearanceEditor.swift; sourceTree = "<group>"; };
 		E90000000000000000000001 /* PerformanceRecordingController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PerformanceRecordingController.swift; sourceTree = "<group>"; };
+		E90000000000000000000021 /* FailureDiagnosticsController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FailureDiagnosticsController.swift; sourceTree = "<group>"; };
 		E90000000000000000000003 /* WindowServerIncident.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = scripts/WindowServerIncident.swift; sourceTree = SOURCE_ROOT; };
 		E90000000000000000000005 /* PerformanceRecorderMain.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = scripts/PerformanceRecorderMain.swift; sourceTree = SOURCE_ROOT; };
 		E90000000000000000000007 /* EdgeStashPerformanceRecorder */ = {isa = PBXFileReference; explicitFileType = "compiled.mach-o.executable"; includeInIndex = 0; path = EdgeStashPerformanceRecorder; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -211,6 +214,7 @@
 		D44100000000000000000004 /* PresentationHost.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PresentationHost.swift; sourceTree = "<group>"; };
 		D45100000000000000000001 /* CoreMergeFeature.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoreMergeFeature.swift; sourceTree = "<group>"; };
 		D45100000000000000000002 /* PerfRecorderFeature.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PerfRecorderFeature.swift; sourceTree = "<group>"; };
+		D45100000000000000000021 /* FailureDiagnosticsFeature.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FailureDiagnosticsFeature.swift; sourceTree = "<group>"; };
 		D45100000000000000000003 /* LabsSettingsModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LabsSettingsModel.swift; sourceTree = "<group>"; };
 		D55100000000000000000007 /* ShortcutsSettingsModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShortcutsSettingsModel.swift; sourceTree = "<group>"; };
 		D55100000000000000000006 /* DisplaysSettingsModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DisplaysSettingsModel.swift; sourceTree = "<group>"; };
@@ -268,6 +272,7 @@
 				E10000000000000000000020 /* main.swift */,
 				E10000000000000000000021 /* AppDelegate.swift */,
 				E90000000000000000000001 /* PerformanceRecordingController.swift */,
+				E90000000000000000000021 /* FailureDiagnosticsController.swift */,
 				E23000000000000000000001 /* Preferences */,
 				E23000000000000000000002 /* Settings */,
 				D45200000000000000000001 /* Labs */,
@@ -460,9 +465,18 @@
 				D67200000000000000000001 /* SpatialDecks */,
 				D67200000000000000000002 /* ShakePocket */,
 				D66200000000000000000001 /* SpringPortal */,
+				D45200000000000000000020 /* FailureDiagnostics */,
 				D45200000000000000000002 /* PerfRecorder */,
 			);
 			path = Labs;
+			sourceTree = "<group>";
+		};
+		D45200000000000000000020 /* FailureDiagnostics */ = {
+			isa = PBXGroup;
+			children = (
+				D45100000000000000000021 /* FailureDiagnosticsFeature.swift */,
+			);
+			path = FailureDiagnostics;
 			sourceTree = "<group>";
 		};
 		D45200000000000000000002 /* PerfRecorder */ = {
@@ -680,6 +694,7 @@
 				E10000000000000000000010 /* main.swift in Sources */,
 				E10000000000000000000011 /* AppDelegate.swift in Sources */,
 				E90000000000000000000002 /* PerformanceRecordingController.swift in Sources */,
+				E90000000000000000000022 /* FailureDiagnosticsController.swift in Sources */,
 				E21000000000000000000001 /* PreferenceStore.swift in Sources */,
 				E21000000000000000000002 /* PreferenceTypes.swift in Sources */,
 				E21000000000000000000003 /* ColorHex.swift in Sources */,
@@ -735,6 +750,7 @@
 				D64000000000000000000003 /* TargetedPeekFeature.swift in Sources */,
 				D65000000000000000000003 /* SmartRestashFeature.swift in Sources */,
 				D45000000000000000000002 /* PerfRecorderFeature.swift in Sources */,
+				D45000000000000000000021 /* FailureDiagnosticsFeature.swift in Sources */,
 				D45000000000000000000003 /* LabsSettingsModel.swift in Sources */,
 				D55000000000000000000007 /* ShortcutsSettingsModel.swift in Sources */,
 				D55000000000000000000006 /* DisplaysSettingsModel.swift in Sources */,
@@ -817,7 +833,7 @@
 				CODE_SIGN_IDENTITY = "-";
 				CODE_SIGN_STYLE = Manual;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 15;
+				CURRENT_PROJECT_VERSION = 21;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Sources/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -825,7 +841,7 @@
 					"@executable_path/../Frameworks",
 				);
 				MACOSX_DEPLOYMENT_TARGET = 12.0;
-				MARKETING_VERSION = "0.2.0-alpha";
+				MARKETING_VERSION = 0.2.0;
 				PRODUCT_BUNDLE_IDENTIFIER = top.whatif.edgestash;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = macosx;
@@ -839,7 +855,7 @@
 				CODE_SIGN_IDENTITY = "-";
 				CODE_SIGN_STYLE = Manual;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 15;
+				CURRENT_PROJECT_VERSION = 21;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Sources/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -847,7 +863,7 @@
 					"@executable_path/../Frameworks",
 				);
 				MACOSX_DEPLOYMENT_TARGET = 12.0;
-				MARKETING_VERSION = "0.2.0-alpha";
+				MARKETING_VERSION = 0.2.0;
 				PRODUCT_BUNDLE_IDENTIFIER = top.whatif.edgestash;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = macosx;

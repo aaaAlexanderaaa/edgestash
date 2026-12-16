@@ -7,12 +7,12 @@ final class ExpandedLeaveWatcher {
     var leaveTimer: Timer?
     var suspendsLeaveForBorrow = false { didSet { outsideSince = nil } }
     var outsideSince: Date?
-    var lastSiblingInteractionAt: Date?
     var diagnosticLeaveReason: String?
     var leaveFrameSample: FrameSample?
     var lastLeaveMouseLocation: CGPoint?
-    var lastLeaveSiblingCheckResult = false
+    private var coverSample: (point: CGPoint, time: Date, covered: Bool)?
     var pendingGeometryDetach: DispatchWorkItem?
+    private var geometryRevision: UInt = 0
     var externalGeometryWasDragged = false
     var ignoringGeometryNotifications = false
 
@@ -32,7 +32,7 @@ final class ExpandedLeaveWatcher {
         outsideSince = nil
         leaveFrameSample = nil
         lastLeaveMouseLocation = nil
-        lastLeaveSiblingCheckResult = false
+        coverSample = nil
     }
 
     func tearDown() {
@@ -40,7 +40,6 @@ final class ExpandedLeaveWatcher {
         pendingGeometryDetach?.cancel()
         pendingGeometryDetach = nil
         externalGeometryWasDragged = false
-        lastSiblingInteractionAt = nil
     }
 
     func updatePinForLeave(at mouse: CGPoint, needsRefresh: Bool, refresh: () -> Void) -> Bool {
@@ -55,7 +54,6 @@ final class ExpandedLeaveWatcher {
         guard !session.environmentGate.state.blocksUserGeometry else { session.diagnoseLeaveGate("environment-quiet"); return }
         guard !session.awaitingWindowControl, !session.recoveryEpochActive else { session.diagnoseLeaveGate("window-control-wait"); return }
         let mouse = NSEvent.mouseLocation
-        let mouseMoved = lastLeaveMouseLocation != mouse
         guard updatePinForLeave(at: mouse, needsRefresh: session.isPinned || session.pinWindow.isVisible,
                                 refresh: session.refreshPinControl) else { return }
         guard session.phase == .expanded, !session.busy else { session.diagnoseLeaveGate("phase-or-busy"); return }
@@ -101,63 +99,45 @@ final class ExpandedLeaveWatcher {
             triggerRect: pinFrames.triggerRect,
             safeRect: pinFrames.safeRect
         )
-        var pointerInSibling = false
-        var siblingFocused = false
-        if geometricallyOutside {
-            if mouseMoved || outsideSince == nil {
-                let mouseQuartz = CGPoint(
-                    x: mouse.x,
-                    y: StashGeometryPolicy.quartzOriginY(appKitY: mouse.y, height: 0, primaryHeight: primaryHeight)
-                )
-                lastLeaveSiblingCheckResult = WindowSurfacePolicy.isPointerInSiblingWindow(
-                    pid: session.pid,
-                    excluding: session.windowID,
-                    at: mouseQuartz, in: session.services.surface.onScreenWindows() ?? []
-                )
-            }
-            pointerInSibling = lastLeaveSiblingCheckResult
-            if pointerInSibling {
-                lastSiblingInteractionAt = now
+        // A sibling can cover this window even while the pointer remains
+        // inside its rectangle. Avoid a window-list read outside the window,
+        // in the pin corridor, or on every stationary timer tick.
+        var covered = false
+        if windowAppKit.contains(mouse), !pinFrames.triggerRect.contains(mouse),
+           !pinFrames.safeRect.contains(mouse), let id = session.windowID {
+            if let sample = coverSample, sample.point == mouse, now.timeIntervalSince(sample.time) < 0.25 {
+                covered = sample.covered
             } else {
-                siblingFocused = isSiblingWindowFocused(session)
+                let point = CGPoint(x: mouse.x, y: StashGeometryPolicy.quartzOriginY(
+                    appKitY: mouse.y, height: 0, primaryHeight: primaryHeight))
+                if let top = WindowSurfacePolicy.frontmostWindow(
+                    at: point, in: session.services.surface.onScreenWindows() ?? []) {
+                    covered = top.pid != session.pid || top.windowID != id
+                }
+                coverSample = (mouse, now, covered)
             }
         } else {
-            lastLeaveSiblingCheckResult = false
+            coverSample = nil
         }
         lastLeaveMouseLocation = mouse
-        guard LeaveCollapsePolicy.countsAsInside(
-            geometricallyOutside: geometricallyOutside,
-            pointerInSibling: pointerInSibling,
-            siblingFocused: siblingFocused,
-            lastSiblingInteractionAt: lastSiblingInteractionAt,
-            now: now
-        ) else {
-            session.diagnoseLeaveGate("outside-dwell")
-            if outsideSince == nil { outsideSince = now }
-            if LeaveCollapsePolicy.shouldCollapse(outsideSince: outsideSince, now: now) {
-                outsideSince = nil
-                let accepted = session.collapse(source: .automatic)
-                session.diagnose("session.auto-collapse", ["accepted": accepted])
-            }
+        guard geometricallyOutside || covered else {
+            outsideSince = nil
+            session.diagnoseLeaveGate("inside-window-or-pin")
             return
         }
-        session.diagnoseLeaveGate(!geometricallyOutside ? "inside-window-or-pin"
-            : pointerInSibling ? "sibling-pointer" : siblingFocused ? "sibling-focused" : "sibling-grace")
-        outsideSince = nil
-    }
-
-    /// The app is frontmost and its focused window is a sibling of the stashed
-    /// one: the user is working with the app, so the expanded stash stays out.
-    private func isSiblingWindowFocused(_ session: StashSession) -> Bool {
-        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == session.pid,
-              let focused = session.services.control.focusedWindow(of: session.appElement) else {
-            return false
+        session.diagnoseLeaveGate(covered ? "covered-window" : "outside-dwell")
+        if outsideSince == nil { outsideSince = now }
+        if LeaveCollapsePolicy.shouldCollapse(outsideSince: outsideSince, now: now) {
+            outsideSince = nil
+            let accepted = session.collapse(source: .automatic)
+            session.diagnose("session.auto-collapse", ["accepted": accepted])
         }
-        return !session.sameWindow(as: focused)
     }
 
     func deferGeometry(for session: StashSession) {
         pendingGeometryDetach?.cancel()
+        geometryRevision &+= 1
+        let revision = geometryRevision
         let lifecycle = session.lifecycleGeneration
         let work = DispatchWorkItem { [weak self, weak session] in
             guard let self, let session, session.lifecycleGeneration == lifecycle else { return }
@@ -165,6 +145,13 @@ final class ExpandedLeaveWatcher {
             if (NSEvent.pressedMouseButtons & 1) != 0 {
                 self.deferGeometry(for: session)
             } else {
+                let deferred = session.services.control.deferWhileAXBusy(pid: session.pid, owner: self) { [weak self, weak session] in
+                    guard let self, let session, session.lifecycleGeneration == lifecycle,
+                          self.geometryRevision == revision else { return }
+                    if NSEvent.pressedMouseButtons & 1 != 0 { self.deferGeometry(for: session) }
+                    else { self.reconcileExternalGeometry(session) }
+                }
+                if deferred { return }
                 self.reconcileExternalGeometry(session)
             }
         }
@@ -173,7 +160,8 @@ final class ExpandedLeaveWatcher {
     }
 
     private func reconcileExternalGeometry(_ session: StashSession) {
-        guard !session.environmentGate.state.blocksUserGeometry, !session.awaitingWindowControl, !session.busy else { return }
+        guard !session.environmentGate.state.blocksUserGeometry, !session.awaitingWindowControl,
+              !session.busy, session.confirmations.compensation == nil else { return }
         if session.environmentGate.onReconcileUnannouncedTopology?() == true { return }
         guard let edge = session.edge, let displayID = session.displayID else { return }
         guard let minimized = session.services.control.isMinimized(session.windowElement) else {
@@ -194,6 +182,33 @@ final class ExpandedLeaveWatcher {
         let observedFrame = session.services.control.frame(of: session.windowElement)
         guard let frame = observedFrame ?? (minimized ? session.restoreFrame : nil) else { return }
         let displays = DisplayCatalog.adjacencyGeometries()
+        if !wasDragged, !minimized, session.isCollapsed, session.presentation == .slideOffscreen,
+           let source = displays.first(where: { $0.id == displayID }), let saved = session.restoreFrame {
+            if session.recoveryEpochActive { session.onControlReady?(session); return }
+            let surface = session.windowID.flatMap {
+                session.services.surface.recoverySurface(windowID: $0, pid: session.pid)
+            }
+            let expected = CGRect(origin: StashGeometryPolicy.visualHiddenOrigin(edge: edge, frame: saved,
+                display: source.frame, lockedWidth: saved.width), size: saved.size)
+            let park = OuterParkPolicy.observe(axFrame: frame, surfaceFrame: surface?.frame, minimized: minimized,
+                expected: expected, display: source.frame, others: displays.filter { $0.id != displayID }.map(\.frame),
+                edge: edge, frameWritten: true, alphaSet: true, observedAlpha: surface?.alpha, settled: true)
+            guard case let .failed(reason) = park else { return }
+            let overlap = WindowRecoveryPolicy.visibleOverlapWidth(of: frame, on: source.frame)
+            if overlap > 0.5, overlap < frame.width - 0.5, reason != .bledOntoNeighbor, reason != .frameUnreadable,
+               session.upgradeOuterPark(reason, on: source, merged: false, details: [
+                   "stage": "lateClamp", "display": source.id, "edge": edge == .left ? "left" : "right",
+                   "visibleOverlap": String(format: "%.1f", Double(overlap)),
+                   "observedAlpha": surface?.alpha.map { String(format: "%.2f", Double($0)) } ?? "n/a"
+               ], late: true) { return }
+            // Never rebind to the neighbor because of a system clamp. An
+            // acknowledged minimize that lost control already has a retry owner.
+            if !session.awaitingWindowControl, !session.presentationRequests.hasOutstandingRequest,
+               !session.refreshCollapsePresentation(), !session.awaitingWindowControl {
+                session.shutdown(event: .visibleFallback)
+            }
+            return
+        }
         let action = StashSessionPolicy.externalGeometryAction(
             phase: session.phase, presentation: session.presentation, frame: frame,
             displayID: displayID, edge: edge, displays: displays,
@@ -239,10 +254,6 @@ extension StashSession {
     var outsideSince: Date? {
         get { leaveWatcher.outsideSince }
         set { leaveWatcher.outsideSince = newValue }
-    }
-    var lastSiblingInteractionAt: Date? {
-        get { leaveWatcher.lastSiblingInteractionAt }
-        set { leaveWatcher.lastSiblingInteractionAt = newValue }
     }
     var diagnosticLeaveReason: String? {
         get { leaveWatcher.diagnosticLeaveReason }
@@ -295,6 +306,9 @@ extension StashSession {
     }
 
     func adoptExternalPlacement(frame: CGRect, display: DisplayGeometry, edge: DisplayEdge) {
+        if self.displayID != display.id || self.edge != edge {
+            outerMinimizeFallbackAnchor = nil
+        }
         self.edge = edge
         displayID = display.id
         restoreFrame = frame
@@ -315,9 +329,8 @@ extension StashSession {
         preferredRelativeY = StashGeometryPolicy.relativeY(of: frame, in: display.visibleFrame)
         rescueVisibleFrame = frame
         rescueDisplayFrame = display.frame
-        presentation = StashSessionPolicy.collapsePresentation(
-            at: edge, of: display, windowFrame: frame, in: DisplayCatalog.adjacencyGeometries()
-        )
+        let natural = classifyEdge(edge, on: display, frame: frame, in: DisplayCatalog.adjacencyGeometries())
+        presentation = outerMinimizeFallbackAnchor == nil ? natural : .systemMinimize
         if presentation == .systemMinimize { refreshSeamSpaceAvailability() }
         rescue.persist(session: self)
         showMarker(windowQuartz: frame)

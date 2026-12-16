@@ -13,6 +13,8 @@ enum PresentationSurfaceID: String, CaseIterable {
     case modalAlert = "modal_alert_engine"
     case perfRecorderError = "performance_recording_error"
     case perfReportSave = "performance_report_save"
+    case failureReportError = "failure_report_error"
+    case failureReportSave = "failure_report_save"
     case insetPocket = "lab_inset_pocket"
     case hoverRoster = "lab_hover_roster"
     case quickRecallHud = "lab_quick_recall_hud"
@@ -62,14 +64,16 @@ private final class SurfacePanel: NSPanel {
     override var canBecomeKey: Bool { acceptsKeyInput }
     override var canBecomeMain: Bool { false }
 
-    init(frame: CGRect, ignoresMouseEvents: Bool, acceptsKeyInput: Bool) {
+    init(frame: CGRect, ignoresMouseEvents: Bool, acceptsKeyInput: Bool,
+         level: NSWindow.Level = .floating, hasShadow: Bool = true) {
         self.acceptsKeyInput = acceptsKeyInput
         super.init(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel],
                    backing: .buffered, defer: true)
         self.ignoresMouseEvents = ignoresMouseEvents
         isReleasedWhenClosed = false
         isFloatingPanel = true
-        level = .floating
+        self.level = level
+        self.hasShadow = hasShadow
         isOpaque = false
         backgroundColor = .clear
         hidesOnDeactivate = false
@@ -116,7 +120,17 @@ final class PresentationHost {
         }
         switch intent.placement {
         case let .panel(frame, ignoresMouse, acceptsKey):
-            let panel = SurfacePanel(frame: frame, ignoresMouseEvents: ignoresMouse, acceptsKeyInput: acceptsKey)
+            let isPocket = intent.surfaceID == .insetPocket
+            let panel = SurfacePanel(
+                frame: frame,
+                ignoresMouseEvents: ignoresMouse,
+                acceptsKeyInput: acceptsKey,
+                level: isPocket ? .mainMenu : .floating,
+                hasShadow: !isPocket
+            )
+            // AppKit's default panel zoom changes the WindowServer frame
+            // during a drag. The pocket view already supplies its own fade.
+            if isPocket { panel.animationBehavior = .none }
             guard isActive(token) else { return token }
             entries[intent.surfaceID]?.close = {
                 panel.orderOut(nil)

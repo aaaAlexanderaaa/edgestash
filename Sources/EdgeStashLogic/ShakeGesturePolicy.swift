@@ -37,7 +37,7 @@ public struct ShakeGesturePolicy {
         direction = 0
     }
 
-    public mutating func sample(x: Double, at time: TimeInterval) -> Bool {
+    public mutating func sample(x: Double, at time: TimeInterval, windowMoved: Bool = true) -> Bool {
         guard let previous = lastSample, let lo = low, let hi = high else { return false }
         guard x.isFinite, time.isFinite else { end(); return false }
         guard time >= previous, time <= previous + Self.interval else {
@@ -75,7 +75,9 @@ public struct ShakeGesturePolicy {
         direction = -direction
         if direction > 0 { high = point } else { low = point }
 
-        guard turns.count == 4, time <= turns[0].time + Self.interval,
+        // Keep the original stroke if WindowServer lags an early sample.
+        // Only a verified window move may trigger or consume the cooldown.
+        guard windowMoved, turns.count == 4, time <= turns[0].time + Self.interval,
               lastTrigger.map({ time >= $0 + Self.cooldown }) ?? true else { return false }
         let path = turns + [point]
         for (a, b) in zip(path, path.dropFirst()) {

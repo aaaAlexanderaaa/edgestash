@@ -192,6 +192,53 @@ public enum DisplayEdgePolicy {
         preferences[display.id] ?? defaultSelection(for: display, in: displays)
     }
 
+    /// Edge selection for explicit pocket capture (Shift+Drag / Shake).
+    /// Honors explicit per-display overrides; when unconfigured and display-Space
+    /// seam transport is available, allows shared interior seams too so middle
+    /// displays work out of the box without enabling accidental passive capture.
+    public static func explicitPocketSelection(
+        for display: DisplayGeometry,
+        in displays: [DisplayGeometry],
+        preferences: [String: DisplayEdgeSelection],
+        sharedSeamAvailable: Bool
+    ) -> DisplayEdgeSelection {
+        if let explicit = preferences[display.id] {
+            return explicit
+        }
+        if sharedSeamAvailable {
+            return DisplayEdgeSelection(leftEnabled: true, rightEnabled: true)
+        }
+        return defaultSelection(for: display, in: displays)
+    }
+
+    /// Resolves whether a global Dock side actually blocks an edge on `display`.
+    /// On multi-display Macs, a left or right Dock only occupies the display
+    /// reserving space on that side, or (when auto-hidden) the corresponding
+    /// outer-boundary display.
+    public static func blockedDockSide(
+        for display: DisplayGeometry,
+        in displays: [DisplayGeometry],
+        dockSide: String?
+    ) -> String? {
+        guard let dockSide else { return nil }
+        switch dockSide {
+        case "left":
+            if display.visibleFrame.minX - display.frame.minX > 1 { return "left" }
+            guard !displays.contains(where: { $0.visibleFrame.minX - $0.frame.minX > 1 }),
+                  adjacency(at: .left, of: display, in: displays) == .outer else { return nil }
+            let minX = displays.map(\.frame.minX).min() ?? display.frame.minX
+            return abs(display.frame.minX - minX) <= adjacencyTolerance ? "left" : nil
+        case "right":
+            if display.frame.maxX - display.visibleFrame.maxX > 1 { return "right" }
+            guard !displays.contains(where: { $0.frame.maxX - $0.visibleFrame.maxX > 1 }),
+                  adjacency(at: .right, of: display, in: displays) == .outer else { return nil }
+            let maxX = displays.map(\.frame.maxX).max() ?? display.frame.maxX
+            return abs(display.frame.maxX - maxX) <= adjacencyTolerance ? "right" : nil
+        default:
+            return dockSide
+        }
+    }
+
     private static func touches(
         _ candidate: DisplayGeometry,
         edge: DisplayEdge,

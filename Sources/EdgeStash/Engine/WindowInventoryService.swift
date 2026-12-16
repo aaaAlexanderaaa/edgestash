@@ -14,6 +14,7 @@ final class WindowInventoryService {
     private var discoveryGeneration: UInt = 0
     private var pendingReads: [pid_t: Progress] = [:]
     private var appObservers: [pid_t: (app: NSRunningApplication, token: AXNotificationRegistration)] = [:]
+    private var deferredObserverPIDs = Set<pid_t>()
 
     var onTrustLost: (() -> Void)?
     var onSync: (() -> Void)?
@@ -90,7 +91,7 @@ final class WindowInventoryService {
             let bundleMatches = app?.bundleIdentifier.map { $0 == session.bundleID }
             let launchMatches = session.processLaunchDate.flatMap { recorded in app?.launchDate.map { $0 == recorded } }
             let processGone = WindowRecoveryPolicy.processConfirmedGone(
-                exists: exists, terminated: app?.isTerminated == true,
+                exists: exists, terminated: session.application.isTerminated || app?.isTerminated == true,
                 bundleMatches: bundleMatches, launchMatches: launchMatches
             )
             if let event = SessionLifecyclePolicy.syncEndEvent(
@@ -121,6 +122,9 @@ final class WindowInventoryService {
         let group = afterValidation.map { _ in DispatchGroup() }
         for app in apps {
             guard let bundleID = app.bundleIdentifier else { continue }
+            // Never spend a routine discovery slot between an owned write
+            // and its confirmation. Explicit wake/repair validation still runs.
+            if group == nil && shouldYieldRoutineScan(of: app) { continue }
             scheduleDiscovery(app: app, bundleID: bundleID, group: group)
         }
         if let group, let afterValidation {
@@ -153,14 +157,48 @@ final class WindowInventoryService {
         var numbered: [(AXUIElement, UInt32?, CGFloat)] = []
         var complete = false
         var status: AXError = .cannotComplete
+        var failedRoles: [(AXUIElement, AXError)] = []
+        var stalled = false
+
+        /// An unsupported field affects one window. A blocked process or
+        /// unavailable lane must not incur another timeout per sibling.
+        mutating func shouldStop(_ status: AXError) -> Bool {
+            if status == .cannotComplete || status == .apiDisabled {
+                stalled = true
+                complete = false
+            }
+            return stalled
+        }
+
+        mutating func checkBindings(_ known: [(AXUIElement, UInt32?)], work: Progress,
+                                    role: (AXUIElement) -> AXError?) {
+            for (window, _) in known {
+                guard !stalled, !work.isCancelled else { return }
+                // Busy is a local scheduling decision, not a broken reference.
+                guard let error = role(window), error != .success else { continue }
+                failedRoles.append((window, error))
+                // This pass may have copied the old number before its role
+                // failed. Do not let that cache rebind its own failed handle.
+                numbered.removeAll { CFEqual($0.0, window) }
+                complete = false
+                if shouldStop(error) { return }
+            }
+        }
     }
 
     private static func readWindows(control: WindowControlPort, appElement: AXUIElement,
                                     known: [(AXUIElement, UInt32?)], trackedNumbers: Set<UInt32>?,
-                                    work: Progress? = nil) -> Readback {
+                                    work: Progress? = nil, discoveryPriority: Bool = false) -> Readback {
         var read = Readback()
-        guard work?.isCancelled != true else { return read }
-        read.focused = control.focusedWindow(of: appElement)
+        var pid: pid_t = 0
+        guard work?.isCancelled != true, AXUIElementGetPid(appElement, &pid) == .success,
+              pid > 0, pid != getpid() else { return read }
+        func belongsToApp(_ element: AXUIElement) -> Bool {
+            var owner: pid_t = 0
+            return AXUIElementGetPid(element, &owner) == .success && owner == pid
+        }
+        let focused = discoveryPriority ? control.focusedWindowForDiscovery(of: appElement) : control.focusedWindow(of: appElement)
+        if let focused, belongsToApp(focused) { read.focused = focused }
         guard work?.isCancelled != true else { return read }
         // A healthy one-off already owns its exact reference: no sibling scan.
         if let trackedNumbers, trackedNumbers.isSubset(of: Set(known.compactMap { $0.1 })) {
@@ -168,22 +206,37 @@ final class WindowInventoryService {
         }
         let enumeration = control.windowsResult(of: appElement)
         read.status = enumeration.status
-        read.complete = enumeration.status == .success
+        read.complete = enumeration.status == .success && (focused == nil || read.focused != nil)
+        guard !read.shouldStop(enumeration.status) else { return read }
+        let priority: AXProcessLanes.Priority = discoveryPriority ? .discovery : .interactive
         var windows = enumeration.value ?? []
         if let focused = read.focused, !windows.contains(where: { CFEqual($0, focused) }) { windows.append(focused) }
         for window in windows {
             guard work?.isCancelled != true else { return read }
+            guard belongsToApp(window) else { read.complete = false; continue }
             let prior = known.first { CFEqual($0.0, window) }
-            let id = prior?.1 ?? control.windowID(of: window)
+            var id = prior?.1
+            if id == nil {
+                let number = control.windowIDResult(of: window, priority: priority)
+                guard !read.shouldStop(number.status), work?.isCancelled != true else { return read }
+                id = number.value
+            }
             if let trackedNumbers {
                 guard let id else { read.complete = false; continue }
                 guard trackedNumbers.contains(id) else { continue }
             }
-            guard let subrole = control.subrole(of: window) else { read.complete = false; continue }
+            let role = control.subroleResult(of: window, priority: priority)
+            guard !read.shouldStop(role.status), work?.isCancelled != true else { return read }
+            guard let subrole = role.value else { read.complete = false; continue }
             guard subrole == kAXStandardWindowSubrole,
                   !read.numbered.contains(where: { CFEqual($0.0, window) }) else { continue }
             if id == nil { read.complete = false }
-            read.numbered.append((window, id, prior == nil ? control.frame(of: window)?.width ?? 0 : 0))
+            // A tracked one-off already owns its initial size. Minimized
+            // windows can lack geometry without losing their exact identity.
+            let frame = prior == nil && trackedNumbers == nil
+                ? control.frameResult(of: window, priority: priority) : nil
+            read.numbered.append((window, id, frame?.value?.width ?? 0))
+            if let frame, read.shouldStop(frame.status) { return read }
         }
         return read
     }
@@ -201,24 +254,27 @@ final class WindowInventoryService {
         let tracked = trackedNumbers(app, bundleID: bundleID)
         let control = services.control
         DispatchQueue.global(qos: .utility).async { [weak self] in
-            let read = Self.readWindows(control: control, appElement: appElement, known: known,
-                                        trackedNumbers: tracked, work: work)
-            var failed: [(AXUIElement, AXError)] = []
-            for (window, _) in known {
-                if work.isCancelled { break }
-                let status = control.roleAlive(window)
-                if status != .success { failed.append((window, status)) }
-            }
-            let failures = failed
-            DispatchQueue.main.async { [weak self] in
+            var read = Self.readWindows(control: control, appElement: appElement, known: known,
+                                        trackedNumbers: tracked, work: work, discoveryPriority: true)
+            read.checkBindings(known, work: work, role: control.roleAlive)
+            DispatchQueue.main.async { [weak self, read] in
                 defer { group?.leave() }
                 guard let self, self.pendingReads[pid] === work else { return }
                 self.pendingReads.removeValue(forKey: pid)
-                guard !work.isCancelled, self.isRunning, !self.environmentGate.state.blocksUserGeometry,
+                guard self.isRunning, !self.environmentGate.state.blocksUserGeometry,
                       !app.isTerminated, NSRunningApplication(processIdentifier: pid)?.isEqual(app) == true,
                       self.observesWindows(of: app, bundleID: bundleID),
                       AccessibilityGrant.isTrusted(prompt: false) else { return }
-                for (element, status) in failures {
+                // A validation requested while this cancelled read still held
+                // the slot must not be lost until the next periodic scan.
+                if work.isCancelled {
+                    if let waiting = self.sessions.first(where: { $0.awaitingWindowControl && $0.application.isEqual(app) }) {
+                        self.queueControlValidation(waiting)
+                    }
+                    return
+                }
+                if group == nil && self.shouldYieldRoutineScan(of: app) { return }
+                for (element, status) in read.failedRoles {
                     guard let session = self.sessions.first(where: { $0.application.isEqual(app)
                         && !$0.awaitingWindowControl && $0.windowElement === element }) else { continue }
                     session.diagnose("session.role-check-failed", ["error": status.rawValue])
@@ -249,10 +305,67 @@ final class WindowInventoryService {
         guard let window = services.control.focusedWindow(of: appElement) else { return nil }
         var owner: pid_t = 0
         guard AXUIElementGetPid(window, &owner) == .success, owner == pid,
-              let number = services.control.windowID(of: window), isRunning,
-              discoveryGeneration == generation, !environmentGate.state.blocksUserGeometry else { return nil }
+              let number = services.control.windowID(of: window), number != 0,
+              isRunning, !app.isTerminated, discoveryGeneration == generation,
+              !environmentGate.state.blocksUserGeometry else { return nil }
         return LockedWindow(app: app, appElement: appElement, windowElement: window,
                             bundleID: id, windowID: number, generation: generation)
+    }
+
+    enum CaptureReadiness { case ready, busy, invalidated }
+
+    /// An advisory read only. Never queue a second capture command behind
+    /// discovery. A delayed drop still needs the original process, window
+    /// binding (when known) and inventory generation, then an exact AX lock.
+    func captureReadiness(in app: NSRunningApplication, windowID: UInt32) -> () -> CaptureReadiness {
+        let generation = discoveryGeneration, pid = app.processIdentifier
+        let matching = sessions.filter { $0.pid == pid && $0.windowID == windowID }
+        guard matching.count <= 1 else { return { .invalidated } }
+        let original = matching.first
+        let binding = original?.windowBindingGeneration, lifecycle = original?.lifecycleGeneration
+        return { [weak self, weak original] in
+            guard let self, self.isRunning, !app.isTerminated, app.processIdentifier == pid,
+                  self.discoveryGeneration == generation, !self.environmentGate.state.blocksUserGeometry else {
+                return .invalidated
+            }
+            if let binding, let lifecycle {
+                guard let original, original.windowID == windowID, original.isIdle,
+                      self.sessions.contains(where: { $0 === original }),
+                      WindowRecoveryPolicy.acceptsCallback(binding: binding, currentBinding: original.windowBindingGeneration,
+                          lifecycle: lifecycle, currentLifecycle: original.lifecycleGeneration) else { return .invalidated }
+            }
+            return self.services.control.hasPendingAXWork(pid: pid) ? .busy : .ready
+        }
+    }
+
+    /// Lock a specific window by exact CGWindowID (fast-pathing focusedWindow
+    /// first, then falling back to AXWindows so unfocused windows dragged with
+    /// Shift can still be captured reliably).
+    func lockWindow(in app: NSRunningApplication, windowID targetWindowID: UInt32) -> LockedWindow? {
+        guard targetWindowID != 0 else { return nil }
+        let pid = app.processIdentifier, generation = discoveryGeneration
+        if let focused = lockFocusedWindow(in: app), focused.windowID == targetWindowID {
+            return focused
+        }
+        // Both paths belong to the original click. A focus read that
+        // outlived its generation cannot start a fresh discovery fallback.
+        guard isRunning, discoveryGeneration == generation, !environmentGate.state.blocksUserGeometry,
+              pid > 0, pid != getpid(), !app.isTerminated,
+              let id = app.bundleIdentifier, !id.isEmpty, id != Bundle.main.bundleIdentifier else { return nil }
+        let appElement = AXUIElementCreateApplication(pid)
+        guard let windows = services.control.windowsForCapture(of: appElement).value else { return nil }
+        var match: AXUIElement?
+        for window in windows {
+            var owner: pid_t = 0
+            guard AXUIElementGetPid(window, &owner) == .success, owner == pid,
+                  services.control.windowID(of: window) == targetWindowID else { continue }
+            if let match, !CFEqual(match, window) { return nil }
+            match = window
+        }
+        guard let match, isRunning, !app.isTerminated, discoveryGeneration == generation,
+              !environmentGate.state.blocksUserGeometry else { return nil }
+        return LockedWindow(app: app, appElement: appElement, windowElement: match,
+                            bundleID: id, windowID: targetWindowID, generation: generation)
     }
 
     func session(for lock: LockedWindow, oneOff: Bool) -> StashSession? {
@@ -349,7 +462,7 @@ final class WindowInventoryService {
                 owner = owners.contains(where: { $0.pid != pid }) ? .differentProcess : owners.isEmpty ? .absent : .owned
             } else { owner = .unavailable }
             let decision = WindowRecoveryPolicy.bindingDecision(
-                sameProcessLifetime: session.processLaunchDate != nil && session.processLaunchDate == app.launchDate,
+                sameProcessLifetime: session.binding.matchesProcessLifetime(app),
                 enumerationSucceeded: enumerationComplete,
                 matchingReferences: matches.count, owner: owner,
                 destructionNotified: session.destructionNotified
@@ -363,8 +476,11 @@ final class WindowInventoryService {
             case .confirmedGone:
                 session.shutdown(event: .windowDestroyed)
             case .rebind:
-                guard let window = matches.first,
+                var ownerPID: pid_t = 0
+                guard let window = matches.first, let number = session.windowID,
                       owners?.first(where: { $0.pid == pid })?.alpha != nil,
+                      AXUIElementGetPid(window, &ownerPID) == .success, ownerPID == pid,
+                      self.services.control.windowID(of: window) == number,
                       let minimized = self.services.control.isMinimized(window),
                       minimized || self.services.control.frame(of: window) != nil else { continue }
                 session.rebindWindow(appElement: appElement, windowElement: window)
@@ -412,7 +528,9 @@ final class WindowInventoryService {
            let session = bindings.first(where: { !$0.awaitingWindowControl && $0.sameWindow(as: focused) }),
            let id = session.windowID, !claimed(id, byOtherThan: session),
            sessions.contains(where: { $0 === session }) { result.focusedSession = session }
-        if observesWindows(of: app, bundleID: bundleID) { watchFocusedWindow(app: app, appElement: appElement) }
+        if !read.stalled, observesWindows(of: app, bundleID: bundleID) {
+            watchFocusedWindow(app: app, appElement: appElement)
+        }
         return result
     }
 
@@ -427,7 +545,7 @@ final class WindowInventoryService {
                   self.sessions.contains(where: { $0 === session }),
                   AccessibilityGrant.isTrusted(prompt: false),
                   let app = NSRunningApplication(processIdentifier: session.pid),
-                  app.launchDate == session.processLaunchDate else { return }
+                  session.binding.matchesProcessLifetime(app) else { return }
             self.scheduleDiscovery(app: app, bundleID: session.bundleID)
         }
     }
@@ -456,7 +574,10 @@ final class WindowInventoryService {
             self?.pendingReads[ready.pid]?.cancel()
             self?.onControlReady?(ready)
         }
-        session.onPendingWriteChanged = { [weak self] in self?.onPendingWriteChanged?() }
+        session.onPendingWriteChanged = { [weak self, weak session] in
+            self?.onPendingWriteChanged?()
+            if let session { self?.resumeDeferredObservers(for: session.pid) }
+        }
         session.onEnded = { [weak self] ended, event in
             guard let self else { return }
             self.detach(ended)
@@ -466,16 +587,18 @@ final class WindowInventoryService {
                 self.removeAppObserver(ended.pid)
             }
             self.pendingReads[ended.pid]?.cancel()
+            self.resumeDeferredObservers(for: ended.pid)
             self.onSessionEnded?(ended, event)
             self.publishSnapshots()
         }
         session.onChanged = { [weak self] changed in
+            self?.resumeDeferredObservers(for: changed.pid)
             self?.onSessionChanged?(changed)
             self?.publishSnapshots()
         }
         session.onCollapsed = { [weak self] collapsed in self?.onSessionCollapsed?(collapsed) }
         session.onExpanded = { [weak self] expanded in
-            self?.remember(expanded)
+            if expanded.rememberOnExpansion { self?.remember(expanded) }
             self?.onSessionExpanded?(expanded)
         }
         session.onPresentationRequested = { [weak self] in self?.onPresentationRequested?($0, $1) }
@@ -510,8 +633,45 @@ final class WindowInventoryService {
             }
             appObservers[pid] = (app, observation)
         }
-        let windows = sessions.filter { $0.application.isEqual(app) }.compactMap { $0.binding.observer }
-        if let focus = appObservers[pid]?.token { services.control.registerNotifications([focus] + windows) }
+        guard let focus = appObservers[pid]?.token else { return }
+        // Defer background observer registration off the current main-thread turn
+        // so synchronous shortcut/capture AX calls for this PID do not self-starve
+        // against AXProcessLanes' idle-only main-thread guard.
+        services.clock.asyncMain { [weak self, weak focus] in
+            guard let self, self.isRunning, let focus,
+                  self.appObservers[pid]?.token === focus,
+                  !focus.cancelled.isCancelled, !app.isTerminated else { return }
+            let windows = self.sessions
+                .filter { $0.application.isEqual(app) }
+                .compactMap { $0.binding.observer }
+                .filter { !$0.cancelled.isCancelled }
+            self.services.control.registerNotifications([focus] + windows) { [weak self, weak focus] in
+                guard let self, self.isRunning, let focus, self.appObservers[pid]?.token === focus,
+                      !focus.cancelled.isCancelled, !app.isTerminated else { return false }
+                // The next main turn can still be inside an animation or a
+                // pending minimize. Let completion resume the batch, not a timer.
+                if self.environmentGate.state.blocksUserGeometry || self.hasActiveWrite(for: pid) {
+                    self.deferredObserverPIDs.insert(pid)
+                    return false
+                }
+                self.deferredObserverPIDs.remove(pid)
+                return true
+            }
+        }
+    }
+
+    private func hasActiveWrite(for pid: pid_t) -> Bool {
+        sessions.contains { $0.pid == pid && ($0.busy || $0.hasPendingWriteConfirmation) }
+    }
+
+    private func shouldYieldRoutineScan(of app: NSRunningApplication) -> Bool {
+        hasActiveWrite(for: app.processIdentifier)
+            && !sessions.contains { $0.awaitingWindowControl && $0.application.isEqual(app) }
+    }
+
+    private func resumeDeferredObservers(for pid: pid_t) {
+        guard deferredObserverPIDs.remove(pid) != nil, let registration = appObservers[pid] else { return }
+        watchFocusedWindow(app: registration.app, appElement: registration.token.element)
     }
 
     private func enqueueFocus(_ app: NSRunningApplication, registration: AXNotificationRegistration) {
@@ -555,6 +715,13 @@ final class WindowInventoryService {
             ?? idle.first { $0.pid != pid && $0.isEligibleForCapture }
     }
 
+    func noteUserInput(at timestamp: TimeInterval) {
+        // A monitor can deliver the key/click that initiated the command late.
+        guard let choice = environmentGate.revealFocus, timestamp > choice.issuedAt else { return }
+        environmentGate.revealFocus = nil
+        sessions.first { $0.mergeID == choice.sessionID }?.focusReturn.cancel()
+    }
+
     func remember(_ session: StashSession) {
         preferenceSequence &+= 1
         session.preferredOrder = preferenceSequence
@@ -575,6 +742,7 @@ final class WindowInventoryService {
     }
 
     private func removeAppObserver(_ pid: pid_t) {
+        deferredObserverPIDs.remove(pid)
         guard let registration = appObservers.removeValue(forKey: pid) else { return }
         registration.token.invalidate()
     }

@@ -1,18 +1,93 @@
+import EdgeStashLogic
 import Foundation
 
 /// A package-level diagnostic flag is independent of compiler optimization.
-/// Ordinary Release never evaluates snapshots or creates the log directory.
+/// Ordinary Release never creates the log directory unless timed local file
+/// logging is enabled. An always-on bounded in-memory ring buffer records
+/// structured failure transitions with zero routine disk I/O.
 enum StashDiagnostics {
-    static let isEnabled: Bool = {
+    static let isBuildEnabled: Bool = {
         #if DEBUG
         return true
         #else
         return Bundle.main.object(forInfoDictionaryKey: "EdgeStashRuntimeDiagnostics") as? Bool == true
         #endif
     }()
-    private static let writer: StashDiagnosticWriter? = isEnabled ? StashDiagnosticWriter(directory:
-        FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Logs/EdgeStash", isDirectory: true)) : nil
+
+    static let logDirectoryURL: URL = FileManager.default
+        .urls(for: .libraryDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("Logs/EdgeStash", isDirectory: true)
+
+    private static let stateLock = NSLock()
+    private static var cachedWriter: StashDiagnosticWriter?
+    private static var timedLoggingUntilValue: Date?
+    private static var failureRing = FailureDiagnosticRingBuffer()
+    private static var failureThrottle: [String: TimeInterval] = [:]
+    private static var failureObserver: (() -> Void)?
+    private static var notifyScheduled = false
+    private static let isoFormatter: ISO8601DateFormatter = {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter
+    }()
+
+    static var isEnabled: Bool {
+        isBuildEnabled || isTimedFileLoggingActive
+    }
+
+    static var isTimedFileLoggingActive: Bool {
+        let now = Date()
+        var expiredWriter: StashDiagnosticWriter?
+        var shouldNotify = false
+        let active: Bool = withLock {
+            guard let until = timedLoggingUntilValue else { return false }
+            if TimedDiagnosticLogPolicy.isActive(until: until, now: now) {
+                return true
+            }
+            timedLoggingUntilValue = nil
+            shouldNotify = true
+            if !isBuildEnabled {
+                expiredWriter = cachedWriter
+            }
+            return false
+        }
+        expiredWriter?.close()
+        if shouldNotify { notifyObserver() }
+        return active
+    }
+
+    static var timedFileLoggingUntil: Date? {
+        _ = isTimedFileLoggingActive
+        return withLock { timedLoggingUntilValue }
+    }
+
+    static var timedFileLoggingRemainingSeconds: Int {
+        let now = Date()
+        let until = timedFileLoggingUntil
+        return TimedDiagnosticLogPolicy.remainingSeconds(until: until, now: now)
+    }
+
+    static func enableTimedFileLogging(duration: TimeInterval = TimedDiagnosticLogPolicy.defaultDuration) {
+        let until = TimedDiagnosticLogPolicy.expirationDate(startingAt: Date(), duration: duration)
+        withLock {
+            timedLoggingUntilValue = until
+        }
+        record("diagnostics.timed-logging-started", ["durationSeconds": Int(duration)])
+        notifyObserver()
+    }
+
+    static func disableTimedFileLogging() {
+        let wasActive = isTimedFileLoggingActive
+        if wasActive {
+            record("diagnostics.timed-logging-stopped")
+        }
+        let writerToClose: StashDiagnosticWriter? = withLock {
+            timedLoggingUntilValue = nil
+            return isBuildEnabled ? nil : cachedWriter
+        }
+        writerToClose?.close()
+        notifyObserver()
+    }
 
     static func start() {
         record("app.start", [
@@ -26,11 +101,114 @@ enum StashDiagnostics {
     static func record(_ event: String, _ fields: @autoclosure () -> [String: Any] = [:],
                        throttleKey: String? = nil) {
         guard isEnabled else { return }
-        writer?.append(event, fields: fields(), throttleKey: throttleKey)
+        activeWriter()?.append(event, fields: fields(), throttleKey: throttleKey)
+    }
+
+    /// Always records into the bounded in-memory failure ring buffer (zero
+    /// routine disk I/O), and forwards to the JSONL writer when file logging is active.
+    static func recordFailure(
+        category: FailureDiagnosticCategory,
+        event: String,
+        reason: String,
+        appBundleID: String? = nil,
+        details: [String: String] = [:],
+        throttleKey: String? = nil
+    ) {
+        let now = Date()
+        let uptime = ProcessInfo.processInfo.systemUptime
+        let entry: FailureDiagnosticEntry? = withLock {
+            if let key = throttleKey {
+                if let previous = failureThrottle[key], uptime - previous < 5 {
+                    return nil
+                }
+                if failureThrottle.count >= 512 {
+                    failureThrottle.removeAll()
+                }
+                failureThrottle[key] = uptime
+            }
+            let timestamp = isoFormatter.string(from: now)
+            return failureRing.append(
+                timestampISO8601: timestamp,
+                uptime: uptime,
+                category: category,
+                event: event,
+                reason: reason,
+                appBundleID: appBundleID,
+                details: details
+            )
+        }
+        guard let entry else { return }
+        notifyObserver()
+        if isEnabled {
+            var payload: [String: Any] = [
+                "category": entry.category.rawValue,
+                "reason": entry.reason
+            ]
+            if let app = entry.appBundleID {
+                payload["app"] = app
+            }
+            if !entry.details.isEmpty {
+                payload["details"] = entry.details
+            }
+            activeWriter()?.append(entry.event, fields: payload, throttleKey: throttleKey)
+        }
+    }
+
+    static func failureSnapshot() -> (entries: [FailureDiagnosticEntry], summary: FailureDiagnosticSummary) {
+        withLock {
+            (failureRing.entries, failureRing.summary)
+        }
+    }
+
+    static func clearFailures() {
+        withLock {
+            failureRing.clear()
+            failureThrottle.removeAll()
+        }
+        notifyObserver()
+    }
+
+    static func setFailureObserver(_ observer: (() -> Void)?) {
+        withLock {
+            failureObserver = observer
+        }
     }
 
     static func flush() {
+        let writer = withLock { cachedWriter }
         writer?.flush()
+    }
+
+    private static func activeWriter() -> StashDiagnosticWriter? {
+        guard isEnabled else { return nil }
+        return withLock {
+            if let cachedWriter { return cachedWriter }
+            let writer = StashDiagnosticWriter(directory: logDirectoryURL)
+            cachedWriter = writer
+            return writer
+        }
+    }
+
+    private static func notifyObserver() {
+        let shouldDispatch: Bool = withLock {
+            guard failureObserver != nil, !notifyScheduled else { return false }
+            notifyScheduled = true
+            return true
+        }
+        guard shouldDispatch else { return }
+        DispatchQueue.main.async {
+            let callback: (() -> Void)? = withLock {
+                notifyScheduled = false
+                return failureObserver
+            }
+            callback?()
+        }
+    }
+
+    private static func withLock<T>(_ body: () -> T) -> T {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return body()
     }
 }
 
@@ -87,6 +265,14 @@ final class StashDiagnosticWriter {
     }
 
     func flush() { queue.sync {} }
+
+    func close() {
+        queue.async { [self] in
+            try? handle?.close()
+            handle = nil
+            size = 0
+        }
+    }
 
     private var current: URL { directory.appendingPathComponent("runtime.jsonl") }
 

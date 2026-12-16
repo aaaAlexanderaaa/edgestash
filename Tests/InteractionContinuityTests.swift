@@ -272,7 +272,7 @@ func runInteractionContinuityTests(_ expect: (Bool, String) -> Void) {
         let members = ["A", "B"].map {
             MergeMember(id: $0, edge: edge, screenFrame: CGRect(x: 0, y: 0, width: 1440, height: 900),
                         visibleMinY: 200, visibleMaxY: 600, windowHeight: 400, title: $0,
-                        presentation: .systemMinimize)
+                        railKind: .seamBeacon)
         }
         let group = MergeGroupPolicy.groups(from: members)[0]
         let layout = MergeGroupPolicy.layout(group: group, labelWidths: [80, 80])!

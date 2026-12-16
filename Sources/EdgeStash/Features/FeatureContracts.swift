@@ -17,6 +17,7 @@ struct SessionSnapshot: Identifiable, Equatable {
     let displayID: String?
     let edge: DisplayEdge?
     let presentation: StashCollapsePresentation?
+    let railKind: StashOverlayKind
     let restoreFrame: CGRect?
     let markerFrame: CGRect?
     let isTemporaryOneOff: Bool
@@ -29,7 +30,7 @@ typealias PresentationSource = StashRequestSource
 
 enum EngineCommand {
     case stashFocusedWindow(edge: DisplayEdge?, oneOff: Bool, locked: WindowInventoryService.LockedWindow? = nil)
-    case stashSession(id: String, edge: DisplayEdge, displayID: String?, oneOff: Bool)
+    case stashSession(id: String, edge: DisplayEdge, displayID: String?, oneOff: Bool, allowDefaultSharedSeam: Bool = false)
     case peek(id: String, source: PresentationSource)
     case pin(id: String, source: PresentationSource)
     case unpin(id: String)
@@ -261,7 +262,20 @@ extension EngineCommand {
                                                        "reason": "control-or-environment-unavailable"])
         }
         guard let target = plan.expanded else { return }
-        for session in members where plan.targets.contains(session.mergeID) {
+        let targets = members.filter { plan.targets.contains($0.mergeID) }
+        if target, source != .system, source != .recovery {
+            // Pick once, before the first synchronous member can complete.
+            // max(by:) keeps the first member when preference orders tie.
+            let candidates = targets.filter { !$0.desiredPresentationIsExpanded || $0.isCollapsed }
+            if let selected = candidates.max(by: { $0.preferredOrder < $1.preferredOrder }) {
+                selected.reserveRevealFocus()
+            } else {
+                // The user has chosen an already open window. An older
+                // delayed reveal must no longer be allowed to move focus.
+                targets.first?.environmentGate.revealFocus = nil
+            }
+        }
+        for session in targets {
             session.setPresentation(expanded: target, source: source, commandID: commandID)
         }
     }
@@ -273,9 +287,9 @@ extension EngineCommand {
         case let .stashFocusedWindow(edge, once, locked):
             guard let target = locked ?? NSWorkspace.shared.frontmostApplication.flatMap(inventory.lockFocusedWindow(in:)) else { return }
             engine.stashFocusedWindow(target, edge: edge, oneOff: once)
-        case let .stashSession(id, edge, displayID, once):
+        case let .stashSession(id, edge, displayID, once, allowDefaultSharedSeam):
             guard let session = resolve(id) else { return }
-            engine.stash(session, edge: edge, displayID: displayID, oneOff: once)
+            engine.stash(session, edge: edge, displayID: displayID, oneOff: once, allowDefaultSharedSeam: allowDefaultSharedSeam)
         case let .peek(id, source):
             guard let session = resolve(id), session.visualState.hasEdgeHome else { return }
             session.setPresentation(expanded: true, source: source)
@@ -318,8 +332,26 @@ extension EngineCommand {
 
 extension StashEngine {
     func stashFocusedWindow(_ locked: WindowInventoryService.LockedWindow, edge: DisplayEdge?, oneOff: Bool) {
-        guard isRunning, !environmentGate.state.blocksUserGeometry, oneOff || settings.document.admitsAppShortcut(locked.bundleID),
-              let session = inventory.session(for: locked, oneOff: oneOff) else { return }
+        guard isRunning, !environmentGate.state.blocksUserGeometry, oneOff || settings.document.admitsAppShortcut(locked.bundleID) else {
+            StashDiagnostics.recordFailure(
+                category: .shortcutFailed,
+                event: "shortcut.stash-rejected",
+                reason: "disallowedOrBlocked",
+                appBundleID: locked.bundleID,
+                details: ["oneOff": oneOff ? "true" : "false"]
+            )
+            return
+        }
+        guard let session = inventory.session(for: locked, oneOff: oneOff) else {
+            StashDiagnostics.recordFailure(
+                category: .shortcutFailed,
+                event: "shortcut.stash-rejected",
+                reason: "windowIneligibleOrUnreadable",
+                appBundleID: locked.bundleID,
+                details: ["oneOff": oneOff ? "true" : "false"]
+            )
+            return
+        }
         if oneOff && session.isManaged {
             let command: EngineCommand = session.desiredPresentationIsExpanded
                 ? .collapse(id: session.mergeID, source: .shortcut) : .pin(id: session.mergeID, source: .shortcut)
@@ -329,20 +361,46 @@ extension StashEngine {
         }
     }
 
-    fileprivate func stash(_ session: StashSession, edge: DisplayEdge?, displayID: String?, oneOff: Bool) {
+    fileprivate func stash(_ session: StashSession, edge: DisplayEdge?, displayID: String?, oneOff: Bool, allowDefaultSharedSeam: Bool = false) {
+        if session.needsIdleVisibilityReconciliation {
+            _ = session.reconcileIdleVisibilityDebt(retireTemporary: false)
+        }
         guard FourStateSessionPolicy.transition(from: session.visualState, action: .stash) != nil,
               session.isIdle, !session.ownsWindowPresentation, !session.busy, !session.awaitingWindowControl,
-              oneOff || settings.document.admitsAppShortcut(session.bundleID) else { return }
-        let captured = edge.map { session.captureCommand(edge: $0, displayID: displayID) } ?? session.captureNearestAllowed()
+              oneOff || settings.document.admitsAppShortcut(session.bundleID) else {
+            StashDiagnostics.recordFailure(
+                category: .shortcutFailed,
+                event: "shortcut.stash-rejected",
+                reason: "sessionBusyOrUnavailable",
+                appBundleID: session.bundleID,
+                details: ["oneOff": oneOff ? "true" : "false"]
+            )
+            return
+        }
+        let captured = edge.map {
+            session.captureCommand(edge: $0, displayID: displayID, allowDefaultSharedSeam: allowDefaultSharedSeam)
+        } ?? session.captureNearestAllowed()
         if captured {
             if oneOff { session.markTemporary() }
             inventory.remember(session)
-        } else { inventory.discardUncapturedOneOff(session) }
+        } else {
+            StashDiagnostics.recordFailure(
+                category: .shortcutFailed,
+                event: "shortcut.stash-rejected",
+                reason: "captureRefused",
+                appBundleID: session.bundleID,
+                details: [
+                    "oneOff": oneOff ? "true" : "false",
+                    "edge": edge.map { $0 == .left ? "left" : "right" } ?? "nearest"
+                ]
+            )
+            inventory.discardUncapturedOneOff(session)
+        }
     }
 }
 
 private extension StashSession {
-    func captureCommand(edge: DisplayEdge, displayID target: String?) -> Bool {
+    func captureCommand(edge: DisplayEdge, displayID target: String?, allowDefaultSharedSeam: Bool = false) -> Bool {
         let control = services.control
         guard let frame = control.frame(of: windowElement),
               CaptureScopePolicy.admitsExplicitOneOff(isStandard: control.isStandardWindow(windowElement),
@@ -350,18 +408,32 @@ private extension StashSession {
                   hasWindowNumber: windowID != nil, frame: frame) else { return false }
         let screens = NSScreen.screens
         let height = DisplayCatalog.primaryHeight(screens: screens)
+        let geometries = DisplayCatalog.adjacencyGeometries(screens: screens)
         let display: DisplayGeometry?
         if let target {
-            display = DisplayCatalog.adjacencyGeometries(screens: screens).first { $0.id == target }
+            display = geometries.first { $0.id == target }
         } else {
             display = owningDisplay(for: frame, screens: screens, primaryHeight: height)?.0
         }
         guard let display, let screen = DisplayCatalog.screen(withID: display.id, screens: screens) else { return false }
         let connected = ConnectedDisplay(id: display.id, name: screen.localizedName, frame: screen.frame,
             isMain: DisplayCatalog.displayID(for: screen).map { CGDisplayIsMain($0) != 0 } ?? false)
+        let selection = allowDefaultSharedSeam
+            ? DisplayEdgePolicy.explicitPocketSelection(
+                for: display,
+                in: geometries,
+                preferences: Preferences.shared.displayEdgePreferences,
+                sharedSeamAvailable: services.spaces.isAvailable
+            )
+            : Preferences.shared.displayEdgeSelection(for: connected)
+        let blockedDock = DisplayEdgePolicy.blockedDockSide(
+            for: display,
+            in: geometries,
+            dockSide: Preferences.shared.resolvedDockSide()
+        )
         guard StashSessionPolicy.canCapture(edge: edge, snapSide: Preferences.shared.snapPreference(for: bundleID),
-                  blockedDockSide: Preferences.shared.resolvedDockSide(),
-                  edgeEnabled: Preferences.shared.displayEdgeSelection(for: connected).isEnabled(edge))
+                  blockedDockSide: blockedDock,
+                  edgeEnabled: selection.isEnabled(edge))
         else { return false }
         return capture(edge: edge, frame: frame, display: display, screen: screen, primaryHeight: height)
     }

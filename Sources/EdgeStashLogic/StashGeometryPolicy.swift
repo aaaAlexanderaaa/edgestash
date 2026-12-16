@@ -69,6 +69,13 @@ public enum StashGeometryPolicy {
         primaryHeight - quartzY - height
     }
 
+    /// CGRect.contains owns the lower endpoint but not the upper. Reversing
+    /// Y reverses that choice. Move one representable value, not a whole
+    /// point: the latter can cross a display on a fractional Retina hit.
+    public static func appKitHitPoint(fromQuartz point: CGPoint, primaryHeight: CGFloat) -> CGPoint {
+        CGPoint(x: point.x, y: (primaryHeight - point.y).nextDown)
+    }
+
     public static func cgRect(fromAppKit frame: CGRect, primaryHeight: CGFloat) -> CGRect {
         CGRect(
             x: frame.minX,
@@ -377,8 +384,8 @@ public enum StashGeometryPolicy {
         edge: DisplayEdge,
         in bounds: CGRect
     ) -> CGRect {
-        let padding = panelBleed
-        let height = max(bounds.height - padding * 2, 16)
+        let padding = min(panelBleed, max(0, (bounds.height - 16) / 2))
+        let height = bounds.height - padding * 2
         let y = bounds.minY + padding
         let x: CGFloat
         switch (kind, edge) {
@@ -430,12 +437,12 @@ public enum StashGeometryPolicy {
         case (.seamBeacon, .right):
             x = displayAppKit.maxX - panelWidth
         }
-        return CGRect(
-            x: x,
-            y: appKitY - panelBleed,
-            width: panelWidth,
-            height: height + panelBleed * 2
-        )
+        // Bezel overhang is horizontal only. An extra 24.5pt of vertical
+        // hit area can steal clicks on a display above or below the owner.
+        let minimum = min(24, displayAppKit.height)
+        let bottom = min(max(appKitY - panelBleed, displayAppKit.minY), displayAppKit.maxY - minimum)
+        let top = max(min(appKitY + height + panelBleed, displayAppKit.maxY), bottom + minimum)
+        return CGRect(x: x, y: bottom, width: panelWidth, height: top - bottom)
     }
 
     public static func haloBand(

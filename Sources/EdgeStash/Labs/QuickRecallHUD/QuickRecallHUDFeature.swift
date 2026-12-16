@@ -36,7 +36,7 @@ final class QuickRecallHUDModel: ObservableObject {
         candidates = managed.map { item in
             .init(window: .init(sessionID: item.id, appName: item.appName, windowTitle: item.windowTitle,
                                 documentName: item.documentName, sessionAlias: item.sessionAlias,
-                                isPinned: item.visualState == .pinned, isSeam: item.presentation == .systemMinimize,
+                                isPinned: item.visualState == .pinned, isSeam: item.railKind == .seamBeacon,
                                 isOneOff: item.isTemporaryOneOff),
                   displayOrder: screens.firstIndex { $0.id == item.displayID } ?? screens.count, edge: item.edge)
         }

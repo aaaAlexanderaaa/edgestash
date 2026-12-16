@@ -20,6 +20,12 @@ public enum StashSessionEvent: Equatable {
 public enum StashCollapsePresentation: Equatable {
     case slideOffscreen
     case systemMinimize
+
+    /// The *natural* edge strategy identifies the rail. A later minimize
+    /// fallback or a lazy hotplug conversion changes transport, not geometry.
+    public var railKind: StashOverlayKind {
+        self == .systemMinimize ? .seamBeacon : .outerStrip
+    }
 }
 
 public enum ManagedGeometryAction: Equatable {
@@ -218,6 +224,24 @@ public enum StashSessionPolicy {
         [0.05, 0.12, 0.22]
     }
 
+    /// Offsets belong to one release (or one unconfirmed motion), not
+    /// to the previous read. A late callback skips elapsed slots.
+    public static func nextCaptureRecheck(after attempt: Int, elapsed: TimeInterval) -> (attempt: Int, delay: TimeInterval)? {
+        guard elapsed.isFinite, elapsed >= 0, attempt >= 0 else { return nil }
+        for (index, offset) in captureRecheckDelays().enumerated() where index >= attempt && offset > elapsed {
+            return (index + 1, offset - elapsed)
+        }
+        return nil
+    }
+
+    /// Allow one scheduling tick after the final deadline, never a
+    /// release that survived a long run-loop stall.
+    public static func captureRecheckIsFresh(elapsed: TimeInterval) -> Bool {
+        let offsets = captureRecheckDelays()
+        guard let tick = offsets.first, let last = offsets.last else { return false }
+        return elapsed >= 0 && elapsed <= last + tick
+    }
+
     public struct CaptureHit: Equatable {
         public let windowID: UInt32?
         public let pid: Int32
@@ -228,18 +252,18 @@ public enum StashSessionPolicy {
         }
     }
 
-    /// Exact window numbers win. A session that never learned its number may
-    /// still match when it is the only idle session for that process.
+    /// A unique exact window number wins. A single unnumbered candidate
+    /// is provisional until its own AX reference confirms the hit number.
     public static func captureSessionIndex(
         hitWindowID: UInt32,
         hitPID: Int32,
         sessions: [CaptureHit]
     ) -> Int? {
-        if let exact = sessions.firstIndex(where: {
-            $0.pid == hitPID && $0.windowID == hitWindowID
-        }) {
-            return exact
+        guard hitWindowID != 0 else { return nil }
+        let exact = sessions.indices.filter {
+            sessions[$0].pid == hitPID && sessions[$0].windowID == hitWindowID
         }
+        if !exact.isEmpty { return exact.count == 1 ? exact[0] : nil }
         let nilIDIndexes = sessions.indices.filter {
             sessions[$0].pid == hitPID && sessions[$0].windowID == nil
         }

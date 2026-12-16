@@ -60,12 +60,15 @@ final class AppActivationRouter {
     private func handleInput(_ event: InputMonitorService.Event) {
         guard subscription != nil else { return }
         switch event {
+        case let .leftDown(_, time), let .otherDown(_, _, time), let .keyDown(_, _, time):
+            inventory.noteUserInput(at: time)
+        default: break
+        }
+        switch event {
         case let .leftDown(point, timestamp):
             commandTabIntent.cancel(timestamp: timestamp)
             noteFrontmostInteraction()
-            let height = DisplayCatalog.primaryHeight(screens: NSScreen.screens)
-            StashDock.noteMouseDown(at: CGPoint(x: point.x, y: StashGeometryPolicy.appKitOriginY(
-                quartzY: point.y, height: 1, primaryHeight: height)))
+            StashDock.noteMouseDown(atQuartz: point, control: control)
         case let .otherDown(_, _, timestamp):
             commandTabIntent.cancel(timestamp: timestamp)
             noteFrontmostInteraction()
@@ -84,7 +87,7 @@ final class AppActivationRouter {
     private func noteFrontmostInteraction() {
         guard !inventory.sessions.isEmpty,
               let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier else { return }
-        inventory.sessions.filter { $0.pid == pid }.forEach { $0.noteDirectInteraction() }
+        inventory.sessions.filter { $0.pid == pid }.forEach { $0.focusReturn.cancel() }
     }
 
     private func focusedWindowChanged(app: NSRunningApplication, discovery: WindowInventoryService.DiscoveredWindows) {
@@ -98,8 +101,11 @@ final class AppActivationRouter {
                   now: control.windowID(of: focused), requestedTitle: title, observedTitle: target.readWindowTitle()),
               target.windowID == number, StashDock.bindThumbnail(to: bundleID, pid: app.processIdentifier) else { return }
         StashDock.consumeRecentClick()
-        // The system deminiaturization handles a seam tile's exact reveal.
-        if target.presentation != .systemMinimize { target.expandFromDock() }
+        if target.presentation == .systemMinimize {
+            target.noteSystemThumbnailRestore()
+        } else {
+            target.expandFromDock()
+        }
     }
 
     @objc private func appDidLaunch(_ notification: Notification) {

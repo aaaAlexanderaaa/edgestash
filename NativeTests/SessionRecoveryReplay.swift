@@ -29,6 +29,10 @@ final class FakeClock: ClockPort {
         }
         time = target
     }
+    func clearScheduled() {
+        scheduled = []
+        deadlines = []
+    }
     func drain() {
         let ready = pending
         pending = []
@@ -37,6 +41,12 @@ final class FakeClock: ClockPort {
 }
 
 final class FakeWindowControl: WindowControlPort {
+    var holdLane = false
+    var deferredRead: (() -> Void)?
+    func deferWhileAXBusy(pid: pid_t, owner: AnyObject, _ work: @escaping () -> Void) -> Bool {
+        if holdLane { deferredRead = work }
+        return holdLane
+    }
     var minimized: Bool? = false
     var currentFrame = ReplayDisplays.initialFrame
     var writes: [Bool] = []
@@ -46,6 +56,7 @@ final class FakeWindowControl: WindowControlPort {
     var frameTimeoutAfterCommit = false
     var rejectFrameWrites = false
     var clampMenuBarOffset: CGFloat = 0
+    var clampFrame: ((CGRect) -> CGRect)?
     var minimizeWriteStatus: AXError = .success
     var committedMinimizeRead: Bool?
     var observations = 0
@@ -73,13 +84,17 @@ final class FakeWindowControl: WindowControlPort {
     func setFrame(_ element: AXUIElement, _ value: CGRect) -> Bool {
         frameWrites += 1
         guard !rejectFrameWrites else { return false }
-        if !blockFrameWrites { currentFrame = value.offsetBy(dx: 0, dy: clampMenuBarOffset) }
+        if !blockFrameWrites {
+            let shifted = value.offsetBy(dx: 0, dy: clampMenuBarOffset)
+            currentFrame = clampFrame?(shifted) ?? shifted
+        }
         return !frameTimeoutAfterCommit
     }
     func applyFrame(_ element: AXUIElement, _ value: CGRect) -> (sized: Bool, moved: Bool) {
         let applied = setFrame(element, value); return (applied, applied)
     }
-    func frame(of element: AXUIElement) -> CGRect? { currentFrame }
+    var noMinimizedBounds = false
+    func frame(of element: AXUIElement) -> CGRect? { noMinimizedBounds && minimized == true ? nil : currentFrame }
     func frameResult(of element: AXUIElement) -> StashAXRead<CGRect> { .value(currentFrame) }
     func boolResult(_ element: AXUIElement, _ name: String) -> StashAXRead<Bool> {
         isMinimized(element).map { .value($0) } ?? .failure(.noValue)
@@ -88,31 +103,50 @@ final class FakeWindowControl: WindowControlPort {
         setFrame(element, CGRect(origin: origin, size: currentFrame.size)) ? .success : .cannotComplete
     }
     func setSize(_ element: AXUIElement, _ size: CGSize) -> Bool { setFrame(element, CGRect(origin: currentFrame.origin, size: size)) }
-    func windowsResult(of element: AXUIElement) -> StashAXRead<[AXUIElement]> { enumerationReads += 1; return .value([element]) }
-    func roleAlive(_ element: AXUIElement) -> AXError { .success }
+    var enumeratedWindows: [AXUIElement]?
+    var onSubroleRead: (() -> StashAXRead<String>)?
+    func windowsResult(of element: AXUIElement) -> StashAXRead<[AXUIElement]> {
+        enumerationReads += 1
+        return .value(enumeratedWindows ?? [element])
+    }
+    func roleAlive(_ element: AXUIElement) -> AXError? { .success }
     var focusedOverride: AXUIElement?
     var standardWindow = true
     var fullScreen = false
     var enumerationReads = 0
     var onFocusRead: ((AXUIElement) -> Void)?
     func focusedWindow(of element: AXUIElement) -> AXUIElement? { onFocusRead?(element); return focusedOverride ?? element }
-    func setBool(_ element: AXUIElement, _ attribute: String, _ flag: Bool) -> Bool { true }
-    func raise(_ element: AXUIElement) -> Bool { true }
+    func requestFocus(_ element: AXUIElement) {}
     func isFullScreen(_ element: AXUIElement) -> Bool? { fullScreen }
     func isStandardWindow(_ element: AXUIElement) -> Bool { standardWindow }
     func subrole(of element: AXUIElement) -> String? { kAXStandardWindowSubrole }
+    func subroleResult(of element: AXUIElement, priority: AXProcessLanes.Priority) -> StashAXRead<String> {
+        onSubroleRead?() ?? .value(kAXStandardWindowSubrole)
+    }
 }
 
 final class FakeWindowSurface: WindowSurfacePort {
     var observedAlpha: Float = 1
     var pid: pid_t = 2_000_000
     var windowID: UInt32 = 42
-    func allWindows() -> [StashRecoverySurface]? { [.init(windowID: windowID, pid: pid, alpha: observedAlpha)] }
+    var rejectAlphaWrites = false
+    var reflectsOpacity = false
+    var alphaWrites: [Float] = []
+    var reportedFrame: CGRect?
+    func allWindows() -> [StashRecoverySurface]? {
+        [.init(windowID: windowID, pid: pid, alpha: observedAlpha,
+               frame: reportedFrame ?? ReplayWorld.shared.control.currentFrame)]
+    }
     func recoverySnapshot() -> [StashRecoverySurface]? { allWindows() }
     var hits: [WindowSurfaceHit] = []
     func onScreenWindows() -> [WindowSurfaceHit]? { hits }
     func invalidateRecoverySnapshot() {}
-    func setAlpha(windowID: UInt32, alpha: Float) -> Bool { self.windowID == windowID }
+    func setAlpha(windowID: UInt32, alpha: Float) -> Bool {
+        alphaWrites.append(alpha)
+        guard !rejectAlphaWrites else { return false }
+        if reflectsOpacity && self.windowID == windowID { observedAlpha = alpha }
+        return self.windowID == windowID
+    }
     func belongsToProcess(windowID: UInt32, pid: pid_t) -> Bool { self.windowID == windowID && self.pid == pid }
     func recoverySurface(windowID: UInt32, pid: pid_t) -> StashRecoverySurface? {
         belongsToProcess(windowID: windowID, pid: pid) ? allWindows()?.first : nil
@@ -159,11 +193,11 @@ enum ReplayDisplays {
 }
 enum ReplayInput {
     static var pressedMouseButtons: Int { ReplayWorld.shared.pressedMouseButtons }
-    static var mouseLocation: CGPoint { .zero }
+    static var mouseLocation: CGPoint = .zero
 }
 final class ReplayWorkspace {
     static let shared = ReplayWorkspace()
-    let frontmostApplication: NSRunningApplication? = nil
+    var frontmostApplication: NSRunningApplication?
     let accessibilityDisplayShouldReduceMotion = false
 }
 enum ReplayDiagnostics {
@@ -171,7 +205,28 @@ enum ReplayDiagnostics {
     static var inspect: (([String: Any]) -> Void)?
     static func record(_ event: String, _ fields: [String: Any]) {
         ReplayWorld.shared.events.append(event)
+        if event == "session.focus-requested", let id = fields["session"] as? String {
+            ReplayWorld.shared.focusRequests.append(id)
+        }
         inspect?(fields)
+    }
+    static func recordFailure(
+        category: FailureDiagnosticCategory,
+        event: String,
+        reason: String,
+        appBundleID: String? = nil,
+        details: [String: String] = [:],
+        throttleKey: String? = nil
+    ) {
+        ReplayWorld.shared.events.append(event)
+        StashDiagnostics.recordFailure(
+            category: category,
+            event: event,
+            reason: reason,
+            appBundleID: appBundleID,
+            details: details,
+            throttleKey: throttleKey
+        )
     }
 }
 
@@ -180,12 +235,19 @@ final class ReplayMarker {
     var onHoverEntered: (() -> Void)?
     var onHoverExited: (() -> Void)?
     var onClicked: (() -> Void)?
-    var hasPointerInside: Bool { false }
+    var hasPointerInside = false
     private var fade = StashMarkerWindow.FadeState()
     var finishDismissal: (() -> Void)?
     private(set) var isVisible = false
+    private(set) var kind: StashOverlayKind?
+    private(set) var enabled = false
     func present(kind: StashOverlayKind, edge: DisplayEdge, color: NSColor, material: StashMaterial,
-                 frame: CGRect, title: String, enabled: Bool, disabledExplanation: String, reduceMotion: Bool) { fade.present(); isVisible = true }
+                 frame: CGRect, title: String, enabled: Bool, disabledExplanation: String, reduceMotion: Bool) {
+        fade.present()
+        isVisible = true
+        self.kind = kind
+        self.enabled = enabled
+    }
     func dismiss(reduceMotion: Bool) {
         guard let ticket = fade.dismiss() else { return }
         finishDismissal = { [weak self] in
@@ -313,19 +375,302 @@ final class ReplayJournal {
     var saveHook: (() -> Bool)?
 
     func rescue(services: PlatformServices) -> StashRescue {
-        StashRescue(services: services, records: { self.dossiers }, remove: { pid, id in
-            self.dossiers.removeAll { $0.subject.processID == pid && $0.subject.windowNumber == id }
-        }, save: { record in
+        StashRescue(services: services, records: { self.dossiers }, remove: { record in
+            guard let index = self.dossiers.firstIndex(of: record) else { return false }
+            self.dossiers.remove(at: index)
+            return true
+        }, save: { record, previous in
             self.saves += 1
             guard self.saveHook?() != false else { return false }
-            if let i = self.dossiers.firstIndex(where: { $0.subject.processID == record.subject.processID &&
-                                                         $0.subject.windowNumber == record.subject.windowNumber }) {
+            if let previous {
+                guard let i = self.dossiers.firstIndex(of: previous) else { return false }
                 self.dossiers[i] = record
             } else {
                 self.dossiers.append(record)
             }
             return true
         })
+    }
+}
+
+private func replayRescueLifecycle(_ expect: (Bool, String) -> Void) {
+    let w = ReplayWorld()
+    let control = w.control, surface = w.surface, journal = w.journal
+    let bundle = "test.rescue"
+    let app = ReplayApplication(pid: surface.pid, bundleID: bundle)
+    let display = ReplayDisplays.external
+    let saved = CGRect(x: display.frame.maxX - 500, y: 100, width: 500, height: 400)
+    let parked = saved.offsetBy(dx: saved.width, dy: 0)
+    let record = RescueDossier(
+        subject: .init(bundleID: bundle, processID: app.processIdentifier, windowNumber: 42),
+        placement: .init(edge: DisplayEdge.right.rawValue, frame: StoredGeometry(saved), display: StoredGeometry(display.frame)),
+        landing: StoredGeometry(saved.origin), recordedAt: Date(timeIntervalSince1970: 60)
+    )
+    var apps = [app], displays = [display]
+    var rescue = journal.rescue(services: w.services)
+    rescue.isTrusted = { true }
+    rescue.runningApps = { apps }
+    rescue.application = { pid in apps.first { $0.processIdentifier == pid } }
+    rescue.processExists = { _ in nil }
+    rescue.displays = { displays }
+    rescue.axApplication = { _ in w.element }
+    let engine = StashEngine(services: w.services, environmentGate: w.gate)
+    engine.launchRescue = rescue
+    engine.isRunning = true
+    defer {
+        engine.isRunning = false
+        engine.syncTimer?.invalidate()
+        engine.minimizeTimer?.invalidate()
+    }
+
+    func reset() {
+        apps = [app]
+        displays = [display]
+        engine.inventory.sessions = []
+        engine.deferredRescues = []
+        journal.dossiers = [record]
+        surface.windowID = 42
+        surface.pid = app.processIdentifier
+        surface.alphaWrites = []
+        surface.observedAlpha = 1
+        surface.reportedFrame = saved
+        control.windowNumber = 42
+        control.writes = []
+        control.frameWrites = 0
+        control.minimized = true
+        control.minimizeWriteStatus = .success
+        control.syncDeminimize = false
+        control.blockFrameWrites = false
+        control.currentFrame = parked
+        control.noMinimizedBounds = true
+    }
+    func tick(_ interval: TimeInterval = 0.5) {
+        w.clock.time += interval
+        engine.pollMinimizedSessions()
+    }
+    func observedSession(owned: Bool) -> StashSession {
+        let s = StashSession(application: app, appElement: w.element, windowElement: w.element, windowID: 42,
+            bundleID: bundle, services: w.services, environmentGate: w.gate, rescue: rescue, interactsWithWorkspace: false)
+        if owned {
+            s.phase = .collapsed
+            s.edge = .right
+            s.displayID = display.id
+            s.restoreFrame = saved
+            s.rescueVisibleFrame = saved
+            s.rescueDisplayFrame = display.frame
+            s.usingSharedMinimize = true
+            expect(rescue.persist(session: s), "owned fixture replaces only its same-process acknowledged record")
+        }
+        return s
+    }
+
+    reset()
+    w.gate.state.isQuiet = true
+    engine.recoverAfterLaunch(app)
+    expect(control.writes.isEmpty && surface.alphaWrites.isEmpty && engine.deferredRescues.count == 1,
+           "a subject launch on a frozen desktop only queues recovery")
+    w.gate.state.isQuiet = false
+    control.blockFrameWrites = true
+    engine.resumeRescues(desktopReady: true)
+    engine.recoverAfterLaunch(app)
+    tick()
+    expect(control.writes == [false] && control.frameWrites == 0 && surface.alphaWrites == [1]
+           && journal.dossiers == [record] && engine.minimizeTimerInterval == 0.5,
+           "one inverse survives missing minimized bounds, stale AX readback and duplicated launch")
+    control.minimized = false
+    tick()
+    expect(control.frameWrites == 1 && journal.dossiers == [record],
+           "a fresh unminimized frame starts one landing; acceptance alone is not a visible result")
+    control.currentFrame = saved
+    surface.reportedFrame = parked
+    tick()
+    expect(journal.dossiers == [record], "a stale parked WindowServer frame cannot prove landing")
+    surface.reportedFrame = saved
+    surface.observedAlpha = 0
+    tick()
+    expect(journal.dossiers == [record], "a placed transparent window is not settled")
+    surface.observedAlpha = 1
+    tick()
+    expect(journal.dossiers.isEmpty && control.writes == [false] && control.frameWrites == 1
+           && surface.alphaWrites == [1] && engine.minimizeTimerInterval == 0,
+           "verified launch recovery clears its exact record and disarms the existing poll")
+
+    reset()
+    engine.recoverAfterLaunch(app)
+    for _ in 0..<5 { tick() }
+    expect(engine.deferredRescues.isEmpty && engine.minimizeTimerInterval == 0
+           && control.writes == [false] && control.frameWrites == 0 && journal.dossiers == [record],
+           "a permanently stale recovery read expires without a second write or lost record")
+    reset()
+    engine.recoverAfterLaunch(app)
+    control.minimized = false
+    displays = [ReplayDisplays.primary]
+    tick()
+    expect(control.frameWrites == 1 && ReplayDisplays.primary.visibleFrame.contains(control.currentFrame)
+           && journal.dossiers == [record], "the first landing rebases to the surviving display, never the departed one")
+    surface.reportedFrame = control.currentFrame
+    tick()
+    expect(control.frameWrites == 1 && journal.dossiers.isEmpty, "a rebased landing must settle on the same display")
+    reset()
+    engine.recoverAfterLaunch(app)
+    control.minimized = false
+    tick(5)
+    expect(control.frameWrites == 0 && journal.dossiers == [record] && engine.deferredRescues.isEmpty,
+           "a readback delayed beyond the settle budget cannot move a window")
+    reset()
+    engine.recoverAfterLaunch(app)
+    control.minimized = false
+    let owned = observedSession(owned: true)
+    owned.lastOwnedMinimizeAt = w.clock.now
+    engine.inventory.sessions = [owned]
+    tick()
+    expect(control.frameWrites == 0 && journal.dossiers == [owned.savedRescue].compactMap { $0 }
+           && engine.minimizeTimerInterval == 0.5, "a new live stash supersedes launch readback and retains the seam cadence")
+
+    reset()
+    surface.windowID = 43
+    control.windowNumber = 43
+    control.noMinimizedBounds = false
+    rescue.recoverPending(reason: "original missing")
+    expect(control.writes.isEmpty && surface.alphaWrites.isEmpty && journal.dossiers == [record],
+           "absence alone cannot delete a live original or adopt a lookalike sibling")
+    apps = [ReplayApplication(pid: app.processIdentifier + 1, bundleID: bundle, launchedAt: w.clock.now)]
+    surface.pid = app.processIdentifier + 1
+    rescue.recoverPending(reason: "unknown lifetime")
+    expect(control.writes.isEmpty && surface.alphaWrites.isEmpty && journal.dossiers == [record],
+           "a workspace omission without process death does not authorize a relaunched shape")
+    apps = [app]
+    surface.windowID = 42
+    rescue.recoverPending(reason: "confirmed replacement owner")
+    expect(control.writes.isEmpty && surface.alphaWrites.isEmpty && journal.dossiers.isEmpty,
+           "an independently verified change of WindowServer owner retires only the closed original")
+    reset()
+    let ordinary = observedSession(owned: false)
+    ordinary.shutdown(event: .appQuitting)
+    expect(journal.dossiers == [record] && control.writes.isEmpty && surface.alphaWrites.isEmpty,
+           "ordinary observation cannot erase an unresolved rescue at quit")
+    var older = record
+    older.recordedAt = Date(timeIntervalSince1970: 10)
+    journal.dossiers.insert(older, at: 0)
+    ordinary.shutdown(event: .windowDestroyed)
+    expect(journal.dossiers == [older] && control.writes.isEmpty && surface.alphaWrites.isEmpty,
+           "confirmed destruction removes the current lifetime, never an older recycled numeric identity")
+    reset()
+    let gone = observedSession(owned: true)
+    if let event = SessionLifecyclePolicy.syncEndEvent(stashActive: false, isTemporary: false,
+                                                        processStillRunning: false, windowConfirmedGone: false) {
+        gone.shutdown(event: event)
+    }
+    expect(journal.dossiers.isEmpty && control.writes.isEmpty && control.frameWrites == 0 && surface.alphaWrites.isEmpty,
+           "death racing disable releases membership without sending writes to a dead process")
+
+    reset()
+    let idle = observedSession(owned: true)
+    let coordinator = ScreenSetCoordinator(environmentGate: w.gate)
+    idle.onControlReady = { coordinator.controlBecameReady($0) }
+    engine.inventory.sessions = [idle]
+    idle.unconfirmedOwnedMinimize = true
+    control.minimizeWriteStatus = .failure
+    idle.shutdown(event: .visibleFallback, desktop: { RescueDesktop([display]) })
+    expect(idle.pendingMinimizeRelease != nil && !idle.awaitingWindowControl && control.writes == [false],
+           "a rejected inverse cannot trigger immediate validation and resubmission")
+    tick(1.5)
+    for _ in 0..<3 { idle.rebindWindow(appElement: w.element, windowElement: w.element) }
+    expect(control.writes == [false] && control.frameWrites == 1 && idle.ownsWindowPresentation
+           && !journal.dossiers.isEmpty && engine.minimizeTimerInterval == 4,
+           "settle and repeated rebinds only observe unresolved idle debt")
+    control.minimized = false
+    surface.observedAlpha = 0
+    tick(4)
+    expect(!journal.dossiers.isEmpty && control.writes == [false], "missing opacity keeps idle debt without another inverse")
+    surface.observedAlpha = 1
+    tick(4)
+    expect(journal.dossiers.isEmpty && !idle.ownsWindowPresentation && engine.minimizeTimerInterval == 0,
+           "later physical visibility retires idle debt and stops the poll")
+
+    reset()
+    let unreadable = observedSession(owned: true)
+    unreadable.onControlReady = { coordinator.controlBecameReady($0) }
+    engine.inventory.sessions = [unreadable]
+    unreadable.shutdown(event: .visibleFallback, desktop: { RescueDesktop([display]) })
+    control.minimized = nil
+    tick(1.5)
+    expect(unreadable.awaitingWindowControl, "an unreadable inverse requests one binding validation")
+    control.minimized = true
+    unreadable.rebindWindow(appElement: w.element, windowElement: w.element)
+    expect(unreadable.ownsWindowPresentation && !unreadable.awaitingWindowControl
+           && control.writes == [false] && !journal.dossiers.isEmpty,
+           "revalidation after a timeout does not reissue an inverse to a still-minimized window")
+
+    reset()
+    let noScreen = observedSession(owned: true)
+    noScreen.onControlReady = { coordinator.controlBecameReady($0) }
+    engine.inventory.sessions = [noScreen]
+    noScreen.shutdown(event: .visibleFallback, desktop: { RescueDesktop([]) })
+    let deadline = noScreen.pendingMinimizeRelease?.startedAt
+    tick()
+    noScreen.rebindWindow(appElement: w.element, windowElement: w.element)
+    expect(deadline != nil && noScreen.pendingMinimizeRelease?.startedAt == deadline
+           && noScreen.pendingVisibleFallbackOrigin == nil && control.frameWrites == 1
+           && control.writes == [false] && surface.alphaWrites == [1],
+           "returning displays finish just the pending landing without restarting an outstanding inverse")
+    control.minimized = false
+    tick(1)
+    expect(journal.dossiers.isEmpty && !noScreen.ownsWindowPresentation,
+           "the pre-rebind deadline still settles the combined landing")
+
+    reset()
+    let yellow = observedSession(owned: true)
+    yellow.usingSharedMinimize = false
+    yellow.presentation = .slideOffscreen
+    yellow.phase = .expanded
+    yellow.shutdown(event: .miniaturized, desktop: { RescueDesktop([display]) })
+    expect(control.minimized == true && control.writes.isEmpty && yellow.isIdle && !journal.dossiers.isEmpty,
+           "the system's yellow button never authorizes an inverse or a blind landing acknowledgement")
+    control.minimized = false
+    expect(yellow.reconcileIdleVisibilityDebt(desktop: { RescueDesktop([display]) }) && journal.dossiers.isEmpty,
+           "a later system restore confirms placement missing from Dock readback")
+
+    reset()
+    control.minimized = false
+    control.currentFrame = saved
+    surface.observedAlpha = 0
+    let detached = observedSession(owned: true)
+    detached.usingSharedMinimize = false
+    detached.phase = .expanded
+    detached.shutdown(event: .detachedFromEdge)
+    expect(control.frameWrites == 0 && !journal.dossiers.isEmpty,
+           "a drag keeps its live placement without accepting a no-op alpha acknowledgement")
+
+    reset()
+    let pending = observedSession(owned: true)
+    let intent = pending.recoveryIntent
+    pending.pendingScreenSetRecovery = intent
+    w.gate.state.isApplying = true
+    pending.shutdown(event: .visibleFallback, desktop: { RescueDesktop([display]) })
+    w.gate.state.isApplying = false
+    engine.inventory.sessions = [pending]
+    control.minimized = false
+    tick(1.5)
+    expect(!pending.ownsWindowPresentation && journal.dossiers.isEmpty && intent != nil
+           && pending.pendingScreenSetRecovery?.placement == intent?.placement,
+           "a settled visible fallback can retire its debt without canceling a retained restoration target")
+
+    if let home = ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"] {
+        let url = URL(fileURLWithPath: home).appendingPathComponent("rescue-cas/preferences.json")
+        let store = RescueJournalStore(settingsURL: url)
+        expect(store.upsert(older) && store.upsert(record) && store.records == [older, record],
+               "same numbers in a new process do not overwrite an old journal entry")
+        let stale = RescueJournalStore(settingsURL: url)
+        var newer = record
+        newer.recordedAt = w.clock.now
+        expect(store.upsert(newer, replacing: record) && !store.remove(record) && !stale.remove(record)
+               && RescueJournalStore(settingsURL: url).records == [older, newer],
+               "a delayed completion or second journal writer cannot erase the latest acknowledged rescue")
+        expect(store.remove(older) && RescueJournalStore(settingsURL: url).records == [newer],
+               "retiring one lifetime leaves the later record intact on disk")
+    } else {
+        expect(false, "rescue CAS replay requires the runner's isolated home")
     }
 }
 
@@ -340,6 +685,7 @@ private func replayDeferredRescue(_ world: ReplayWorld, _ expect: (Bool, String)
     rescue.isTrusted = { true }
     rescue.runningApps = { running }
     rescue.application = { pid in running.first { $0.processIdentifier == pid } }
+    rescue.processExists = { pid in running.contains { $0.processIdentifier == pid } }
     rescue.displays = { displays }
     rescue.axApplication = { _ in world.element }
 
@@ -395,6 +741,7 @@ private func replayDeferredRescue(_ world: ReplayWorld, _ expect: (Bool, String)
 
 final class ReplayWorld {
     static let shared = ReplayWorld()
+    var focusRequests: [String] = []
     let control = FakeWindowControl()
     let surface = FakeWindowSurface()
     let spaces = FakeSpaces()
@@ -418,6 +765,7 @@ func makeSession(_ bundleID: String = "com.apple.Stickies", edge: DisplayEdge = 
     session.edge = edge
     session.displayID = "external"
     session.presentation = edge == .left ? .systemMinimize : .slideOffscreen
+    session.railKind = edge == .left ? .seamBeacon : .outerStrip
     session.restoreFrame = ReplayDisplays.initialFrame
     session.rescueDisplayFrame = ReplayDisplays.external.frame
     session.rescueVisibleFrame = ReplayDisplays.initialFrame
@@ -483,7 +831,7 @@ private final class MergeReplay {
         let id = ObjectIdentifier(session)
         guard strip.model?.segments.contains(where: { $0.id == id }) == true else { return nil }
         strip.onHoverSegment?(id)
-        if session.presentation == .systemMinimize { engine.seam.onFeatureTarget?(session.mergeID) }
+        if session.railKind == .seamBeacon { engine.seam.onFeatureTarget?(session.mergeID) }
         guard let key = coordinator.groupSessions.first(where: { $0.value[session.mergeID] != nil })?.key,
               let ticket = coordinator.interactions[key]?.pending, ticket.targetID == session.mergeID else { return nil }
         let revision = session.presentationRequests.revision
@@ -785,6 +1133,88 @@ private func runPocketArbitrationReplay(_ expect: (Bool, String) -> Void) {
     emit?(.input(.flagsChanged(56, 0, 11), 0))
     emit?(.input(.flagsChanged(56, shift, 12), shift))
     expect(capture.retry == nil && retry?.isCancelled == true, "a Shift claim retires a pending passive geometry retry")
+
+    let control = world.control
+    let previousID = control.windowNumber, previousFocus = control.focusedOverride, previousHook = control.onFocusRead
+    defer {
+        control.currentFrame = frame; control.windowNumber = previousID
+        control.focusedOverride = previousFocus; control.onFocusRead = previousHook
+    }
+    inventory.start()
+    control.windowNumber = 42
+    control.focusedOverride = AXUIElementCreateApplication(subject.pid + 1)
+    let reads = control.enumerationReads
+    let locked = inventory.lockWindow(in: subject.application, windowID: 42)
+    expect(locked?.windowID == 42 && control.enumerationReads == reads + 1,
+           "an unfocused pocket target is found by owner and exact ID, not current focus")
+    expect(inventory.lockWindow(in: subject.application, windowID: 43) == nil,
+           "the unfocused fallback never locks a different window")
+    let original = inventory.captureReadiness(in: subject.application, windowID: 42)
+    expect(original() == .ready, "an idle same-generation window is ready for an exact AX lock")
+    control.onFocusRead = { _ in inventory.invalidatePendingDiscovery() }
+    let beforeInvalidation = control.enumerationReads
+    expect(inventory.lockWindow(in: subject.application, windowID: 42) == nil &&
+           control.enumerationReads == beforeInvalidation,
+           "invalidating discovery during focus read cannot restart the old click in a fresh generation")
+    expect(original() == .invalidated, "delayed pocket admission cannot cross discovery generations")
+    control.onFocusRead = nil
+    control.focusedOverride = nil
+
+    subject.windowID = nil
+    control.windowNumber = 43
+    emit?(.input(.leftDown(down, 13), 0))
+    emit?(.input(.leftUp(up, 14), 0))
+    expect(subject.windowID == nil && capture.gesture == nil && capture.retry == nil,
+           "an unnumbered candidate cannot acquire the CG ID of a clicked sibling")
+    control.windowNumber = 0
+    emit?(.input(.leftDown(down, 15), 0))
+    emit?(.input(.leftUp(up, 16), 0))
+    expect(subject.windowID == nil && capture.retry != nil,
+           "unreadable identity remains unassigned and gets a bounded retry")
+    control.windowNumber = 42
+    capture.retry?.perform()
+    expect(subject.windowID == 42 && capture.retry != nil,
+           "a delayed exact identity can resume pending drag geometry")
+    let oldBinding = inventory.captureReadiness(in: subject.application, windowID: 42)
+    subject.uninstallObserver()
+    expect(oldBinding() == .invalidated, "a new binding retires the delayed drop for the previous AX reference")
+    capture.retry?.perform()
+    expect(capture.gesture == nil && capture.retry == nil,
+           "a rebind invalidates pending capture even if the window number is unchanged")
+
+    subject.pendingVisibleFallbackOrigin = frame.origin
+    emit?(.input(.leftDown(down, 17), shift))
+    control.currentFrame = frame.offsetBy(dx: 22, dy: 0)
+    emit?(.input(.flagsChanged(56, 0, 18), 0))
+    emit?(.input(.leftUp(up, 19), 0))
+    expect(subject.isIdle && subject.pendingVisibleFallbackOrigin == nil &&
+           capture.gesture == nil && capture.retry == nil,
+           "moving a pending fallback with Shift retires recovery without a second passive drop")
+    control.currentFrame = frame
+    subject.pendingVisibleFallbackOrigin = frame.origin
+    emit?(.input(.leftDown(down, 20), 0))
+    capture.claimShakeDrag()
+    control.currentFrame = frame.offsetBy(dx: -22, dy: 0)
+    emit?(.input(.leftUp(up, 21), 0))
+    expect(subject.isIdle && subject.pendingVisibleFallbackOrigin == nil &&
+           capture.gesture == nil && capture.retry == nil,
+           "Shake also leaves only the manual fallback cancellation for that exact window")
+
+    subject.phase = .expanded
+    control.currentFrame = frame
+    world.surface.hits = [.init(windowID: 43, pid: subject.pid, frame: frame)]
+    emit?(.input(.leftDown(down, 22), 0))
+    control.currentFrame = frame.offsetBy(dx: 22, dy: 0)
+    emit?(.input(.leftUp(up, 23), 0))
+    expect(!subject.externalGeometryWasDragged, "a sibling's mouse-down never owns an expanded window's movement")
+    control.currentFrame = frame
+    world.surface.hits = [.init(windowID: 42, pid: subject.pid, frame: frame)]
+    emit?(.input(.leftDown(down, 24), shift))
+    control.currentFrame = frame.offsetBy(dx: 22, dy: 0)
+    emit?(.input(.leftUp(up, 25), shift))
+    expect(subject.externalGeometryWasDragged && subject.pendingGeometryDetach != nil,
+           "an expanded window's own translated press still owns its drag-back with Shift held")
+    subject.pendingGeometryDetach?.cancel()
 }
 
 private func runEngineServiceReplay(_ expect: (Bool, String) -> Void) {
@@ -1058,7 +1488,7 @@ private func runEngineServiceReplay(_ expect: (Bool, String) -> Void) {
         }
 
         // Reject configuration of the new application reference before any attribute IPC.
-        for priority: AXProcessLanes.Priority in [.interactive, .discovery] {
+        for priority: AXProcessLanes.Priority in [.animation, .interactive, .discovery] {
             let pid: pid_t = 2_000_000
             let target = AXUIElementCreateApplication(pid)
             var handles: [AXUIElement] = [], timeouts: [Float] = []
@@ -1076,7 +1506,7 @@ private func runEngineServiceReplay(_ expect: (Bool, String) -> Void) {
                 finished.leave()
             })
             finished.wait()
-            let expected: Float = priority == .interactive ? 0.15 : 0.5
+            let expected: Float = priority == .animation ? 0.15 : (priority == .interactive ? 0.35 : 0.5)
             expect(!accepted && timeouts == [expected, expected] && handles[0] === target
                    && handles[1] !== target && CFEqual(handles[1], target),
                    "frame writes configure both distinct handle references at the active lane timeout")
@@ -1137,8 +1567,8 @@ private func runEngineServiceReplay(_ expect: (Bool, String) -> Void) {
         clock.drain()
         expect(delayed.phase == .expanded && !delayed.busy && control.writes == [true, false],
                "the delayed minimize is followed by the queued safe reveal")
-        expect(spaces.preparations == 1 && spaces.confirmations == 3,
-               "replay retains all Space preparation and commit gates")
+        expect(spaces.preparations == 1 && spaces.confirmations == 4,
+               "replay rechecks the target Space after final physical readback")
         expect(ManagedMinimizeNotificationPolicy.action(for: .miniaturized, phase: delayed.phase,
             ownsCollapsedMinimize: delayed.usingSharedMinimize, revealInFlight: delayed.restoringShared,
             observedMinimized: control.minimized, presentation: delayed.presentation) == .ignore,
@@ -1221,6 +1651,7 @@ private func runEngineServiceReplay(_ expect: (Bool, String) -> Void) {
             control.clampMenuBarOffset = 0
         }
 
+        control.canMinimize = false
         let expired = pendingRecovery(outer: true, blockFrame: true)
         expect(expired.expand(fromDock: true), "outer recovery also queues the named reveal")
         clock.time = 101.5
@@ -1229,6 +1660,7 @@ private func runEngineServiceReplay(_ expect: (Bool, String) -> Void) {
         clock.drain()
         expect(expired.phase == .collapsed && !expired.desiredPresentationIsExpanded,
                "failed confirmation cannot replay an unverified transition")
+        control.canMinimize = true
         control.blockFrameWrites = false
 
         let superseded = pendingRecovery()
@@ -1275,6 +1707,8 @@ private func runEngineServiceReplay(_ expect: (Bool, String) -> Void) {
         expect(explicit.phase == .collapsed && !explicit.presentationRequests.hasOutstandingRequest,
                "newer no-op close invalidates the older deferred reveal")
 
+        // Outer slides present unminimized windows. Retire the previous seam fixture's true read.
+        control.minimized = false
         for followUp in [nil, PresentationSource.shortcut, .hover] {
             let session = outer()
             session.animator.delays = true
@@ -1430,6 +1864,7 @@ private func runEngineServiceReplay(_ expect: (Bool, String) -> Void) {
         expect(hoverEngine.hover(hovered) != nil, "a fresh settled pointer visit can reveal again")
         hoverEngine.host.shutdown()
 
+        control.minimized = false
         let hoverA = outer("app.A"), explicitB = outer("app.B")
         let competing = MergeReplay([hoverA, explicitB])
         let otherDwell = competing.hover(hoverA)!
@@ -1523,6 +1958,7 @@ private func runEngineServiceReplay(_ expect: (Bool, String) -> Void) {
                    "a seam that recollapses during a Space switch can show its beacon before the rebuild")
         }
 
+        replayRescueLifecycle(expect)
         replayDeferredRescue(world, expect)
         // A timeout can report failure after the target has committed the write.
         do {
@@ -1589,6 +2025,7 @@ private func runEngineServiceReplay(_ expect: (Bool, String) -> Void) {
         do {
             let session = pendingRecovery()
             let saved = world.journal.dossiers
+            let ownRecord = session.savedRescue
             session.shutdown(event: .appDisabled, desktop: { RescueDesktop([ReplayDisplays.external]) })
             expect(control.writes == [true, false] && !saved.isEmpty && world.journal.dossiers == saved,
                    "cancelling an unconfirmed minimize reverses it once and retains the rescue dossier")
@@ -1597,8 +2034,9 @@ private func runEngineServiceReplay(_ expect: (Bool, String) -> Void) {
             expect(world.journal.dossiers == saved, "an immediate inverse acknowledgement cannot clear recovery debt")
             clock.time += 0.002
             _ = session.reconcilePendingWindowWrites()
-            expect(!session.hasPendingWriteConfirmation && world.journal.dossiers.isEmpty,
-                   "settled minimize release clears the verified visible rescue")
+            expect(!session.hasPendingWriteConfirmation && ownRecord != nil
+                   && world.journal.dossiers == saved.filter { $0 != ownRecord },
+                   "settled minimize release clears the verified visible rescue and no other lifetime")
         }
         do {
             control.minimized = false
@@ -1606,14 +2044,18 @@ private func runEngineServiceReplay(_ expect: (Bool, String) -> Void) {
             control.blockFrameWrites = true
             surface.observedAlpha = 1
             let session = makeSession(edge: .right)
-            // A nonzero visible lip still depends on opacity readback. A fully
-            // off-screen frame, covered above, does not.
+            // A clamped lip with visible overlap cannot confirm hidden unless
+            // setAlpha(0) both succeeds and actually drops observed alpha to 0.
             control.currentFrame.origin.x = ReplayDisplays.external.frame.maxX - 3
+            surface.rejectAlphaWrites = true
+            expect(session.reconcileScreenSetPresentation() == .failed && !session.busy,
+                   "a parked window with visible overlap fails recovery if setAlpha(0) is rejected")
+            surface.rejectAlphaWrites = false
             expect(session.reconcileScreenSetPresentation() == .waitingForControl && session.busy,
-                   "a parked window with visible overlap cannot confirm while alpha is one")
+                   "an acknowledged setAlpha(0) cannot confirm a clamped lip while CGWindowList still reports alpha 1")
             surface.observedAlpha = 0
             expect(session.reconcileScreenSetPresentation() == .succeeded && !session.busy,
-                   "zero alpha confirms the collapsed frame before the bounded deadline")
+                   "confirmed zero alpha readback confirms a clamped parked lip")
             control.blockFrameWrites = false
             surface.observedAlpha = 1
         }
@@ -1658,11 +2100,19 @@ private func runEngineServiceReplay(_ expect: (Bool, String) -> Void) {
 
         do {
             let saved = control.currentFrame
+            let savedFallback = Preferences.shared.fallbackToMinimizeWhenClamped
+            Preferences.shared.fallbackToMinimizeWhenClamped = false
+            defer { Preferences.shared.fallbackToMinimizeWhenClamped = savedFallback }
             control.currentFrame.origin.x = ReplayDisplays.external.frame.maxX - 3
             control.minimized = false
             control.blockFrameWrites = true
-            for alpha: Float in [1, 0] {
-                surface.observedAlpha = alpha
+            for (alphaWriteOK, readbackAlpha, expectedCollapsed) in [
+                (false, Float(1), false),
+                (true, Float(1), false),
+                (true, Float(0), true)
+            ] {
+                surface.rejectAlphaWrites = !alphaWriteOK
+                surface.observedAlpha = readbackAlpha
                 let parked = makeSession("fixture.park", edge: .right, expanded: true)
                 parked.animator.delays = true
                 _ = parked.collapse()
@@ -1671,9 +2121,10 @@ private func runEngineServiceReplay(_ expect: (Bool, String) -> Void) {
                 parked.animator.pending?()
                 parked.animator.pending = nil
                 world.gate.state.isReconfiguringDisplays = false
-                expect(parked.isCollapsed == (alpha == 0),
-                       "normal outer parking commits a clamped lip only after observing zero opacity")
+                expect(parked.isCollapsed == expectedCollapsed,
+                       "normal outer parking commits a clamped lip only after confirmed zero-alpha readback")
             }
+            surface.rejectAlphaWrites = false
             control.blockFrameWrites = false
             control.currentFrame = saved
             surface.observedAlpha = 1
@@ -1749,7 +2200,1574 @@ private func runEngineServiceReplay(_ expect: (Bool, String) -> Void) {
         runObserverReplay(expect)
         runPocketArbitrationReplay(expect)
         runEngineServiceReplay(expect)
+        runOuterParkAndShortcutReplay(expect)
         report()
         if !failures.isEmpty { exit(1) }
     }
+}
+
+@MainActor
+private func runAnchoredSeamRecoveryReplay(reset: () -> Void, expect: (Bool, String) -> Void) {
+    let world = ReplayWorld.shared
+    let control = world.control, spaces = world.spaces, clock = world.clock
+    let visible = ReplayDisplays.initialFrame
+    func fixture(delayed: Bool = true, pinned: Bool = false) -> (StashSession, ScreenSetRecoveryIntent) {
+        reset()
+        clock.time = 100
+        control.currentFrame = visible.offsetBy(dx: 150, dy: 0)
+        control.minimized = true
+        control.syncDeminimize = !delayed
+        let session = makeSession(expanded: true)
+        session.isPinned = pinned
+        let intent = session.recoveryIntent!
+        session.retainRecoveryIntent(intent)
+        return (session, intent)
+    }
+    func resume(_ session: StashSession, _ intent: ScreenSetRecoveryIntent) -> ScreenSetApplicationResult {
+        world.gate.state.isApplying = true
+        defer { world.gate.state.isApplying = false }
+        return session.applyScreenSetSlot(displayID: "external", edge: .left, intent: intent)
+    }
+    func finishMove(_ result: Result<UInt64, DisplaySpacePreparationError>) {
+        let finish = spaces.delayedPreparations.last
+        expect(spaces.delayedPreparations.count == 1, "one Space move owns one pending callback")
+        spaces.delayedPreparations.removeAll()
+        spaces.delayPreparation = false
+        finish?(result)
+        clock.drain()
+    }
+    for delayed in [true, false] {
+        let (session, intent) = fixture(delayed: delayed)
+        control.blockFrameWrites = true
+        expect(resume(session, intent) == .waitingForControl && session.busy && control.writes == [false],
+               "anchored recovery waits for the physical destination, including after synchronous restore")
+        expect(session.collapse(source: .shortcut) && !session.desiredPresentationIsExpanded,
+               "a named target queues throughout the anchored recovery")
+        control.minimized = false
+        clock.time += 0.62
+        expect(resume(session, intent) == .waitingForControl && control.frameWrites == 1
+               && control.writes == [false] && !session.desiredPresentationIsExpanded,
+               "an acknowledged but delayed frame is not rewritten or immediately compensated")
+        control.currentFrame = visible.offsetBy(dx: 0, dy: 24)
+        control.blockFrameWrites = false
+        clock.time += 0.35
+        expect(resume(session, intent) == .succeeded && session.isExpanded && !session.busy
+               && session.restoreFrame == control.currentFrame && control.frameWrites == 1 && control.writes == [false]
+               && !session.desiredPresentationIsExpanded && world.focusRequests.isEmpty,
+               "the observed menu-bar clamp commits before the newest target replays")
+        clock.drain()
+        expect(control.writes == [false, true] && session.pendingMinimize != nil,
+               "the queued collapse runs once after leaving the coordinator guard")
+    }
+    for changeSpace in [true, false] {
+        let (session, intent) = fixture(delayed: false, pinned: true)
+        world.surface.observedAlpha = 0
+        expect(resume(session, intent) == .waitingForControl && control.writes == [false],
+               "missing opacity confirmation is not immediate failure in seam recovery")
+        if changeSpace { spaces.destinationDecisions = [false] }
+        clock.time += changeSpace ? 0.25 : 1.51
+        expect(resume(session, intent) == .blockedSpace && session.isCollapsed && !session.busy
+               && session.pendingScreenSetRecovery?.pinned == true && session.confirmations.compensation != nil
+               && control.writes == [false, true] && control.frameWrites == 1 && world.focusRequests.isEmpty,
+               "a changed Space or expired readback compensates once, keeping pin and original intent")
+    }
+    do {
+        let (session, intent) = fixture(pinned: true)
+        var resumes = 0
+        session.onControlReady = { _ in resumes += 1 }
+        expect(resume(session, intent) == .waitingForControl && control.writes == [false],
+               "a minimized expanded target enters asynchronous anchored recovery")
+        session.cancelPendingSpaceReveal()
+        session.reconcileMinimized()
+        expect(session.isCollapsed && !session.busy && !session.restoringShared && control.writes == [false, true]
+               && session.confirmations.compensation != nil && resumes == 0,
+               "Space cancellation reverses a pending recovery restore despite a stale minimized read")
+        control.minimized = false
+        clock.time += 0.6
+        session.reconcileMinimized()
+        control.minimized = true
+        clock.time += 0.3
+        session.reconcileMinimized()
+        expect(resumes == 1 && !session.hasPendingWriteConfirmation && control.frameWrites == 0
+               && session.pendingScreenSetRecovery?.pinned == true,
+               "late deminimize cannot place or activate, and the inverse wakes the recovery owner once")
+        control.syncDeminimize = true
+        expect(resume(session, intent) == .succeeded && session.isExpanded && session.isPinned
+               && !session.recoveryEpochActive && control.writes == [false, true, false] && world.focusRequests.isEmpty,
+               "recovery may start over on the current destination without claiming focus")
+    }
+    do {
+        let (session, intent) = fixture(delayed: false)
+        spaces.delayPreparation = true
+        spaces.destinationDecisions = [false]
+        expect(resume(session, intent) == .waitingForControl && session.desiredPresentationIsExpanded,
+               "an asynchronous migration owns its real recovery target, not the disabled beacon state")
+        session.toggleFromShortcut()
+        finishMove(.success(1))
+        expect(resume(session, intent) == .succeeded && session.isExpanded && !session.desiredPresentationIsExpanded,
+               "a same-target preparation completion does not erase a queued toggle")
+        clock.drain()
+        expect(control.writes == [false, true] && world.focusRequests.isEmpty,
+               "no second migration or activation is needed for the queued collapse")
+    }
+    for moveSucceeded in [true, false] {
+        reset()
+        let session = makeSession()
+        control.minimized = true
+        spaces.delayPreparation = true
+        session.expandFromDock()
+        control.minimized = false
+        control.rejectFrameWrites = !moveSucceeded
+        finishMove(moveSucceeded ? .success(1) : .failure(.destinationChanged))
+        expect(session.isExpanded && !session.busy && !session.presentationRequests.hasOutstandingRequest
+               && control.writes.isEmpty && world.focusRequests.isEmpty,
+               "a system restore during migration cannot become a named deminimize or activation")
+    }
+    for delayed in [true, false] {
+        let (session, intent) = fixture(delayed: delayed)
+        control.frameTimeoutAfterCommit = true
+        var outcome = resume(session, intent)
+        if delayed {
+            control.minimized = false
+            clock.time += 0.6
+            outcome = resume(session, intent)
+        }
+        expect(outcome == .succeeded && session.isExpanded && control.writes == [false]
+               && control.frameWrites == 1 && world.focusRequests.isEmpty,
+               "a lost frame acknowledgement cannot reverse a physically verified anchored restore")
+    }
+    for placed in [true, false] {
+        let (session, intent) = fixture()
+        spaces.delayPreparation = true
+        spaces.destinationDecisions = [false]
+        _ = resume(session, intent)
+        session.toggleFromShortcut()
+        control.minimized = false
+        if placed { control.currentFrame = visible }
+        finishMove(.success(1))
+        expect(resume(session, intent) == .succeeded && session.isExpanded && !session.busy
+               && !session.desiredPresentationIsExpanded && control.writes.isEmpty
+               && control.frameWrites == (placed ? 0 : 1) && world.focusRequests.isEmpty,
+               "a Dock restore during recovery completes or places once without losing the newest target")
+        clock.drain()
+        expect(control.writes == [true], "an externally completed recovery still drains the queued collapse once")
+    }
+    do {
+        let (session, intent) = fixture()
+        var resumed = false
+        session.onControlReady = { _ in resumed = true }
+        spaces.delayPreparation = true
+        spaces.destinationDecisions = [false]
+        _ = resume(session, intent)
+        session.cancelPendingRecovery()
+        finishMove(.success(1))
+        expect(!resumed && !session.busy && !session.presentationRequests.hasOutstandingRequest
+               && control.writes.isEmpty && session.pendingScreenSetRecovery == nil,
+               "canceling a pending Space move retires its owner and callback before any write")
+    }
+    do {
+        let (session, intent) = fixture(delayed: false, pinned: true)
+        spaces.destinationDecisions = [true, false]
+        expect(resume(session, intent) == .blockedSpace && session.isCollapsed && control.writes.isEmpty,
+               "destination changes before deminimize leave the original pinned target pending")
+        session.prepareForScreenSetChange()
+        expect(session.reconcileScreenSetPresentation(inspectFirst: true) == .succeeded
+               && session.isExpanded && session.isPinned && control.writes == [false] && world.focusRequests.isEmpty,
+               "a healthy disabled beacon on a second wake is not the requested expanded presentation")
+    }
+    for stayHidden in [true, false] {
+        let (session, intent) = fixture(pinned: true)
+        _ = resume(session, intent)
+        world.gate.state.isQuiet = true
+        session.prepareForScreenSetChange()
+        world.gate.state.isQuiet = false
+        session.reconcileMinimized()
+        if stayHidden { session.setPresentation(expanded: false, source: .shortcut) }
+        clock.time += 1.51
+        session.reconcileMinimized()
+        control.syncDeminimize = true
+        expect(session.reconcileScreenSetPresentation(inspectFirst: true) == .succeeded
+               && session.isCollapsed == stayHidden && session.isPinned != stayHidden
+               && control.writes == (stayHidden ? [false, true] : [false, true, false]),
+               "a display pause preserves the original target only until a newer explicit request")
+    }
+    for cancel in [true, false] {
+        reset()
+        let session = makeSession()
+        control.minimized = true
+        control.syncDeminimize = false
+        _ = session.expand(fromDock: false)
+        world.surface.pid += 1
+        clock.time += 1.51
+        if cancel { session.cancelPendingSpaceReveal() } else { session.reconcileMinimized() }
+        expect(session.awaitingWindowControl && control.writes == [false] && control.frameWrites == 0,
+               "cancellation or expiry cannot issue an inverse to a changed WindowServer owner")
+    }
+    do {
+        reset()
+        let session = makeSession()
+        control.minimized = true
+        control.syncDeminimize = false
+        _ = session.expand(fromDock: false)
+        world.gate.state.isQuiet = true
+        session.prepareForScreenSetChange()
+        session.reconcileMinimized()
+        expect(control.writes == [false], "no inverse writes run while the display set is frozen")
+        world.gate.state.isQuiet = false
+        expect(session.reconcileScreenSetPresentation(inspectFirst: true) == .waitingForControl,
+               "a stale true cannot finish a wake that interrupted an acknowledged restore")
+        session.reconcileMinimized()
+        session.prepareForScreenSetChange()
+        session.reconcileMinimized()
+        expect(control.writes == [false, true] && session.confirmations.compensation != nil,
+               "a second display pause preserves one compensating write and its original deadline")
+        clock.time += 1.51
+        session.reconcileMinimized()
+        expect(!session.hasPendingWriteConfirmation && !session.busy && !session.presentationRequests.hasOutstandingRequest,
+               "the deferred inverse settles without another owner or an endless wait")
+    }
+    for beforePreparation in [true, false] {
+        reset()
+        let session = makeSession()
+        control.minimized = true
+        spaces.delayPreparation = true
+        let preparations = spaces.preparations
+        if beforePreparation { world.surface.pid += 1 }
+        _ = session.expand(fromDock: false)
+        world.surface.pid += 1
+        spaces.delayedPreparations.forEach { $0(.success(1)) }
+        spaces.delayedPreparations = []
+        expect(session.awaitingWindowControl && !session.busy && control.writes.isEmpty && control.frameWrites == 0
+               && world.surface.alphaWrites.isEmpty && spaces.preparations == preparations + (beforePreparation ? 0 : 1),
+               "a changed WindowServer owner cannot inherit migration or deminimize rights")
+    }
+    do {
+        reset()
+        let session = makeSession(expanded: true)
+        session.isPinned = true
+        control.minimized = true
+        session.adoptSeamRecollapse()
+        session.mergeReveal()
+        expect(session.isExpanded && !session.isPinned && control.writes == [false],
+               "an external minimize of a pinned seam returns to a reachable unpinned stash")
+    }
+    reset()
+}
+
+@MainActor
+private func runOuterTransportReplay(reset: () -> Void, expect: (Bool, String) -> Void) {
+    let w = ReplayWorld.shared, control = w.control, surface = w.surface
+    let fallback = Preferences.shared.fallbackToMinimizeWhenClamped
+    let previousMouse = ReplayInput.mouseLocation
+    let pressed = w.pressedMouseButtons
+    Preferences.shared.fallbackToMinimizeWhenClamped = true
+    w.pressedMouseButtons = 0
+    defer {
+        Preferences.shared.fallbackToMinimizeWhenClamped = fallback
+        ReplayInput.mouseLocation = previousMouse
+        w.pressedMouseButtons = pressed
+        surface.reflectsOpacity = false
+        reset()
+    }
+    let primary = ReplayDisplays.primary
+    func fixture() -> StashSession {
+        reset()
+        w.clock.time = 70
+        ReplayDisplays.displays = [primary]
+        let session = makeSession("fixture.outer", edge: .right, expanded: true)
+        let visible = CGRect(x: 940, y: 40, width: 500, height: 400)
+        session.displayID = primary.id
+        session.restoreFrame = visible
+        session.rescueVisibleFrame = visible
+        session.rescueDisplayFrame = primary.frame
+        control.currentFrame = visible
+        return session
+    }
+
+    // Exercise the real display-link writer, controlling its clock directly.
+    // No fake animation can hide a near-edge jump before alpha takes effect.
+    for motion in [StashWindowMotion.nudge, .fade] {
+        for reflected in [false, true] {
+            for collapsing in [false, true] {
+                reset()
+                let visible = CGPoint(x: 940, y: 80), parked = CGPoint(x: 1440, y: 80)
+                let start = collapsing ? visible : parked, end = collapsing ? parked : visible
+                control.currentFrame.origin = start
+                surface.reflectsOpacity = reflected
+                let plan = StashPresentationPlan(motion: motion, origin: start, destination: end,
+                    size: control.currentFrame.size, collapsing: collapsing, edge: .right,
+                    reduceMotion: false, canSetOpacity: true)
+                let animator = StashAnimator()
+                var settled: Bool?
+                animator.begin(.init(target: w.element, span: 1, refundsClock: false, plan: plan,
+                    windowID: 42, services: w.services, pid: surface.pid)) { settled = $0 }
+                if !collapsing && !reflected {
+                    expect(control.frameWrites == 0 && control.currentFrame.origin == parked,
+                           "an ineffective zero-alpha write never teleports the opaque window to the reveal edge")
+                }
+                let began = animator.beganAt
+                let finished = animator.advance(now: began + 0.5)
+                let midpoint = reflected ? plan.sample(0.5).position : CGPoint(x: 1190, y: 80)
+                expect(!finished && control.currentFrame.origin == midpoint
+                       && animator.active?.plan.motion == (reflected ? motion : .slide),
+                       "one real mid-animation read distinguishes a supported material motion from a no-op")
+                _ = animator.advance(now: began + 0.75)
+                if !reflected {
+                    expect(surface.alphaWrites.count == 2 && surface.alphaWrites.last == 1,
+                           "after the failed opacity probe the rest of the path has no fade RPCs")
+                }
+                if animator.advance(now: began + 1.1) { animator.finish() }
+                expect(settled == true && control.currentFrame.origin == end,
+                       "motion fallback keeps the original deadline and physical endpoint")
+            }
+        }
+    }
+    surface.reflectsOpacity = false
+
+    do {
+        reset()
+        control.frameTimeoutAfterCommit = true
+        let plan = StashPresentationPlan(motion: .slide, origin: control.currentFrame.origin,
+            destination: CGPoint(x: 3360, y: 50), size: control.currentFrame.size, collapsing: true,
+            edge: .right, reduceMotion: false, canSetOpacity: false)
+        let animator = StashAnimator()
+        var settled: Bool?
+        animator.begin(.init(target: w.element, span: 1, refundsClock: true, plan: plan,
+            windowID: 42, services: w.services, pid: surface.pid)) { settled = $0 }
+        let start = animator.beganAt
+        _ = animator.advance(now: start + 0.2)
+        _ = animator.advance(now: start + 0.7)
+        expect(control.frameWrites == 1 && settled == nil,
+               "a timed-out animation sample cannot cascade into a size write or queued intermediate moves")
+        control.frameTimeoutAfterCommit = false
+        if animator.advance(now: start + 1.1) { animator.finish() }
+        expect(control.frameWrites == 2 && control.currentFrame.origin == plan.destination && settled == true,
+               "the original motion deadline retains just one checked final placement")
+    }
+    for anchored in [false, true] {
+        reset()
+        let session = makeSession("fixture.delayed-surface", edge: anchored ? .left : .right)
+        control.minimized = anchored
+        let parked = ReplayDisplays.initialFrame.offsetBy(dx: 1920, dy: 0)
+        control.currentFrame = parked
+        surface.reportedFrame = .zero
+        let accepted = session.expand(fromDock: false, source: .shortcut)
+        expect(accepted && session.busy && session.isCollapsed && control.frameWrites == 1 && w.focusRequests.isEmpty,
+               "AX placement and a live PID are not sufficient before WindowServer publishes a visible frame")
+        w.clock.time += 0.5
+        surface.reportedFrame = parked
+        _ = session.reconcilePendingWindowWrites()
+        expect(session.busy && control.frameWrites == 1 && w.focusRequests.isEmpty,
+               "a late parked surface must not receive a second position, compensation or premature activation")
+        w.clock.time += 0.5
+        surface.reportedFrame = nil
+        _ = session.reconcilePendingWindowWrites()
+        expect(session.isExpanded && !session.busy && control.frameWrites == 1 && control.writes == (anchored ? [false] : []),
+               "a real visible observation completes a pending slide or an anchored reveal once")
+    }
+    for edge in [DisplayEdge.left, .right] {
+        reset()
+        w.clock.time = 80
+        let left = edge == .left
+        let display = DisplayGeometry(id: "outer", frame: left ?
+            CGRect(x: -1080, y: -90, width: 1080, height: 1080) :
+            CGRect(x: 1440, y: -960, width: 2000, height: 1200))
+        let visible = left ? CGRect(x: -1080, y: -14, width: 570, height: 458)
+                           : CGRect(x: 3087, y: -879, width: 353, height: 169)
+        ReplayDisplays.displays = [primary, display]
+        let session = makeSession("fixture.terminal", edge: edge, expanded: true)
+        session.phase = .idle
+        control.currentFrame = visible
+        var submitted: [CGRect] = []
+        control.clampFrame = { frame in
+            submitted.append(frame)
+            return frame.origin.x == (left ? -1650 : 3440) ? frame.offsetBy(dx: left ? 40 : -40, dy: 0) : frame
+        }
+        let accepted = session.capture(edge: edge, frame: visible, display: display,
+            screen: ReplayScreen(geometry: display), primaryHeight: 1080)
+        expect(accepted && submitted == [visible.offsetBy(dx: (left ? -1 : 1) * visible.width, dy: 0)]
+               && control.writes == [true] && session.pendingMinimize != nil && session.busy,
+               "both historical negative coordinates submit one hidden frame and one minimize, never a visible bounce")
+        control.minimized = true
+        _ = session.reconcilePendingWindowWrites()
+        expect(session.isCollapsed && session.marker.kind == .outerStrip && session.marker.enabled
+               && !session.needsSeamApproach && session.makeSnapshot().railKind == .outerStrip
+               && session.mergeMember?.railKind == .outerStrip && session.presentation == .systemMinimize,
+               "a forced outer hide changes transport, not the marker, Lab identity, merge or approach geometry")
+        session.seamSpaceAvailability = .disabledFullScreen
+        session.showMarker(windowQuartz: visible)
+        expect(!session.marker.enabled && session.mergeMember == nil && !session.canBeginHoverReveal(),
+               "a disabled outer minimize keeps its own visible rail without admitting a hover")
+        session.seamSpaceAvailability = .ready(spaceID: 1)
+        session.showMarker(windowQuartz: visible)
+        expect(session.reconcileScreenSetPresentation(inspectFirst: true) == .succeeded
+               && session.outerMinimizeFallbackAnchor?.edge == edge && control.writes == [true] && submitted.count == 1,
+               "a healthy wake preserves a clamped anchor without another frame or minimize")
+        ReplayInput.mouseLocation = CGPoint(x: visible.midX, y: 1080 - visible.midY)
+        session.marker.onHoverEntered?()
+        w.clock.advance(by: 1.0)
+        expect(session.isExpanded && control.writes == [true, false] && submitted.last == visible,
+               "a direct outer hover still goes through the anchored reveal transaction")
+        let resized = CGRect(x: visible.minX + (left ? 0 : -30), y: visible.minY,
+                             width: visible.width + 30, height: visible.height + 12)
+        control.currentFrame = resized
+        session.adoptExpandedGeometry(frame: resized, display: display)
+        session.togglePin()
+        ReplayInput.mouseLocation = CGPoint(x: 300, y: 50)
+        w.clock.advance(by: 1)
+        expect(session.isPinned && control.writes == [true, false] && session.presentation == .systemMinimize,
+               "resize and pin preserve the sticky outer transport")
+        session.togglePin()
+        let frameCount = submitted.count
+        w.clock.advance(by: 1)
+        expect(control.writes == [true, false, true] && submitted.count == frameCount && session.busy,
+               "the leave watcher recollapses directly without re-running the failed slide")
+        control.minimized = true
+        session.confirmOwnedMinimize()
+        expect(session.isCollapsed && session.restoreFrame == resized && session.marker.kind == .outerStrip,
+               "a second completed cycle keeps the resized visible frame and the same rail")
+    }
+
+    do {
+        let session = fixture()
+        control.clampFrame = { $0.minX == primary.frame.maxX ? $0.offsetBy(dx: -40, dy: 0) : $0 }
+        _ = session.collapse()
+        control.minimized = true
+        session.confirmOwnedMinimize()
+        let companion = outer("fixture.clean")
+        companion.displayID = primary.id
+        companion.restoreFrame = session.restoreFrame?.offsetBy(dx: 0, dy: 8)
+        let mixed = MergeReplay([session, companion])
+        expect(mixed.strip.model?.segments.count == 2
+               && mixed.strip.model?.segments.allSatisfy { $0.kind == .outerStrip } == true
+               && mixed.host.seamApproachSegments().isEmpty,
+               "a clean slide and clamped minimize share an outer strip with no hidden approach band")
+        let dwell = mixed.hover(session)
+        w.clock.time += 1
+        dwell?()
+        expect(dwell != nil && session.isExpanded && companion.isCollapsed && control.writes == [true, false],
+               "a direct mixed-rail hover reveals just the clamped member via its anchored transport")
+        mixed.host.shutdown()
+    }
+    do {
+        reset()
+        let seam = makeSession()
+        control.minimized = true
+        seam.marker.hasPointerInside = true
+        seam.rearmMarkerHoverAfterMouseUp()
+        expect(seam.chrome.hoverDelayTimer == nil && control.writes.isEmpty,
+               "mouse-up on a seam panel cannot arm a second direct dwell after seam arbitration")
+        let subject = makeSession(expanded: true)
+        control.minimized = false
+        var changes: [String] = []
+        subject.onCollapsed = { _ in changes.append("suppress") }
+        subject.onChanged = { _ in changes.append("reevaluate") }
+        _ = subject.collapse()
+        control.minimized = true
+        subject.confirmOwnedMinimize()
+        expect(changes.suffix(2) == ["suppress", "reevaluate"],
+               "suppress a newly collapsed seam before the generic change signal can re-arm a zero-delay reveal")
+    }
+    do {
+        reset()
+        let target = DisplayGeometry(id: "above", frame: CGRect(x: 1440, y: -1080, width: 900, height: 800),
+            visibleFrame: CGRect(x: 1440, y: -1050, width: 900, height: 750))
+        ReplayDisplays.displays = [primary, target]
+        let session = outer("fixture.cross-display-pocket")
+        session.phase = .idle
+        let raw = CGRect(x: 10, y: 200, width: 1000, height: 900)
+        control.currentFrame = CGRect(x: 60, y: 150, width: 400, height: 300)
+        let accepted = session.capture(edge: .right, frame: raw, display: target,
+            screen: ReplayScreen(geometry: target), primaryHeight: 1080)
+        expect(accepted && session.isCollapsed && session.preferredSize == raw.size
+               && session.restoreFrame == target.visibleFrame
+               && control.currentFrame == CGRect(x: 2340, y: -1050, width: 900, height: 750),
+               "a cross-display pocket uses one admitted size and parks on the selected display's negative-Y span")
+    }
+    do {
+        let session = fixture()
+        control.clampFrame = { $0.minX == primary.frame.maxX ? $0.offsetBy(dx: -40, dy: 0) : $0 }
+        _ = session.collapse()
+        control.minimized = true
+        session.confirmOwnedMinimize()
+        _ = session.expand(fromDock: false)
+        Preferences.shared.fallbackToMinimizeWhenClamped = false
+        control.clampFrame = nil
+        _ = session.collapse()
+        expect(session.isCollapsed && session.presentation == .slideOffscreen
+               && session.outerMinimizeFallbackAnchor == nil && control.writes == [true, false],
+               "an explicit opt-out clears the sticky transport on the next natural collapse")
+        Preferences.shared.fallbackToMinimizeWhenClamped = true
+    }
+
+    do {
+        let session = fixture()
+        control.blockFrameWrites = true
+        _ = session.collapse()
+        let alphaCount = surface.alphaWrites.count
+        expect(session.confirmations.outerPark != nil && session.busy && control.writes.isEmpty
+               && session.expand(fromDock: false, source: .shortcut),
+               "an acknowledged unchanged frame waits and admits the newest named target")
+        w.clock.time += 0.5
+        surface.reportedFrame = .zero
+        control.currentFrame.origin.x = primary.frame.maxX
+        _ = session.reconcilePendingWindowWrites()
+        expect(session.busy && control.frameWrites == 1 && alphaCount == surface.alphaWrites.count && control.writes.isEmpty,
+               "an unpublished WindowServer frame causes a read-only poll, not a second hide")
+        control.blockFrameWrites = false
+        surface.reportedFrame = nil
+        w.clock.time += 0.5
+        _ = session.reconcilePendingWindowWrites()
+        expect(session.isExpanded && !session.busy && !session.hasPendingWriteConfirmation
+               && control.frameWrites == 2 && control.writes.isEmpty,
+               "only after physical agreement can the queued outer reveal run once")
+    }
+    do {
+        let session = fixture()
+        control.blockFrameWrites = true
+        _ = session.collapse()
+        session.prepareForScreenSetChange()
+        w.clock.time += 2
+        expect(!session.reconcilePendingWindowWrites() && control.frameWrites == 1
+               && control.writes.isEmpty && !session.busy && !session.presentationRequests.hasOutstandingRequest,
+               "a display pause invalidates the pending outer readback, including its fallback")
+    }
+    do {
+        let session = fixture()
+        session.animator.delays = true
+        _ = session.collapse()
+        surface.pid += 1
+        session.animator.pending?()
+        expect(session.awaitingWindowControl && !session.busy && surface.alphaWrites.isEmpty && control.writes.isEmpty,
+               "a reassigned number cannot receive a stale terminal opacity or minimize write")
+    }
+    do {
+        let session = fixture()
+        session.phase = .collapsed
+        control.currentFrame.origin.x = 1360
+        control.minimizeWriteStatus = .failure
+        _ = w.rescue.persist(session: session)
+        session.handleWindowGeometryNotification()
+        w.clock.advance(by: 1)
+        expect(session.awaitingWindowControl && !session.busy && session.unconfirmedOwnedMinimize
+               && !session.presentationRequests.hasOutstandingRequest && session.savedRescue != nil
+               && control.writes == [true] && control.frameWrites == 0,
+               "a rejected late 80pt clamp minimize retains rescue without a redundant frame or concurrent writer")
+    }
+    for stale in [false, true] {
+        let session = fixture()
+        session.phase = .collapsed
+        control.currentFrame.origin.x = 1400
+        control.holdLane = true
+        let reads = control.observations
+        session.handleWindowGeometryNotification()
+        w.clock.advance(by: 1)
+        expect(control.deferredRead != nil && control.observations == reads
+               && !session.awaitingWindowControl && control.writes.isEmpty,
+               "a held PID lane defers a geometry sample instead of invalidating a live binding")
+        if stale { session.prepareForScreenSetChange() }
+        control.holdLane = false
+        control.deferredRead?()
+        control.deferredRead = nil
+        expect(control.writes == (stale ? [] : [true]) && !session.awaitingWindowControl,
+               "only a still-current deferred sample may upgrade the late clamp")
+    }
+    for fromRecovery in [false, true] {
+        let session = fixture()
+        control.clampFrame = { $0.minX == primary.frame.maxX ? $0.offsetBy(dx: -40, dy: 0) : $0 }
+        if fromRecovery {
+            session.phase = .collapsed
+            _ = session.reconcileScreenSetPresentation()
+        } else {
+            session.phase = .idle
+            _ = session.capture(edge: .right, frame: control.currentFrame, display: primary,
+                screen: ReplayScreen(geometry: primary), primaryHeight: 1080)
+        }
+        session.prepareForScreenSetChange()
+        session.prepareForScreenSetChange()
+        w.clock.time += 0.4
+        expect(session.reconcileScreenSetPresentation(inspectFirst: true) == .waitingForControl
+               && session.hasPendingWriteConfirmation && !session.busy && control.writes == [true],
+               "a topology pause retires stale coordinates, not the existing acknowledged hide deadline")
+        var callbacks = 0
+        session.onControlReady = { _ in callbacks += 1 }
+        control.minimized = true
+        _ = session.reconcilePendingWindowWrites()
+        expect(callbacks == 1 && session.reconcileScreenSetPresentation(inspectFirst: true) == .succeeded
+               && session.isCollapsed && control.writes == [true] && !session.hasPendingWriteConfirmation,
+               "one delayed minimize wakes the coordinator without replaying an old collapse or writing again")
+    }
+    for anchored in [false, true] {
+        let session = fixture()
+        if anchored { session.presentation = .systemMinimize; session.outerMinimizeFallbackAnchor = (primary.id, .right) }
+        _ = w.rescue.persist(session: session)
+        control.minimized = true
+        _ = session.collapse(source: .automatic)
+        expect((anchored ? session.isCollapsed : session.isIdle) && !session.busy && control.writes.isEmpty,
+               "a late external miniaturize notification cannot turn a leave tick into another hide")
+    }
+    do {
+        let session = fixture()
+        session.phase = .collapsed
+        control.rejectFrameWrites = true
+        expect(session.reconcileScreenSetPresentation() == .waitingForControl
+               && session.pendingPresentation?.presentation == .systemMinimize
+               && control.writes == [true] && control.frameWrites == 1,
+               "a refused offscreen placement during recovery uses the same fallback without retrying the frame")
+        control.minimized = true
+        expect(session.reconcileScreenSetPresentation() == .succeeded && !session.busy && session.isCollapsed,
+               "recovery can complete directly from the verified system hide")
+    }
+    do {
+        let session = fixture()
+        control.minimized = true
+        _ = w.rescue.persist(session: session)
+        session.prepareForScreenSetChange()
+        w.gate.state.isApplying = true
+        let result = session.reconcileScreenSetPresentation(inspectFirst: true)
+        w.gate.state.isApplying = false
+        expect(result == .succeeded && session.isIdle && control.minimized == true && control.writes.isEmpty,
+               "an external minimize of an expanded slide during a pause is not a request to deminimize")
+    }
+    do {
+        reset()
+        let session = makeSession("fixture.changed-seam")
+        control.minimized = true
+        ReplayDisplays.displays = [ReplayDisplays.external]
+        expect(session.reconcileScreenSetPresentation(inspectFirst: true) == .succeeded
+               && session.usingSharedMinimize && session.railKind == .outerStrip && !session.needsSeamApproach
+               && session.outerMinimizeFallbackAnchor == nil && control.writes.isEmpty,
+               "hotplug exposes a shared edge without inventing a sticky clamp or eagerly restoring it")
+        _ = session.expand(fromDock: false)
+        _ = session.collapse()
+        expect(session.isCollapsed && session.presentation == .slideOffscreen && control.writes == [false],
+               "the lazy former seam converts to a clean outer slide after the next reveal")
+    }
+}
+
+@MainActor
+private func runOuterParkAndShortcutReplay(_ expect: (Bool, String) -> Void) {
+    let w = ReplayWorld.shared
+    func resetWorld() {
+        w.control.minimized = false
+        w.control.currentFrame = ReplayDisplays.initialFrame
+        w.control.writes = []
+        w.control.frameWrites = 0
+        w.control.syncDeminimize = true
+        w.control.blockFrameWrites = false
+        w.control.frameTimeoutAfterCommit = false
+        w.control.rejectFrameWrites = false
+        w.control.clampMenuBarOffset = 0
+        w.control.clampFrame = nil
+        w.control.minimizeWriteStatus = .success
+        w.control.committedMinimizeRead = nil
+        w.control.canMinimize = true
+        w.control.windowNumber = 42
+        w.control.standardWindow = true
+        w.control.fullScreen = false
+        w.control.focusedOverride = nil
+        w.surface.observedAlpha = 1
+        w.surface.pid = 2_000_000
+        w.surface.windowID = 42
+        w.surface.rejectAlphaWrites = false
+        w.surface.reportedFrame = nil
+        w.surface.alphaWrites = []
+        w.spaces.delayPreparation = false
+        w.spaces.destinationDecisions = []
+        w.clock.pending = []
+        w.clock.clearScheduled()
+        w.gate.state = EnvironmentGateState()
+        w.events = []
+        w.focusRequests = []
+        w.gate.revealFocus = nil
+        ReplayDisplays.displays = [ReplayDisplays.primary, ReplayDisplays.external]
+    }
+    defer { resetWorld() }
+
+
+    runAnchoredSeamRecoveryReplay(reset: resetWorld, expect: expect)
+    runOuterTransportReplay(reset: resetWorld, expect: expect)
+
+    // Observe the consequences of a failed Space commit beyond the first inverse write.
+    func deliverMinimize(_ value: Bool, to session: StashSession) {
+        w.control.minimized = value
+        let name = value ? kAXWindowMiniaturizedNotification : kAXWindowDeminiaturizedNotification
+        session.binding.enqueueNotification(name as String, element: w.element, generation: session.windowBindingGeneration)
+        w.clock.drain()
+    }
+    for useAX in [true, false] {
+        for action in ["none", "toggle", "twice", "show", "changed-again", "system-restore"] {
+            resetWorld()
+            w.clock.time = 100
+            w.spaces.confirmations = 0
+            w.spaces.destinationDecisions = [true, true, false]
+            let s = makeSession()
+            var opens = 0
+            s.onExpanded = { _ in opens += 1 }
+            w.control.minimized = true
+            _ = s.expand(fromDock: false)
+            expect(!s.busy && s.hasPendingWriteConfirmation && s.isCollapsed && w.control.writes == [false, true],
+                   "a failed commit retires the old reveal but tracks its inverse")
+            w.clock.time = 100.05
+            if useAX { deliverMinimize(false, to: s) } else { s.reconcileMinimized() }
+            expect(s.isCollapsed && w.control.frameWrites == 1 && opens == 0,
+                   "neither a stale AX restore nor a poll reopens the cancelled reveal")
+            w.clock.time = 100.075
+            switch action {
+            case "show", "changed-again": s.setPresentation(expanded: true, source: .shortcut)
+            case "toggle": s.toggleFromShortcut()
+            case "twice": s.toggleFromShortcut(); s.toggleFromShortcut()
+            default: break
+            }
+            if action == "changed-again" { w.spaces.destinationDecisions = [false] }
+            expect(s.isCollapsed && w.control.writes == [false, true],
+                   "later commands coalesce without racing the compensation")
+            w.clock.time = 100.15
+            deliverMinimize(true, to: s)
+            w.clock.drain()
+            let retry = action == "toggle" || action == "show"
+            expect(s.isExpanded == retry && !s.busy && !s.hasPendingWriteConfirmation
+                   && opens == (retry ? 1 : 0) && w.control.writes == (retry ? [false, true, false] : [false, true])
+                   && w.spaces.confirmations == (retry ? 7 : action == "changed-again" ? 4 : 3),
+                   "only fresh intent replays after compensation and rechecks the destination (\(action), AX \(useAX))")
+            if action == "system-restore" {
+                w.clock.time = 100.2
+                deliverMinimize(false, to: s)
+                expect(s.isExpanded && opens == 1, "a distinct restore after a confirmed hide is adopted immediately")
+            }
+        }
+    }
+    for accepted in [true, false] {
+        resetWorld()
+        let s = makeSession()
+        w.control.minimized = true
+        w.control.syncDeminimize = false
+        s.scheduleDeferredGeometryReconciliation()
+        let staleGeometry = s.pendingGeometryDetach
+        _ = s.expand(fromDock: false)
+        if !accepted { w.control.minimizeWriteStatus = .failure }
+        s.cancelPendingSpaceReveal()
+        if accepted {
+            let reads = w.control.observations
+            staleGeometry?.perform()
+            expect(staleGeometry != nil && w.control.observations == reads && s.hasPendingWriteConfirmation,
+                   "a geometry callback queued before cancellation cannot take over the compensating write")
+            s.reconcileMinimized()
+            expect(s.hasPendingWriteConfirmation, "a true read may predate both writes during cancellation")
+            w.clock.time += 0.4
+            deliverMinimize(false, to: s)
+            expect(s.isCollapsed && w.control.frameWrites == 0, "late deminimize stays owned until confirmed or expired")
+            w.clock.time += 2
+            s.reconcileMinimized()
+            expect(!s.busy && !s.isExpanded && (s.awaitingWindowControl || s.isIdle),
+                   "unsettled compensation has a bounded recovery outcome")
+        } else {
+            expect(s.isIdle || s.awaitingWindowControl, "a rejected compensation cannot hide behind a stale true read")
+        }
+    }
+
+    // Current displays can have a gap narrower than the parked window.
+    for path in ["inspect", "reflow", "first", "narrow"] {
+        resetWorld()
+        let a = CGRect(x: 0, y: 0, width: 1920, height: 1080)
+        let b = CGRect(x: 0, y: -1080, width: 2560, height: 1080)
+        let c = CGRect(x: 2560, y: -100, width: 1920, height: 1080)
+        ReplayDisplays.displays = [.init(id: "primary", frame: a), .init(id: "b", frame: b), .init(id: "c", frame: c)]
+        let width: CGFloat = path == "narrow" ? 600 : 1200
+        let target = CGRect(x: a.maxX - width, y: 200, width: width, height: 500)
+        let s = makeSession(edge: .right, expanded: path == "first")
+        s.displayID = "primary"
+        s.restoreFrame = target
+        s.rescueVisibleFrame = target
+        s.rescueDisplayFrame = a
+        s.lockedWidth = width
+        w.control.currentFrame = path == "inspect" ? target.offsetBy(dx: width, dy: 0) : target
+        if path == "first" {
+            var attempts: [CGRect] = []
+            w.control.clampFrame = { attempts.append($0); return $0 }
+            s.startLeaveWatch()
+            _ = s.collapse(source: .automatic)
+            expect(s.isIdle && s.leaveTimer == nil && w.control.currentFrame == target
+                   && attempts.allSatisfy { !$0.intersects(c) },
+                   "unsafe parking returns to a visible desktop without writing onto the neighbor or retrying leave")
+        } else {
+            let result = s.reconcileScreenSetPresentation(inspectFirst: path == "inspect")
+            expect(path == "narrow" ? (result == .succeeded && w.control.frameWrites == 1)
+                    : (result == .failed && w.control.frameWrites == 0),
+                   "all-display preflight agrees for wake and reflow, including a safe narrow window")
+        }
+    }
+    for recover in [true, false] {
+        resetWorld()
+        let s = makeSession(edge: .right)
+        let visible = CGRect(x: 2860, y: 50, width: 500, height: 400)
+        let hidden = visible.offsetBy(dx: 500, dy: 0)
+        s.restoreFrame = visible
+        s.rescueVisibleFrame = visible
+        w.control.currentFrame = hidden
+        w.control.blockFrameWrites = true
+        var opens = 0
+        s.onExpanded = { _ in opens += 1 }
+        _ = s.expand(fromDock: false)
+        let writes = w.control.frameWrites
+        expect(opens == 0 && s.isCollapsed && s.hasPendingWriteConfirmation, "acknowledged writes wait for placement")
+        if recover { w.control.currentFrame = visible }
+        w.clock.time += recover ? 0.4 : 2
+        s.reconcileMinimized()
+        expect(!s.busy && !s.hasPendingWriteConfirmation && s.isExpanded == recover
+               && opens == (recover ? 1 : 0) && (!recover || w.control.frameWrites == writes),
+               "a late placement settles read-only, while a stuck window cannot publish expansion")
+    }
+
+    for sibling in [false, true] {
+        resetWorld()
+        let s = makeSession(expanded: true)
+        w.surface.hits = []
+        if sibling {
+            w.control.focusedOverride = AXUIElementCreateApplication(2_000_001)
+            ReplayWorkspace.shared.frontmostApplication = s.application
+        }
+        s.startLeaveWatch()
+        w.clock.advance(by: 0.2)
+        expect(w.control.writes.isEmpty, "the initial outside sample preserves the leave dwell")
+        w.clock.advance(by: 0.4)
+        expect(w.control.writes == [true], "the dwell belongs to one window regardless of focused sibling")
+        ReplayWorkspace.shared.frontmostApplication = nil
+        s.leaveWatcher.stop()
+    }
+    resetWorld()
+
+
+    // Foreground rights belong to input, even when placement finishes out of order.
+    for batch in [false, true] {
+        for reverse in [false, true] {
+            resetWorld()
+            let first = outer("first"), last = outer("last")
+            first.preferredOrder = 11
+            first.animator.delays = true
+            last.animator.delays = true
+            let engine = StashEngine(services: w.services, environmentGate: w.gate)
+            if batch {
+                engine.applyPresentationCommand([last, first], expanded: true, source: .shortcut)
+            } else {
+                engine.applyPresentationCommand([first], expanded: true, source: .shortcut)
+                engine.applyPresentationCommand([last], expanded: true, source: .shortcut)
+            }
+            expect(w.focusRequests.isEmpty, "activation must wait for confirmed placement")
+            for member in reverse ? [last, first] : [first, last] { member.animator.pending?() }
+            expect(first.isExpanded && last.isExpanded && w.focusRequests == [batch ? first.mergeID : last.mergeID],
+                   "one selected window requests focus regardless of completion order")
+        }
+    }
+    resetWorld()
+    do {
+        let a = outer("first"), b = outer("second")
+        let engine = StashEngine(services: w.services, environmentGate: w.gate)
+        engine.applyPresentationCommand([a, b], expanded: true, source: .shortcut)
+        expect(a.isExpanded && b.isExpanded && w.focusRequests == [a.mergeID],
+               "a synchronous batch without recency selects only the first command member")
+    }
+    resetWorld()
+    do {
+        let s = makeSession()
+        w.control.minimized = false
+        s.expandFromDock()
+        expect(s.isExpanded && w.focusRequests.isEmpty && w.gate.revealFocus == nil,
+               "a system-restored window drops any unused activation choice")
+    }
+    for takeover in ["key", "otherApplication", "cancel", "alreadyOpen"] {
+        resetWorld()
+        let s = outer()
+        s.animator.delays = true
+        let engine = StashEngine(services: w.services, environmentGate: w.gate)
+        engine.applyPresentationCommand([s], expanded: true, source: .shortcut)
+        engine.inventory.noteUserInput(at: w.clock.uptime - 1)
+        expect(s.ownsRevealFocus, "delayed delivery of the triggering keystroke preserves focus ownership")
+        switch takeover {
+        case "key": engine.inventory.noteUserInput(at: w.clock.uptime + 0.1)
+        case "otherApplication":
+            ReplayWorkspace.shared.frontmostApplication = ReplayApplication(pid: 2_000_001, bundleID: "test.other")
+        case "alreadyOpen":
+            let visible = makeSession("other", edge: .right, expanded: true)
+            engine.applyPresentationCommand([visible], expanded: true, source: .shortcut)
+        default: s.cancelPendingSpaceReveal()
+        }
+        s.animator.pending?()
+        expect(s.isExpanded && w.focusRequests.isEmpty, "a later interaction or environment change retires old activation")
+        ReplayWorkspace.shared.frontmostApplication = nil
+    }
+    for action in ["opacity", "cancel", "dock"] {
+        resetWorld()
+        let s = makeSession()
+        w.control.minimized = true
+        if action == "dock" { w.spaces.destinationDecisions = [true, true, false] }
+        else { w.surface.observedAlpha = 0 }
+        _ = s.expand(fromDock: false)
+        expect(s.isCollapsed && w.focusRequests.isEmpty && s.hasPendingWriteConfirmation,
+               "neither opaque-state lag nor Space failure can grant premature activation")
+        let writes = w.control.frameWrites
+        if action == "cancel" {
+            s.prepareForScreenSetChange()
+            w.surface.observedAlpha = 1
+            s.reconcileMinimized()
+            expect(s.isCollapsed && !s.hasPendingWriteConfirmation && w.focusRequests.isEmpty,
+                   "cancelled readback cannot resume or claim focus")
+        } else if action == "dock" {
+            s.noteSystemThumbnailRestore()
+            w.clock.time += 2
+            s.reconcileMinimized()
+            expect(s.isExpanded && !s.busy && w.focusRequests.isEmpty,
+                   "independent thumbnail evidence survives compensation without stealing focus")
+        } else {
+            w.surface.observedAlpha = 1
+            s.reconcileMinimized()
+            expect(s.isExpanded && w.control.frameWrites == writes && w.focusRequests == [s.mergeID],
+                   "late opacity is verified without a second placement")
+        }
+    }
+    resetWorld()
+
+    for covering in [true, false] {
+        resetWorld()
+        let s = makeSession(expanded: true)
+        let frame = ReplayDisplays.initialFrame
+        ReplayInput.mouseLocation = CGPoint(x: frame.midX, y: ReplayDisplays.primary.frame.height - frame.midY)
+        let own = WindowSurfaceHit(windowID: 42, pid: s.pid, frame: frame)
+        let sibling = WindowSurfaceHit(windowID: 77, pid: s.pid, frame: frame)
+        w.surface.hits = covering ? [sibling, own] : [own, sibling]
+        s.startLeaveWatch()
+        w.clock.advance(by: 0.6)
+        expect(w.control.writes == (covering ? [true] : []),
+               "only the topmost sibling owns the pointer at overlapping window coordinates")
+        s.leaveWatcher.stop()
+        ReplayInput.mouseLocation = .zero
+        w.surface.hits = []
+    }
+
+    for postWrite in [true, false] {
+        resetWorld()
+        let s = makeSession(edge: .right)
+        let visible = CGRect(x: 2860, y: 50, width: 500, height: 400)
+        let hidden = visible.offsetBy(dx: 500, dy: 0)
+        s.restoreFrame = visible
+        s.rescueVisibleFrame = visible
+        ReplayDisplays.displays.append(.init(id: "third", frame: CGRect(x: 3360, y: 460, width: 1440, height: 900)))
+        w.control.currentFrame = postWrite ? visible : hidden.offsetBy(dx: 0, dy: 24)
+        if postWrite { w.control.clampMenuBarOffset = 24 }
+        let result = s.reconcileScreenSetPresentation(inspectFirst: true)
+        if postWrite {
+            expect(result == .waitingForControl, "post-write bleed cannot commit even outside the home display")
+            w.clock.time += 2
+            expect(s.reconcileScreenSetPresentation() == .failed && w.control.frameWrites == 1,
+                   "persistent post-write bleed expires without spending retries on intermediate observations")
+        } else {
+            expect(result == .succeeded && w.control.currentFrame == hidden && w.control.frameWrites == 1,
+                   "wake repairs a 14-point overlap with another display instead of acknowledging the drift")
+        }
+    }
+
+    for delay in [0.576, 0.605, 0.624, 0.647, 0.649, 0.653, 0.693] {
+        resetWorld()
+        let s = makeSession(expanded: true)
+        s.phase = .captured
+        expect(s.collapse(source: .capture) && s.hasPendingWriteConfirmation &&
+               s.isManaged && !w.journal.dossiers.isEmpty, "delayed Stickies capture retains membership and rescue")
+        w.clock.time += 0.5
+        s.reconcileMinimized()
+        w.clock.time += delay - 0.5
+        deliverMinimize(true, to: s)
+        s.toggleFromShortcut()
+        expect(s.isExpanded && w.control.writes == [true, false],
+               "the next shortcut can still reveal the delayed capture")
+    }
+
+    do {
+        resetWorld()
+        let s = makeSession()
+        w.control.minimized = true
+        w.spaces.destinationDecisions = [true, true, false]
+        _ = s.expand(fromDock: false)
+        s.toggleFromShortcut()
+        s.cancelPendingSpaceReveal()
+        s.cancelPendingSpaceReveal()
+        deliverMinimize(true, to: s)
+        expect(s.isCollapsed && !s.busy && !s.hasPendingWriteConfirmation && w.control.writes == [false, true]
+               && w.focusRequests.isEmpty, "further Space changes retire input but keep the outstanding inverse")
+    }
+    resetWorld()
+    // 1a. Clamped outer-edge collapse (16pt sliver) succeeds as slideOffscreen only when WindowServer confirms alpha == 0
+    resetWorld()
+    StashDiagnostics.clearFailures()
+    ReplayDisplays.displays = [ReplayDisplays.primary]
+    let savedFallbackDefault = Preferences.shared.fallbackToMinimizeWhenClamped
+    defer { Preferences.shared.fallbackToMinimizeWhenClamped = savedFallbackDefault }
+    let clampedRight = CGRect(x: 940, y: 80, width: 500, height: 400)
+    w.control.currentFrame = clampedRight
+    w.control.clampFrame = { requested in
+        if requested.minX >= ReplayDisplays.primary.frame.maxX - 1 {
+            return CGRect(x: ReplayDisplays.primary.frame.maxX - 16, y: requested.minY,
+                          width: requested.width, height: requested.height)
+        }
+        return requested
+    }
+    w.surface.observedAlpha = 0.0
+    let transparentClamped = makeSession("com.apple.Finder", edge: .right, expanded: true)
+    transparentClamped.displayID = ReplayDisplays.primary.id
+    transparentClamped.restoreFrame = clampedRight
+    transparentClamped.rescueVisibleFrame = clampedRight
+    transparentClamped.rescueDisplayFrame = ReplayDisplays.primary.frame
+    expect(transparentClamped.collapse(source: .explicit)
+           && transparentClamped.phase == .collapsed
+           && transparentClamped.presentation == .slideOffscreen
+           && !transparentClamped.usingSharedMinimize
+           && w.surface.alphaWrites.contains(0),
+           "clamped 16pt outer-edge collapse stays slideOffscreen when WindowServer confirms alpha == 0")
+
+    // 1b. macOS 27 regression: 16pt clamped sliver where CGSSetWindowAlpha returns success but kCGWindowAlpha stays 1.0
+    // With fallback ON (default), cleanly upgrades to INV-9 systemMinimize instead of leaving an opaque strip sticking out.
+    resetWorld()
+    StashDiagnostics.clearFailures()
+    ReplayDisplays.displays = [ReplayDisplays.primary]
+    Preferences.shared.fallbackToMinimizeWhenClamped = true
+    w.control.currentFrame = clampedRight
+    w.control.clampFrame = { requested in
+        if requested.minX >= ReplayDisplays.primary.frame.maxX - 1 {
+            return CGRect(x: ReplayDisplays.primary.frame.maxX - 16, y: requested.minY,
+                          width: requested.width, height: requested.height)
+        }
+        return requested
+    }
+    w.surface.observedAlpha = 1.0
+    let opaqueClamped = makeSession("com.apple.Finder", edge: .right, expanded: true)
+    opaqueClamped.displayID = ReplayDisplays.primary.id
+    opaqueClamped.restoreFrame = clampedRight
+    opaqueClamped.rescueVisibleFrame = clampedRight
+    opaqueClamped.rescueDisplayFrame = ReplayDisplays.primary.frame
+    _ = opaqueClamped.collapse(source: .explicit)
+    w.control.minimized = true
+    w.clock.time += 0.5
+    opaqueClamped.confirmOwnedMinimize()
+    let mac27Failures = StashDiagnostics.failureSnapshot().entries
+    expect(opaqueClamped.phase == .collapsed
+           && opaqueClamped.presentation == .systemMinimize
+           && opaqueClamped.usingSharedMinimize
+           && w.surface.alphaWrites.last == 1.0
+           && mac27Failures.contains(where: { $0.category == .outerParkFallbackMinimize && $0.reason == "alphaIneffective" }),
+           "clamped 16pt outer window with unreflected alpha == 1.0 falls back to INV-9 minimize when fallback is ON")
+
+    // 1c. With fallback OFF, 16pt opaque clamped sliver rolls back cleanly with alphaIneffective instead of sticking out.
+    resetWorld()
+    StashDiagnostics.clearFailures()
+    ReplayDisplays.displays = [ReplayDisplays.primary]
+    Preferences.shared.fallbackToMinimizeWhenClamped = false
+    w.control.currentFrame = clampedRight
+    w.control.clampFrame = { requested in
+        if requested.minX >= ReplayDisplays.primary.frame.maxX - 1 {
+            return CGRect(x: ReplayDisplays.primary.frame.maxX - 16, y: requested.minY,
+                          width: requested.width, height: requested.height)
+        }
+        return requested
+    }
+    w.surface.observedAlpha = 1.0
+    let opaqueRejected = makeSession("com.apple.Finder", edge: .right, expanded: true)
+    opaqueRejected.displayID = ReplayDisplays.primary.id
+    opaqueRejected.restoreFrame = clampedRight
+    opaqueRejected.rescueVisibleFrame = clampedRight
+    opaqueRejected.rescueDisplayFrame = ReplayDisplays.primary.frame
+    _ = opaqueRejected.collapse(source: .explicit)
+    let rejectedEntries = StashDiagnostics.failureSnapshot().entries
+    expect(opaqueRejected.phase == .idle
+           && rejectedEntries.contains(where: { $0.category == .outerParkRejected && $0.reason == "alphaIneffective" }),
+           "clamped 16pt outer window with unreflected alpha == 1.0 rejects cleanly when fallback is OFF")
+
+    // 2. Strongly clamped outer-edge collapse (80pt > 48pt tolerance) with fallback OFF records failure and rolls back
+    resetWorld()
+    StashDiagnostics.clearFailures()
+    ReplayDisplays.displays = [ReplayDisplays.primary]
+    Preferences.shared.fallbackToMinimizeWhenClamped = false
+    w.control.currentFrame = clampedRight
+    w.control.clampFrame = { requested in
+        if requested.minX >= ReplayDisplays.primary.frame.maxX - 1 {
+            return CGRect(x: ReplayDisplays.primary.frame.maxX - 80, y: requested.minY,
+                          width: requested.width, height: requested.height)
+        }
+        return requested
+    }
+    let blockedSession = makeSession("com.example.ClampedApp", edge: .right, expanded: true)
+    blockedSession.displayID = ReplayDisplays.primary.id
+    blockedSession.restoreFrame = clampedRight
+    blockedSession.rescueVisibleFrame = clampedRight
+    blockedSession.rescueDisplayFrame = ReplayDisplays.primary.frame
+    _ = blockedSession.collapse(source: .explicit)
+    let offFailures = StashDiagnostics.failureSnapshot().entries
+    expect(blockedSession.phase == .idle
+           && offFailures.contains(where: { $0.category == .outerParkRejected && $0.reason == "clampedBeyondTolerance" && $0.appBundleID == "com.example.ClampedApp" }),
+           "strongly clamped outer-edge collapse with fallback OFF restores cleanly and records outerParkRejected")
+
+    // 3. Strongly clamped outer-edge collapse with Strategy B fallback ON falls back to INV-9 systemMinimize
+    resetWorld()
+    StashDiagnostics.clearFailures()
+    ReplayDisplays.displays = [ReplayDisplays.primary]
+    Preferences.shared.fallbackToMinimizeWhenClamped = true
+    w.control.currentFrame = clampedRight
+    w.control.clampFrame = { requested in
+        if requested.minX >= ReplayDisplays.primary.frame.maxX - 1 {
+            return CGRect(x: ReplayDisplays.primary.frame.maxX - 80, y: requested.minY,
+                          width: requested.width, height: requested.height)
+        }
+        return requested
+    }
+    w.control.minimized = false
+    let fallbackSession = makeSession("com.example.ClampedApp", edge: .right, expanded: true)
+    fallbackSession.displayID = ReplayDisplays.primary.id
+    fallbackSession.restoreFrame = clampedRight
+    fallbackSession.rescueVisibleFrame = clampedRight
+    fallbackSession.rescueDisplayFrame = ReplayDisplays.primary.frame
+    _ = fallbackSession.collapse(source: .explicit)
+    // Simulate async minimize readback completion on the 0.5s poll.
+    w.control.minimized = true
+    w.clock.time += 0.5
+    fallbackSession.confirmOwnedMinimize()
+    let onFailures = StashDiagnostics.failureSnapshot().entries
+    expect(fallbackSession.phase == .collapsed
+           && fallbackSession.presentation == .systemMinimize
+           && fallbackSession.usingSharedMinimize
+           && fallbackSession.outerMinimizeFallbackAnchor?.displayID == ReplayDisplays.primary.id
+           && fallbackSession.outerMinimizeFallbackAnchor?.edge == .right
+           && w.surface.alphaWrites.last == 1.0
+           && onFailures.contains(where: { $0.category == .outerParkFallbackMinimize && $0.reason == "clampedBeyondTolerance" }),
+           "Strategy B fallback ON restores alpha=1, minimizes clamped outer window via INV-9, and records outerParkFallbackMinimize")
+
+    // 3b. An agreed opaque lip need not remain visible for the full recovery timeout.
+    resetWorld()
+    StashDiagnostics.clearFailures()
+    ReplayDisplays.displays = [ReplayDisplays.primary]
+    Preferences.shared.fallbackToMinimizeWhenClamped = true
+    w.clock.time = 300
+    w.control.minimized = false
+    w.control.currentFrame = CGRect(x: ReplayDisplays.primary.frame.maxX - 16, y: 100, width: 500, height: 400)
+    w.control.clampFrame = { requested in
+        if requested.minX >= ReplayDisplays.primary.frame.maxX - 1 {
+            return CGRect(x: ReplayDisplays.primary.frame.maxX - 16, y: requested.minY,
+                          width: requested.width, height: requested.height)
+        }
+        return requested
+    }
+    w.surface.observedAlpha = 1.0
+    let recoveryClamped = makeSession("com.example.RecoveryClamp", edge: .right, expanded: false)
+    recoveryClamped.displayID = ReplayDisplays.primary.id
+    recoveryClamped.presentation = .slideOffscreen
+    recoveryClamped.restoreFrame = clampedRight
+    recoveryClamped.rescueVisibleFrame = clampedRight
+    recoveryClamped.rescueDisplayFrame = ReplayDisplays.primary.frame
+    expect(recoveryClamped.reconcileScreenSetPresentation() == .waitingForControl && recoveryClamped.busy
+           && w.control.writes == [true] && w.control.frameWrites == 1,
+           "clamped opaque outer recovery submits the system hide immediately without a visible frame rewrite")
+    w.clock.time = 300.75
+    w.control.minimized = false
+    let upgraded = recoveryClamped.reconcileScreenSetPresentation()
+    expect(upgraded == .waitingForControl
+           && recoveryClamped.presentation == .systemMinimize
+           && recoveryClamped.usingSharedMinimize
+           && recoveryClamped.outerMinimizeFallbackAnchor?.displayID == ReplayDisplays.primary.id
+           && recoveryClamped.outerMinimizeFallbackAnchor?.edge == .right,
+           "readback of an upgraded opaque clamp retains its original INV-9 hide")
+    w.control.minimized = true
+    expect(recoveryClamped.reconcileScreenSetPresentation() == .succeeded
+           && recoveryClamped.phase == .collapsed && !recoveryClamped.busy,
+           "upgraded clamped outer recovery confirms once minimized")
+
+    // 3c. Late post-collapse AXMoved clamping acquires presentation ownership so queued user input survives,
+    // and cleanly restores presentation when minimize cannot start.
+    resetWorld()
+    StashDiagnostics.clearFailures()
+    ReplayDisplays.displays = [ReplayDisplays.primary]
+    Preferences.shared.fallbackToMinimizeWhenClamped = true
+    w.clock.time = 400
+    w.control.minimized = false
+    w.control.currentFrame = CGRect(x: ReplayDisplays.primary.frame.maxX - 16, y: 100, width: 500, height: 400)
+    w.surface.observedAlpha = 1.0
+    let lateClamped = makeSession("com.example.LateClamp", edge: .right, expanded: false)
+    lateClamped.displayID = ReplayDisplays.primary.id
+    lateClamped.presentation = .slideOffscreen
+    lateClamped.restoreFrame = clampedRight
+    lateClamped.rescueVisibleFrame = clampedRight
+    lateClamped.rescueDisplayFrame = ReplayDisplays.primary.frame
+    _ = w.rescue.persist(session: lateClamped)
+    lateClamped.handleWindowGeometryNotification()
+    w.clock.advance(by: 1.0)
+    expect(lateClamped.presentation == .systemMinimize
+           && lateClamped.usingSharedMinimize
+           && lateClamped.busy
+           && lateClamped.presentationRequests.active != nil,
+           "late AXMoved clamp upgrade acquires presentationRequests ownership before minimizing")
+    expect(lateClamped.expand(fromDock: false, source: .shortcut)
+           && lateClamped.presentationRequests.pending?.expanded == true,
+           "explicit expand during late-clamp minimize queues cleanly instead of being dropped")
+    w.control.minimized = true
+    w.clock.time += 0.5
+    lateClamped.confirmOwnedMinimize()
+    expect(lateClamped.phase == .expanded && !lateClamped.usingSharedMinimize,
+           "queued explicit expand replays after late-clamp minimize settles")
+
+    // 3d. A new visible frame is unnecessary even if placement would be refused.
+    resetWorld()
+    StashDiagnostics.clearFailures()
+    ReplayDisplays.displays = [ReplayDisplays.primary]
+    Preferences.shared.fallbackToMinimizeWhenClamped = true
+    w.clock.time = 450
+    w.control.minimized = false
+    w.control.rejectFrameWrites = true
+    w.control.currentFrame = CGRect(x: ReplayDisplays.primary.frame.maxX - 16, y: 100, width: 500, height: 400)
+    w.surface.observedAlpha = 1.0
+    let lateFailed = makeSession("com.example.LateClampFail", edge: .right, expanded: false)
+    lateFailed.displayID = ReplayDisplays.primary.id
+    lateFailed.presentation = .slideOffscreen
+    lateFailed.restoreFrame = clampedRight
+    lateFailed.rescueVisibleFrame = clampedRight
+    lateFailed.rescueDisplayFrame = ReplayDisplays.primary.frame
+    _ = w.rescue.persist(session: lateFailed)
+    lateFailed.handleWindowGeometryNotification()
+    w.clock.advance(by: 1.0)
+    expect(lateFailed.busy && lateFailed.presentationRequests.active != nil
+           && lateFailed.outerMinimizeFallbackAnchor?.edge == .right
+           && lateFailed.presentation == .systemMinimize && w.control.writes == [true] && w.control.frameWrites == 0,
+           "late clamps never jump back to the desktop before minimizing, even when frame writes are refused")
+    w.control.minimized = true
+    lateFailed.confirmOwnedMinimize()
+    expect(!lateFailed.busy && lateFailed.isCollapsed && lateFailed.presentationRequests.active == nil,
+           "confirmed late clamp releases the presentation owner")
+    w.control.rejectFrameWrites = false
+
+    // 3e. Outer collapse where final offscreen placement write returns false while window stays readable on screen
+    // still qualifies for INV-9 minimize fallback when fallback is ON.
+    resetWorld()
+    StashDiagnostics.clearFailures()
+    ReplayDisplays.displays = [ReplayDisplays.primary]
+    Preferences.shared.fallbackToMinimizeWhenClamped = true
+    w.clock.time = 500
+    w.control.minimized = false
+    w.control.currentFrame = clampedRight
+    w.control.frameTimeoutAfterCommit = true
+    w.control.clampFrame = { requested in
+        if requested.minX >= ReplayDisplays.primary.frame.maxX - 1 {
+            return CGRect(x: ReplayDisplays.primary.frame.maxX - 80, y: requested.minY,
+                          width: requested.width, height: requested.height)
+        }
+        return requested
+    }
+    w.surface.observedAlpha = 1.0
+    let rejectedPlace = makeSession("com.example.RefusedOffscreen", edge: .right, expanded: true)
+    rejectedPlace.displayID = ReplayDisplays.primary.id
+    rejectedPlace.restoreFrame = clampedRight
+    rejectedPlace.rescueVisibleFrame = clampedRight
+    rejectedPlace.rescueDisplayFrame = ReplayDisplays.primary.frame
+    _ = rejectedPlace.collapse(source: .explicit)
+    w.control.frameTimeoutAfterCommit = false
+    w.control.minimized = true
+    w.clock.time += 0.5
+    rejectedPlace.confirmOwnedMinimize()
+    expect(rejectedPlace.phase == .collapsed
+           && rejectedPlace.presentation == .systemMinimize
+           && rejectedPlace.usingSharedMinimize,
+           "outer collapse whose offscreen frame write fails while clamped on screen falls back to INV-9 minimize")
+
+    // 4. Recovery ConfirmationDriver rejects clamped lip when alpha == 1.0, confirms when alpha == 0.0 or overlap == 0
+    let driver = ConfirmationDriver()
+    let hiddenLeft = CGRect(x: -500, y: 80, width: 500, height: 400)
+    let clampedLeft = CGRect(x: -484, y: 80, width: 500, height: 400)
+    driver.presentationConfirmation = (
+        WindowWriteConfirmation(now: 100),
+        .collapsed,
+        .slideOffscreen,
+        hiddenLeft,
+        ReplayDisplays.primary.frame,
+        .left
+    )
+    expect(driver.observePresentation(frame: clampedLeft, surfaceFrame: clampedLeft, minimized: false, alpha: 1.0,
+                                      now: 100.5, generation: driver.generation) == .waiting
+           && driver.observePresentation(frame: clampedLeft, surfaceFrame: clampedLeft, minimized: false, alpha: 0.0,
+                                         now: 100.6, generation: driver.generation) == .confirmed
+           && driver.observePresentation(frame: hiddenLeft, surfaceFrame: hiddenLeft, minimized: false, alpha: 1.0,
+                                         now: 100.7, generation: driver.generation) == .confirmed,
+           "ConfirmationDriver requires real alpha == 0 on clamped lips while still confirming zero-overlap parks at alpha == 1")
+
+    // 4b. Idle visibility-debt deadlock recovery (events #5-#28 regression):
+    // A timed-out minimize release must not permanently brick capture once the window is confirmed visible.
+    resetWorld()
+    ReplayDisplays.displays = [ReplayDisplays.primary]
+    w.clock.time = 200
+    w.control.minimized = nil // Simulate AX -25204 timeout during minimize-release readback
+    w.control.currentFrame = CGRect(x: 200, y: 120, width: 500, height: 400)
+    w.surface.observedAlpha = 1.0
+    let stuck = makeSession("com.example.SlowApp", edge: .left, expanded: false)
+    stuck.phase = .idle
+    stuck.usingSharedMinimize = true
+    stuck.unconfirmedOwnedMinimize = true
+    stuck.restoreFrame = CGRect(x: 200, y: 120, width: 500, height: 400)
+    stuck.rescueVisibleFrame = stuck.restoreFrame
+    stuck.rescueDisplayFrame = ReplayDisplays.primary.frame
+    _ = w.rescue.persist(session: stuck)
+    let ownRescue = stuck.savedRescue
+    let otherRescues = w.journal.dossiers.filter { $0 != ownRescue }
+    stuck.pendingMinimizeRelease = WindowWriteConfirmation(now: 200)
+    w.clock.time = 202.0
+    expect(stuck.reconcilePendingWindowWrites() && stuck.awaitingWindowControl && stuck.usingSharedMinimize,
+           "AX timeout during minimize-release confirmation marks control unavailable instead of silently abandoning ownership")
+    // Simulate discovery rebinding while the window is still minimized: must NOT clear rescue yet.
+    w.control.minimized = true
+    stuck.rebindWindow(appElement: w.element, windowElement: w.element)
+    expect(!stuck.reconcileIdleVisibilityDebt() && stuck.usingSharedMinimize
+           && ownRescue != nil && w.journal.dossiers.contains { $0 == ownRescue },
+           "idle visibility reconciliation preserves minimize ownership and rescue dossier while window is still minimized")
+    let inverseCount = w.control.writes.count, priorFrameWrites = w.control.frameWrites
+    stuck.handleMinimizeNotification(.miniaturized, element: w.element)
+    expect(stuck.isIdle && stuck.usingSharedMinimize && w.control.writes.count == inverseCount
+           && w.control.frameWrites == priorFrameWrites && !w.journal.dossiers.isEmpty,
+           "a delayed minimize cannot restart inverse writes or clear an idle release dossier")
+    // Now window is visibly back on desktop: reconciliation clears stale ownership & rescue and unlocks recapture!
+    w.control.minimized = false
+    expect(stuck.reconcileIdleVisibilityDebt()
+           && !stuck.usingSharedMinimize
+           && !stuck.unconfirmedOwnedMinimize
+           && !stuck.ownsWindowPresentation
+           && w.journal.dossiers == otherRescues
+           && stuck.isEligibleForCapture,
+           "idle visibility reconciliation clears stale minimize ownership and rescue once visible, unlocking recapture")
+
+    // 5. Deferred watchFocusedWindow prevents synchronous main-thread AXProcessLanes self-starvation
+    resetWorld()
+    let shortcutPID: pid_t = 2_000_011
+    let entered = DispatchSemaphore(value: 0)
+    let release = DispatchSemaphore(value: 0)
+    let lanes = AXProcessLanes { _, timeout in
+        if !Thread.isMainThread, timeout == 0.5 {
+            entered.signal()
+            _ = release.wait(timeout: .now() + 0.5)
+            return .cannotComplete
+        }
+        return .success
+    }
+    let livePort = LiveWindowControlPort(lanes: lanes)
+    let shortcutServices = PlatformServices(control: livePort, surface: w.surface, spaces: w.spaces, clock: w.clock)
+    let shortcutInventory = WindowInventoryService(services: shortcutServices, environmentGate: w.gate, settings: .shared)
+    shortcutInventory.start()
+    let stubApp = ReplayApplication(pid: shortcutPID, bundleID: "com.example.ShortcutApp", launchedAt: Date(timeIntervalSince1970: 500))
+    let stubAppElement = AXUIElementCreateApplication(shortcutPID)
+    let animating = StashSession(application: stubApp, appElement: stubAppElement,
+        windowElement: stubAppElement, windowID: 42, bundleID: stubApp.bundleIdentifier!,
+        services: shortcutServices, environmentGate: w.gate, interactsWithWorkspace: false)
+    shortcutInventory.sessions = [animating]
+    shortcutInventory.attach(animating)
+    animating.busy = true
+    shortcutInventory.watchFocusedWindow(app: stubApp, appElement: stubAppElement)
+    // Immediately on the SAME main-thread turn, main-thread interactive AX access must NOT be starved by observer registration.
+    let immediateAccessOK = lanes.access(stubAppElement, priority: .interactive, unavailable: false) { true }
+    expect(immediateAccessOK,
+           "deferring observer registration in watchFocusedWindow keeps the PID lane idle for immediate shortcut capture")
+    // Draining the first turn during an animation must not steal the lane.
+    w.clock.drain()
+    expect(shortcutInventory.deferredObserverPIDs.contains(shortcutPID)
+           && lanes.access(stubAppElement, priority: .animation, unavailable: false) { true },
+           "a deferred observer yields to the entire transition, not only the first turn")
+    animating.busy = false
+    animating.pendingMinimizeRelease = WindowWriteConfirmation(now: w.clock.uptime)
+    animating.notifyChanged()
+    w.clock.drain()
+    shortcutInventory.scheduleScans([stubApp], afterValidation: nil)
+    expect(shortcutInventory.deferredObserverPIDs.contains(shortcutPID)
+           && shortcutInventory.pendingReads[shortcutPID] == nil
+           && lanes.access(stubAppElement, unavailable: false) { true },
+           "a pending inverse readback keeps observer and periodic discovery off this PID")
+    animating.pendingMinimizeRelease = nil
+    w.clock.drain()
+    expect(entered.wait(timeout: .now() + 0.5) == .success,
+           "completion resumes deferred observer registration on the next main turn")
+    var skipped = WindowInventoryService.Readback(numbered: [(stubAppElement, 42, 500)], complete: true)
+    skipped.checkBindings([(stubAppElement, 42)], work: Progress(totalUnitCount: 1), role: livePort.roleAlive)
+    expect(skipped.failedRoles.isEmpty && skipped.complete && skipped.numbered.count == 1 && !skipped.stalled,
+           "local lane contention is not an AX timeout and cannot invalidate a cached binding")
+    let retired = WindowBinding(application: stubApp, appElement: stubAppElement, windowElement: stubAppElement,
+        windowID: 43, bundleID: stubApp.bundleIdentifier!, services: shortcutServices)
+    var delivered: [String] = []
+    retired.onWindowMiniaturized = { _ in delivered.append("retired") }
+    animating.binding.onWindowMiniaturized = { _ in delivered.append("minimized") }
+    animating.binding.onWindowDeminiaturized = { _ in delivered.append("restored") }
+    for binding in [retired, animating.binding] {
+        binding.enqueueNotification(kAXWindowMiniaturizedNotification, element: stubAppElement,
+                                    generation: binding.windowBindingGeneration)
+    }
+    animating.binding.enqueueNotification(kAXWindowDeminiaturizedNotification, element: stubAppElement,
+                                          generation: animating.windowBindingGeneration)
+    w.clock.drain()
+    retired.uninstallObserver()
+    expect(delivered.isEmpty, "minimize notifications wait for a locally occupied PID rather than losing control")
+    release.signal()
+    let callbackDeadline = Date(timeIntervalSinceNow: 0.5)
+    while delivered.isEmpty && Date() < callbackDeadline { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.001)) }
+    expect(delivered == ["restored"] && !livePort.hasPendingAXWork(pid: shortcutPID),
+           "only the latest observation per still-current binding runs after the lane drains")
+    shortcutInventory.stopObservingAppFocus()
+
+    var observed = 0
+    let stalled = LiveWindowControlPort(lanes: AXProcessLanes { _, _ in
+        observed += 1
+        return .cannotComplete
+    })
+    var failed = WindowInventoryService.Readback(numbered: [(stubAppElement, 42, 500)], complete: true)
+    failed.checkBindings([(stubAppElement, 42), (stubAppElement, 43)], work: Progress(totalUnitCount: 1),
+                         role: stalled.roleAlive)
+    expect(failed.failedRoles.first?.1 == .cannotComplete && !failed.complete && failed.numbered.isEmpty
+           && failed.stalled && observed == 1,
+           "the first transport timeout ends this PID's liveness sweep and cannot validate its own cached number")
+    expect(stalled.dockHit(in: stubAppElement, point: .zero, classify: { _, _ in (nil, nil) }) == nil
+           && observed == 2, "Dock hit testing requires a configured lane before any native hit or metadata read")
+    var scanTimeouts: [Float] = []
+    let scans = LiveWindowControlPort(lanes: AXProcessLanes { _, timeout in
+        scanTimeouts.append(timeout)
+        return .cannotComplete
+    })
+    _ = scans.windowsForCapture(of: stubAppElement)
+    _ = scans.windowsResult(of: stubAppElement)
+    expect(scanTimeouts == [0.35, 0.5], "a capture must not inherit the longer discovery timeout")
+    let token = AXNotificationRegistration(pid: shortcutPID, element: stubAppElement,
+        names: [kAXMovedNotification, kAXResizedNotification, kAXUIElementDestroyedNotification]) { _, _, _ in }
+    var additions = 0
+    let partial = token.registerNames { _ in additions += 1; return additions == 1 ? .success : .cannotComplete }
+    expect(partial == .cannotComplete && additions == 2,
+           "a partial observer cannot become permanent or repeat a timed-out registration")
+    expect(token.registerNames { $0 == kAXMovedNotification ? .notificationUnsupported : .success } == .success,
+           "unsupported optional notifications do not block a valid observer")
+    var focusAttempts = 0, raises = 0
+    StashAX.requestFocus(stubAppElement, write: { _, _, _ in focusAttempts += 1; return .cannotComplete },
+                         raiseWindow: { _ in raises += 1; return true })
+    expect(focusAttempts == 1 && raises == 0, "a stalled AXMain must not cascade into AXFocused and AXRaise")
+    StashAX.requestFocus(stubAppElement, write: { _, _, _ in focusAttempts += 1; return .attributeUnsupported },
+                         raiseWindow: { _ in raises += 1; return true })
+    expect(focusAttempts == 3 && raises == 1, "a missing focus attribute still permits the next supported action")
+    expect(StashAX.element(kCFBooleanTrue) == nil, "non-element focus and parent results must not be force-cast")
+
+    // A move across displays can require both a first size and one clamp
+    // correction. No later operation in the transaction follows a timeout.
+    let target = ReplayDisplays.initialFrame.offsetBy(dx: -1650, dy: -879)
+    let order = ["read", "move", "size", "move", "read", "size", "move"]
+    for failureAt in 0...order.count {
+        var calls: [String] = []
+        func invoke(_ kind: String) -> AXError {
+            calls.append(kind)
+            return calls.count - 1 == failureAt ? .cannotComplete : .success
+        }
+        let result = StashAX.applyOrderedFrame(target, read: {
+            if invoke("read") == .cannotComplete { return .failure(.cannotComplete) }
+            return .value(calls.count == 1 ? ReplayDisplays.initialFrame : target.insetBy(dx: 16, dy: 0))
+        }, move: { invoke("move") }, resize: { invoke("size") })
+        expect(calls == Array(order.prefix(failureAt + 1)), "a stalled cross-display frame transaction stops at the first timeout")
+        if failureAt == order.count { expect(result.sized && result.moved, "a healthy crossing still corrects an initial size clamp") }
+    }
+    let fixedSize = StashAX.applyOrderedFrame(target, read: { .value(target) },
+        move: { .success }, resize: { .attributeUnsupported })
+    expect(fixedSize.sized && fixedSize.moved, "a fixed-size window still accepts movement with unchanged size")
+
+    do {
+        let app = ReplayApplication(pid: w.surface.pid, bundleID: "fixture.revalidation")
+        let element = AXUIElementCreateApplication(app.processIdentifier)
+        w.control.focusedOverride = stubAppElement
+        let crossPID = WindowInventoryService.readWindows(control: w.control, appElement: element,
+                                                          known: [], trackedNumbers: nil)
+        w.control.focusedOverride = nil
+        expect(crossPID.focused == nil && !crossPID.complete && crossPID.numbered.count == 1
+               && crossPID.numbered.first?.0 === element,
+               "a foreign focus handle cannot add a sibling or authorize all-stashed activation")
+        var roleReads = 0
+        w.control.enumeratedWindows = (0..<8).map { _ in AXUIElementCreateApplication(app.processIdentifier) }
+        w.control.onSubroleRead = {
+            roleReads += 1
+            return .failure(roleReads == 1 ? .attributeUnsupported : .cannotComplete)
+        }
+        let interrupted = WindowInventoryService.readWindows(control: w.control, appElement: element,
+                                                              known: [], trackedNumbers: nil, discoveryPriority: true)
+        w.control.enumeratedWindows = nil
+        w.control.onSubroleRead = nil
+        expect(interrupted.stalled && !interrupted.complete && roleReads == 2,
+               "an unsupported subrole skips one window, a timeout stops the rest of this process's scan")
+        let session = StashSession(application: app, appElement: element, windowElement: element, windowID: 42,
+            bundleID: app.bundleIdentifier!, services: w.services, environmentGate: w.gate, interactsWithWorkspace: false)
+        session.markTemporary()
+        session.binding.awaitingWindowControl = true
+        session.binding.processLaunchDate = nil
+        let replacement = ReplayApplication(pid: app.processIdentifier, bundleID: app.bundleIdentifier!,
+                                             launchedAt: Date(timeIntervalSince1970: 55))
+        expect(!session.binding.matchesProcessLifetime(replacement) && session.processLaunchDate == nil
+               && session.binding.matchesProcessLifetime(app) && session.processLaunchDate == app.launchDate,
+               "an initially unavailable launch time may be learned only from the original running application")
+        let inventory = WindowInventoryService(services: w.services, environmentGate: w.gate)
+        inventory.start()
+        inventory.sessions = [session]
+        func check(_ candidate: AXUIElement) {
+            let read = WindowInventoryService.Readback(numbered: [(candidate, 42, 500)], complete: true, status: .success)
+            _ = inventory.reconcile(read, app: app, bundleID: session.bundleID, appElement: element)
+        }
+        check(stubAppElement)
+        expect(session.awaitingWindowControl, "a different PID cannot take over an exact numbered binding")
+        w.control.windowNumber = 43
+        check(element)
+        expect(session.awaitingWindowControl, "a stale number cannot rebind a changed AX reference")
+        w.control.windowNumber = 42
+        check(element)
+        expect(!session.awaitingWindowControl, "a fresh exact read and server ownership restore window control")
+        inventory.stopObservingAppFocus()
+    }
+
+    // 6. Multi-PID registerNotifications groups by PID instead of sharing batch.first?.pid
+    let pidA: pid_t = 2_000_012, pidB: pid_t = 2_000_013
+    let elA = AXUIElementCreateApplication(pidA), elB = AXUIElementCreateApplication(pidB)
+    let enteredA = DispatchSemaphore(value: 0), releaseA = DispatchSemaphore(value: 0)
+    let enteredB = DispatchSemaphore(value: 0)
+    let multiLanes = AXProcessLanes { element, timeout in
+        if !Thread.isMainThread, timeout == 0.5 {
+            if element === elA { enteredA.signal(); _ = releaseA.wait(timeout: .now() + 0.5) }
+            if element === elB { enteredB.signal() }
+        }
+        return .cannotComplete
+    }
+    let multiPort = LiveWindowControlPort(lanes: multiLanes)
+    let regA = AXNotificationRegistration(pid: pidA, element: elA, names: [kAXMovedNotification]) { _, _, _ in }
+    let regB = AXNotificationRegistration(pid: pidB, element: elB, names: [kAXMovedNotification]) { _, _, _ in }
+    multiPort.registerNotifications([regA, regB])
+    expect(enteredA.wait(timeout: .now() + 0.5) == .success && enteredB.wait(timeout: .now() + 0.5) == .success,
+           "multi-PID registerNotifications dispatches each PID onto its own lane independently")
+    releaseA.signal()
+    regA.invalidate()
+    regB.invalidate()
+
+    // 7. Failure Diagnostics Labs feature lifecycle and Markdown report rendering
+    resetWorld()
+    let settings = SettingsRepository.shared
+    let diagEngine = StashEngine(services: w.services, environmentGate: w.gate, settings: settings)
+    let host = diagEngine.featureHost
+    let diagParent = "labs.diagnostics"
+    let failureChild = FeatureCatalog.failureDiagnostics.id
+    let savedLabs = settings.document.enabledLabs
+    defer {
+        host.shutdown()
+        settings.update { $0.enabledLabs = savedLabs }
+    }
+    settings.update {
+        $0.enabledLabs[diagParent] = true
+        $0.enabledLabs[failureChild] = true
+        $0.enabledLabs[FeatureCatalog.menuBarCenter.id] = false
+    }
+    host.reconcile(desired: settings.document.enabledLabs)
+    let exportTitle = L10n.text("diagnostics.failure.export")
+    expect(host.menuBarItems().contains { $0.title == exportTitle }
+           && host.settingsView(for: failureChild, context: .init(settings: settings)) != nil,
+           "enabling Labs Diagnostics exposes Failure Diagnostics menu export and settings controls")
+    let md = FailureDiagnosticsController.shared.renderReportMarkdown()
+    expect(md.contains("# EdgeStash Failure Diagnostic Report") && md.contains("## Environment & Health"),
+           "FailureDiagnosticsController renders a structured Markdown diagnostic report")
+    settings.update { $0.enabledLabs[diagParent] = false }
+    host.reconcile(desired: settings.document.enabledLabs)
+    expect(!host.menuBarItems().contains { $0.title == exportTitle }
+           && host.settingsView(for: failureChild, context: .init(settings: settings)) == nil,
+           "disabling Labs Diagnostics removes Failure Diagnostics menu and settings controls")
 }

@@ -9,6 +9,9 @@
 "general.roster" = "显示窗口清单";
 "general.expand" = "直接展开窗口";
 "general.system" = "系统";
+"general.fallbackMinimizeClamped" = "无法移出屏幕的窗口改用最小化收纳";
+"general.fallbackMinimizeClampedNote" = "当应用在屏幕外侧边限制窗口移出屏幕时，自动改用系统最小化收纳，避免立刻弹回桌面。";
+"general.fallbackMinimizeClampedUnavailable" = "需要 macOS 26.4 及以上版本且支持跨空间迁移。";
 
 // 应用与外观
 "apps.exclude" = "排除贴边收纳";
@@ -147,10 +150,12 @@
 "labs.workspaces.title" = "工作区";
 "labs.workspaces.summary" = "针对多屏显示器组合管理成组的窗口。";
 "labs.diagnostics.title" = "诊断";
-"labs.diagnostics.summary" = "需要排查卡顿或性能问题时开启。";
+"labs.diagnostics.summary" = "需要排查收纳失败、快捷键无响应或性能卡顿时开启。";
 
 "core.merge.title" = "合并信号条";
 "core.merge.summary" = "将同一条边上重叠的边缘标记合并为一条。";
+"labs.diagnostics.failureDiagnostics.title" = "失败诊断";
+"labs.diagnostics.failureDiagnostics.summary" = "查看最近的收纳与快捷键失败记录，导出本地 Markdown 报告，或开启限时文件日志。";
 "labs.diagnostics.perfRecorder.title" = "性能记录器";
 "labs.diagnostics.perfRecorder.summary" = "记录本机 CPU 占用情况，用于排查变慢或卡顿。";
 "labs.pausedParent" = "已暂停 · 需开启“%@”";
@@ -316,6 +321,28 @@
 "performance.noReport" = "本次记录未生成可读的报告。";
 "performance.saveFailed" = "无法保存到该位置。请选择“保存上次性能报告”并换一个文件夹重试。";
 "performance.ok" = "好";
+"diagnostics.failure.title" = "失败诊断";
+"diagnostics.failure.export" = "导出失败诊断报告…";
+"diagnostics.failure.clear" = "清空";
+"diagnostics.failure.anonymize" = "导出报告时匿名化应用标识";
+"diagnostics.failure.empty" = "本次运行尚未记录到失败事件。";
+"diagnostics.failure.count" = "内存中已记录 %d 条失败事件。";
+"diagnostics.failure.latest" = "最近：%@ — %@";
+"diagnostics.failure.timedLogStart" = "开启 15 分钟文件日志";
+"diagnostics.failure.timedLogStop" = "停止文件日志";
+"diagnostics.failure.timedLogActive" = "正在写入 ~/Library/Logs/EdgeStash/（剩余约 %d 分钟）";
+"diagnostics.failure.timedLogNote" = "开启后向本地写入 JSONL 诊断日志，15 分钟后自动停止。";
+"diagnostics.failure.saveFailed" = "无法将失败诊断报告保存到该位置，请换一个文件夹重试。";
+"diagnostics.failure.category.captureRejected" = "拒绝收纳";
+"diagnostics.failure.category.shortcutFailed" = "快捷键失败";
+"diagnostics.failure.category.outerParkRejected" = "外侧边收纳失败";
+"diagnostics.failure.category.outerParkFallbackMinimize" = "受限窗口已降级为最小化";
+"diagnostics.failure.category.seamRevealFailed" = "共享边展开失败";
+"diagnostics.failure.category.axError" = "辅助功能调用出错";
+"diagnostics.failure.category.axLaneBusy" = "辅助功能队列繁忙";
+"diagnostics.failure.category.inputMonitorDegraded" = "输入监听已降级";
+"diagnostics.failure.category.recoveryFailed" = "窗口恢复失败";
+"diagnostics.failure.category.persistenceFailed" = "本地保存失败";
 "menu.settings" = "EdgeStash 设置…";
 "menu.quit" = "退出 EdgeStash";
 

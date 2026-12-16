@@ -43,8 +43,8 @@ final class ShakePocketFeature: EdgeStashFeature {
         detector.begin(x: Double(pointer.x), at: now())
     }
 
-    func recognizes(_ point: CGPoint) -> Bool {
-        context?.isCurrent == true && detector.sample(x: Double(point.x), at: now())
+    func recognizes(_ point: CGPoint, windowMoved: Bool) -> Bool {
+        context?.isCurrent == true && detector.sample(x: Double(point.x), at: now(), windowMoved: windowMoved)
     }
 
     func didArm(at point: CGPoint, target: CGRect, cancel: @escaping () -> Void) {

@@ -26,6 +26,17 @@ func runAppearancePresentationTests(_ expect: (Bool, String) -> Void) {
                     expect(plan.preparation.isEmpty && plan.completion.count == 1,
                            "legacy slide leaves visibility guards with the session")
                 } else {
+                    let requested: CGFloat = collapsing ? 0.89 : 0
+                    let reflected = plan.resolvingOpacity(requested: requested, observed: Float(requested))
+                    expect(reflected.motion == motion && (!collapsing || !plan.needsOpacityCheck(at: 0.999)),
+                           "a reflected first useful opacity sample preserves the selected motion")
+                    for unreadable: Float? in [nil, 1, .nan] {
+                        let physical = plan.resolvingOpacity(requested: requested, observed: unreadable)
+                        expect(physical.motion == .slide && physical.preparation.isEmpty
+                               && physical.sample(0).position == origin && physical.sample(1).position == destination
+                               && physical.size == size && physical.edge == edge,
+                               "no-op or unavailable alpha uses the full path without changing endpoints")
+                    }
                     expect(first.alpha == (collapsing ? 1 : 0) && last.alpha == (collapsing ? 0 : 1),
                            "opacity reaches exact zero and one")
                     let distance = abs(last.position.x - first.position.x)

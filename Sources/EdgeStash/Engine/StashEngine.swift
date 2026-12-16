@@ -15,6 +15,7 @@ final class StashEngine {
     private let activation: AppActivationRouter
     let seam: SeamApproachController
     private var sessions: [StashSession] { inventory.sessions }
+    private var launchRescue: StashRescue
     private var deferredRescues: [StashRescue.Deferred] = []
     private var spaceRebuildGeneration = 0
     private var deferredSpaceRebuildGeneration: Int?
@@ -47,6 +48,7 @@ final class StashEngine {
         self.environmentGate = environmentGate
         self.settings = settings
         self.displays = displays
+        launchRescue = StashRescue(services: services)
         screenSets = ScreenSetCoordinator(environmentGate: environmentGate)
         inventory = WindowInventoryService(services: services, environmentGate: environmentGate, settings: settings)
         capture = CaptureGestureController(inventory: inventory, input: input, settings: settings, services: services)
@@ -62,7 +64,7 @@ final class StashEngine {
         isRunning = true
         StashAX.configureDefaultTimeout(0.5)
         StashDiagnostics.record("engine.start")
-        deferredRescues = StashRescue.recoverPending(reason: recoveryReason)
+        deferredRescues = launchRescue.recoverPending(reason: recoveryReason)
         displays.refreshCache()
         wireServices()
         let center = NotificationCenter.default
@@ -75,7 +77,7 @@ final class StashEngine {
             name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
         screenSets.captureBaseline { [weak self] in self?.sessions ?? [] }
         screenSets.onSettled = { [weak self] in self?.screenSetSettled(validateBindings: $0) }
-        if !deferredRescues.isEmpty, !displays.geometries.isEmpty {
+        if deferredRescues.contains(where: { $0.readback == nil }), !displays.geometries.isEmpty {
             screenSets.noteTopologyChanged { [weak self] in self?.sessions ?? [] }
         }
         MainActor.assumeIsolated { featureHost.reconcile(desired: settings.document.enabledLabs) }
@@ -104,8 +106,32 @@ final class StashEngine {
         hotkeys.onEscape = { [weak self] in self?.dismissFocusedPeek(in: NSWorkspace.shared.frontmostApplication) }
         hotkeys.onExpandAllShortcut = { [weak self] in self?.send(.expandAll) }
         hotkeys.prepareTemporaryShortcut = { [weak self] in
-            guard let self, self.isRunning, !self.environmentGate.state.blocksUserGeometry,
-                  let app = NSWorkspace.shared.frontmostApplication, let locked = self.inventory.lockFocusedWindow(in: app) else { return nil }
+            guard let self else { return nil }
+            guard self.isRunning, !self.environmentGate.state.blocksUserGeometry else {
+                StashDiagnostics.recordFailure(
+                    category: .shortcutFailed,
+                    event: "shortcut.one-off-rejected",
+                    reason: self.isRunning ? "environmentBlocked" : "engineStopped"
+                )
+                return nil
+            }
+            guard let app = NSWorkspace.shared.frontmostApplication else {
+                StashDiagnostics.recordFailure(
+                    category: .shortcutFailed,
+                    event: "shortcut.one-off-rejected",
+                    reason: "noFrontmostApp"
+                )
+                return nil
+            }
+            guard let locked = self.inventory.lockFocusedWindow(in: app) else {
+                StashDiagnostics.recordFailure(
+                    category: .shortcutFailed,
+                    event: "shortcut.one-off-rejected",
+                    reason: "focusWindowUnreadable",
+                    appBundleID: app.bundleIdentifier
+                )
+                return nil
+            }
             return { [weak self] in self?.stashFocusedWindow(locked, edge: nil, oneOff: true) }
         }
         inventory.onTrustLost = { [weak self] in self?.suspendTrustLost() }
@@ -128,8 +154,8 @@ final class StashEngine {
         }
         inventory.onSessionCollapsed = { [weak self] session in
             guard let self else { return }
+            if session.needsSeamApproach { self.seam.suppress(session.mergeID) }
             self.featureEvent(.sessionCollapsed(session.mergeID))
-            self.seam.suppress(session.mergeID)
             self.screenSets.recordPlacement(of: session, sessions: self.sessions)
             self.seam.reevaluate()
             self.updatePollingCadence()
@@ -164,10 +190,8 @@ final class StashEngine {
         current.forEach { $0.resumeAfterScreenSetChange() }
         if validateBindings {
             inventory.syncSessions { [weak self] in
-                guard let self, !self.displays.geometries.isEmpty, !self.deferredRescues.isEmpty else { return }
-                let pending = self.deferredRescues
-                self.deferredRescues.removeAll()
-                self.deferRescues(StashRescue.recoverPending(reason: "desktop-ready", liveHolds: self.liveRescueHolds(), resuming: pending))
+                guard let self, !self.displays.geometries.isEmpty else { return }
+                self.resumeRescues(desktopReady: true)
             }
             guard isRunning else { return }
         }
@@ -311,8 +335,10 @@ final class StashEngine {
     private func updatePollingCadence() {
         guard isRunning else { return }
         let hasPending = sessions.contains(where: \.hasPendingWriteConfirmation)
+            || deferredRescues.contains { $0.readback != nil }
         let hasCollapsedSeam = sessions.contains { $0.usingSharedMinimize && $0.isCollapsed }
-        let desiredMinimize: TimeInterval = hasPending ? 0.25 : (hasCollapsedSeam ? 4.0 : 0)
+        let hasIdleDebt = sessions.contains(where: \.needsIdleVisibilityReconciliation)
+        let desiredMinimize: TimeInterval = hasPending || hasCollapsedSeam ? 0.5 : (hasIdleDebt ? 4.0 : 0)
         if desiredMinimize != minimizeTimerInterval {
             minimizeTimer?.invalidate()
             minimizeTimer = nil
@@ -335,8 +361,13 @@ final class StashEngine {
     }
 
     private func pollMinimizedSessions() {
+        guard isRunning, !environmentGate.state.blocksUserGeometry else { return }
+        resumeRescues(desktopReady: false)
         let now = services.clock.now
         var spaces = SeamSpaceObservationBatch()
+        for session in sessions where session.needsIdleVisibilityReconciliation {
+            _ = session.reconcileIdleVisibilityDebt()
+        }
         for session in sessions where session.hasPendingWriteConfirmation || (session.usingSharedMinimize && session.isCollapsed) {
             session.reconcileMinimized(now: now) { displayID in
                 spaces.availability(for: displayID) {
@@ -348,29 +379,30 @@ final class StashEngine {
     }
 
     private func recoverAfterLaunch(_ app: NSRunningApplication) {
-        if let bundleID = app.bundleIdentifier,
-           SessionLifecyclePolicy.shouldRecoverOnSubjectLaunch(
-               launchedBundleID: bundleID,
-               pendingSubjectBundleIDs: Set(Preferences.shared.rescueDossiers.map(\.subject.bundleID))
-           ) {
-            if environmentGate.state.isQuiet || environmentGate.state.isReconfiguringDisplays {
-                // Quartz can still report the screen that is being removed.
-                deferRescues(Preferences.shared.rescueDossiers.filter { $0.subject.bundleID == bundleID }
-                    .map { StashRescue.Deferred(dossier: $0) })
-            } else {
-                deferRescues(StashRescue.recoverPending(reason: "app-launch", subjectBundleID: bundleID,
-                                                        liveHolds: liveRescueHolds()))
-            }
+        guard isRunning, let bundleID = app.bundleIdentifier else { return }
+        let candidates = launchRescue.records().filter { dossier in
+            dossier.subject.bundleID == bundleID && !deferredRescues.contains { $0.dossier == dossier }
         }
+        guard SessionLifecyclePolicy.shouldRecoverOnSubjectLaunch(
+            launchedBundleID: bundleID, pendingSubjectBundleIDs: Set(candidates.map(\.subject.bundleID))
+        ) else { return }
+        deferredRescues += candidates.map { StashRescue.Deferred(dossier: $0) }
+        // Quartz can still report the screen that is being removed.
+        resumeRescues(desktopReady: true, subjectBundleID: bundleID)
     }
 
-    private func deferRescues(_ records: [StashRescue.Deferred]) {
-        guard !records.isEmpty else { return }
-        let candidates = records + deferredRescues
-        deferredRescues = Preferences.shared.rescueDossiers.compactMap { dossier in
-            let matches = candidates.lazy.filter { $0.dossier == dossier }
-            return matches.first(where: { $0.match != nil }) ?? matches.first
+    private func resumeRescues(desktopReady: Bool, subjectBundleID: String? = nil) {
+        guard isRunning, !environmentGate.state.blocksUserGeometry else { return }
+        let pending = deferredRescues.filter {
+            ($0.readback == nil) == desktopReady
+                && (subjectBundleID == nil || $0.dossier.subject.bundleID == subjectBundleID)
         }
+        guard !pending.isEmpty else { return }
+        deferredRescues.removeAll { item in pending.contains { $0.dossier == item.dossier } }
+        let reason = subjectBundleID != nil ? "app-launch" : (desktopReady ? "desktop-ready" : "readback")
+        deferredRescues += launchRescue.recoverPending(reason: reason, subjectBundleID: subjectBundleID,
+            liveHolds: liveRescueHolds(), resuming: pending)
+        updatePollingCadence()
     }
 
     private func liveRescueHolds() -> [SessionLifecyclePolicy.LiveRescueHold] {
@@ -389,14 +421,42 @@ final class StashEngine {
         StashDiagnostics.record("shortcut.app", ["app": bundleID, "idle": group.filter(\.isIdle).count,
                                                   "collapsed": group.filter(\.isCollapsed).count,
                                                   "expanded": group.filter(\.isExpanded).count])
+        if group.isEmpty {
+            StashDiagnostics.recordFailure(
+                category: .shortcutFailed,
+                event: "shortcut.app-empty",
+                reason: "noAppWindows",
+                appBundleID: bundleID
+            )
+            return
+        }
         if AppShortcutPolicy.shouldCaptureIdleFrontWindow(
             hasIdleWindow: group.contains(where: \.isIdle),
             hasManagedWindow: group.contains(where: \.isManaged)
-        ), let idle = inventory.preferredIdle(in: group, bundleID: bundleID) {
-            let succeeded = idle.captureNearestAllowed()
-            idle.diagnose("shortcut.capture-idle", ["succeeded": succeeded])
-            if succeeded { inventory.remember(idle) }
-            reconcile()
+        ) {
+            if let idle = inventory.preferredIdle(in: group, bundleID: bundleID) {
+                let succeeded = idle.captureNearestAllowed()
+                idle.diagnose("shortcut.capture-idle", ["succeeded": succeeded])
+                if succeeded {
+                    inventory.remember(idle)
+                } else {
+                    StashDiagnostics.recordFailure(
+                        category: .shortcutFailed,
+                        event: "shortcut.capture-idle-failed",
+                        reason: "captureNearestAllowedFailed",
+                        appBundleID: bundleID
+                    )
+                }
+                reconcile()
+                return
+            }
+            StashDiagnostics.recordFailure(
+                category: .shortcutFailed,
+                event: "shortcut.capture-idle-failed",
+                reason: "noEligibleIdleWindow",
+                appBundleID: bundleID,
+                details: ["idleCount": "\(group.filter(\.isIdle).count)"]
+            )
             return
         }
         switch Preferences.shared.chordScope(for: bundleID) {
@@ -415,6 +475,25 @@ final class StashEngine {
     func applyPresentationCommand(_ group: [StashSession], expanded: Bool? = nil, source: StashRequestSource) {
         presentationCommandSequence &+= 1
         EngineCommand.present(group, expanded: expanded, source: source, commandID: presentationCommandSequence)
+    }
+
+    func diagnosticEnvironmentSnapshot() -> FailureDiagnosticEnvironmentSnapshot {
+        let info = Bundle.main.infoDictionary
+        return FailureDiagnosticEnvironmentSnapshot(
+            appVersion: info?["CFBundleShortVersionString"] as? String ?? "unknown",
+            buildNumber: info?["CFBundleVersion"] as? String ?? "unknown",
+            osVersion: ProcessInfo.processInfo.operatingSystemVersionString,
+            accessibilityTrusted: AccessibilityGrant.isTrusted(prompt: false),
+            spaceTransportAvailable: services.spaces.isAvailable,
+            fallbackToMinimizeWhenClamped: Preferences.shared.fallbackToMinimizeWhenClamped,
+            timedFileLoggingActive: StashDiagnostics.isTimedFileLoggingActive,
+            displayCount: displays.geometries.count,
+            managedSessionCount: sessions.filter(\.isManaged).count,
+            hotkeysRegistered: hotkeys.registeredCount,
+            hotkeysFailed: hotkeys.failedRegistrationCount,
+            inputMonitorStatus: input.healthStatus,
+            rescueRecordCount: Preferences.shared.rescueDossiers.count
+        )
     }
 
 }

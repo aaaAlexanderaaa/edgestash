@@ -101,7 +101,6 @@ public enum WindowRecoveryPolicy {
         on display: CGRect,
         edge: DisplayEdge
     ) -> Bool {
-        if framesMatch(actual, expected) { return true }
         guard isUsableFrame(actual), isUsableFrame(expected) else { return false }
         let overlap = actual.intersection(display)
         guard !overlap.isNull,
@@ -109,6 +108,7 @@ public enum WindowRecoveryPolicy {
               overlap.height >= min(actual.height, display.height) * 0.5 else {
             return false
         }
+        if framesMatch(actual, expected) { return true }
         let edgeAligned: Bool
         switch edge {
         case .left:
@@ -132,11 +132,28 @@ public enum WindowRecoveryPolicy {
         return max(0, overlap.width)
     }
 
+    /// AX can acknowledge a move while WindowServer still publishes the
+    /// old location. Both views must describe the same usable presentation,
+    /// not necessarily the same pixel grid. Minimized windows need no bounds.
+    public static func presentationAgrees(
+        phase: StashSessionPhase, presentation: StashCollapsePresentation,
+        expectedFrame: CGRect, actualFrame: CGRect?, surfaceFrame: CGRect?,
+        minimized: Bool?, alpha: Float?, displayFrame: CGRect, edge: DisplayEdge,
+        otherDisplayFrames: [CGRect] = []
+    ) -> Bool {
+        func accepts(_ frame: CGRect?) -> Bool {
+            presentationMatches(phase: phase, presentation: presentation,
+                expectedFrame: expectedFrame, actualFrame: frame, minimized: minimized, alpha: alpha,
+                displayFrame: displayFrame, edge: edge, otherDisplayFrames: otherDisplayFrames)
+        }
+        return accepts(actualFrame) && accepts(surfaceFrame)
+    }
+
     public static func presentationMatches(
         phase: StashSessionPhase, presentation: StashCollapsePresentation,
         expectedFrame: CGRect, actualFrame: CGRect?, minimized: Bool?, alpha: Float?,
         displayFrame: CGRect? = nil, edge: DisplayEdge? = nil,
-        requiresZeroAlphaReadback: Bool = true
+        otherDisplayFrames: [CGRect] = []
     ) -> Bool {
         guard phase != .idle else { return false }
         if phase != .expanded, presentation == .systemMinimize { return minimized == true }
@@ -150,15 +167,11 @@ public enum WindowRecoveryPolicy {
         }
         // Collapsed exposed-edge slide:
         if let displayFrame, let edge {
-            let parked = framesMatch(actualFrame, expectedFrame)
-                || StashGeometryPolicy.parkedEdge(of: actualFrame, in: displayFrame) == edge
-            guard parked else { return false }
-            let overlapWidth = visibleOverlapWidth(of: actualFrame, on: displayFrame)
-            // Fully off-screen parking contributes zero pixels and lets macOS
-            // occlude the window without relying on cross-process alpha readback.
-            if overlapWidth <= 0.5 { return true }
-            if !requiresZeroAlphaReadback { return true }
-            return alpha == 0
+            return OuterParkPolicy.classifyFailure(
+                observedFrame: actualFrame, expectedFrame: expectedFrame,
+                displayFrame: displayFrame, otherDisplayFrames: otherDisplayFrames,
+                edge: edge, alphaSet: true, observedAlpha: alpha
+            ) == nil
         }
         guard let alpha, framesMatch(actualFrame, expectedFrame) else { return false }
         return alpha == 0

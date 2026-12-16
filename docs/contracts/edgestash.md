@@ -4,7 +4,7 @@ status: current
 authority: normative
 implementation: implemented
 verification_status: partial
-updated: 2026-12-11
+updated: 2026-12-16
 supersedes: []
 ---
 
@@ -118,21 +118,45 @@ and retires a temporary one-off session.
   experimental Labs. Some Labs default on; all user-facing effects, core or Labs,
   must be declared in the [behavior grammar](behavior-grammar.md).
 - **INV-4 — local first.** The app does not use network, telemetry, screen
-  capture, or window-content snapshot APIs. Window titles, document basenames
-  and session aliases stay out of diagnostic logs. Recall surfaces request
-  descriptive metadata only when they need to show it.
+  capture, or window-content snapshot APIs. Window titles, document basenames,
+  keystrokes, and session aliases stay out of diagnostic logs. Recall surfaces
+  request descriptive metadata only when they need to show it. An always-on,
+  bounded in-memory failure ring buffer records structured failure transitions
+  without routine disk I/O; persistent JSONL file logging remains off in
+  ordinary Release builds unless the owner enables timed local logging or
+  stages a diagnostic build.
 - **INV-5 — permission boundary.** Settings does not start Accessibility
   observers. The engine starts only after trust is already present.
 - **INV-6 — geometry safety.** Exposed segments park completely offscreen
   (zero display overlap) so macOS marks the window occluded and stops hidden
-  GPU/WindowServer rendering; if an application's frame constraints clamp a
-  sliver back onto the display, zero window opacity hides that sliver. Their
-  Slide, Nudge, or Fade presentation follows
+  GPU/WindowServer rendering. If an application's frame constraints clamp a
+  sliver back onto the display (`visibleOverlap > 0.5pt`), EdgeStash verifies
+  that WindowServer opacity actually dropped to zero (`alpha <= 0.01`) before
+  accepting slide-offscreen hiding; an unreflected cross-process
+  `CGSSetWindowAlpha` return code on macOS 26/27 cannot commit a visible
+  clamped sliver. When an exposed outer-edge window clamps onto the display
+  without confirmed zero opacity, clamps beyond parking tolerance, or refuses
+  offscreen placement, EdgeStash restores opacity and falls back to system
+  minimization using INV-9 display-anchored reveal whenever
+  `fallbackToMinimizeWhenClamped` (default on) is enabled and macOS 26.4+
+  display-Space transport is ready; otherwise it restores visibility cleanly on
+  the desktop and records a failure event. Late post-collapse clamping detected
+  via `AXMoved` and screen-set repair apply the same rule. AX and
+  WindowServer must both report a usable park. A missing or zero frame is
+  not a hidden frame; an overlapping neighbor is never a valid destination.
+  A confirmed clamp can be minimized directly, without first moving the
+  whole window back onto the desktop. Slide, Nudge, or Fade follows
   `docs/design/appearance-and-settings.md`. Shared
   segments use system minimization so the window truly leaves the screen.
   When a display departure exposes a formerly shared edge, an already-minimized
   collapsed stash may stay minimized lazily until its next reveal and
   re-collapse rather than forcing an online deminimize during hotplug.
+  **The rail follows the physical edge, not the transport.** A minimized
+  exposed window keeps its outer strip and direct hover, including in a
+  merge. It still requires the INV-9 Space gate and becomes visibly disabled
+  when that gate closes. A learned clamp is local to this session, display
+  and side. Resize alone does not forget it; release, an opt-out, a changed
+  anchor or a newly shared segment does. A former seam is not a learned clamp.
   The seam beacon stays wholly inside the owning display. A clipped
   slide-through is not a permitted hide: the window would remain on the
   owning display, ghost-visible and hit-testable, and sliding fully through
@@ -147,7 +171,8 @@ and retires a temporary one-off session.
   owning display, not to the Space on which it was captured. Before EdgeStash
   deminimizes or activates the subject app, it must resolve that display's
   current ordinary user Space, move the still-minimized window there when
-  needed, and confirm membership. A failed, timed-out, or unsupported move is
+  needed, and confirm membership. An empty or malformed Space list does not
+  establish that a move is necessary. A failed, timed-out, or unsupported move is
   fail-closed: the window remains minimized and EdgeStash does not activate it.
 - **INV-10 — repeatable seam lifecycle.** Minimize is the seam hide. An
   EdgeStash-owned or system minimize of a seam-presented session must not
@@ -185,14 +210,18 @@ and retires a temporary one-off session.
   mouse-up re-evaluates a settled collapsed target with a fresh dwell. An
   owned reveal already in flight cannot rearm hover or let it overwrite a
   newer explicit collapse target.
+- Each unpinned window independently measures a continuous 0.22-second
+  pointer departure from its own protected area. A sibling can cover this
+  window, but interaction with the sibling never extends this window's dwell.
+  Foreground ownership and physical confirmation
+  follow [window scheduling](presentation-ownership.md#window-scheduling-and-per-window-leave-2026-12-12).
 - Delayed focus return belongs to its completed operation and phase. A new
   reveal, pin action, direct pointer/keyboard interaction, session end, or
   environment cancellation invalidates it, including the right of an older
   animation completion to schedule another return. The existing Dock/shortcut
   return policy remains. A later operation or another focused window of the
-  same app cancels the older handoff; a recycled PID is not the original app.
-  A covered or fully
-  transparent sibling is not pointer interaction with that app.
+  same app cancels the older handoff. Identity checks include the original
+  running application so a recycled PID cannot inherit the handoff.
 - Named reveal/collapse requests during an owned transition retain at most one
   newest target. A toggle addresses that target, not the uncommitted phase;
   successful completion applies it after the current writes settle. Failure,
@@ -236,11 +265,27 @@ and retires a temporary one-off session.
 
 ## Failure, recovery, and intervention
 
-- Commit a slide transition only after the final size and position writes succeed,
-  not merely when animation time elapses.
-  A failed collapse restores visibility; a failed expand restores the collapsed
+- Commit a slide transition only after the final writes and a matching
+  physical observation. Reject parking on any other display.
+  A failed collapse restores visibility and records a structured failure event;
+  when `fallbackToMinimizeWhenClamped` (default on) is enabled and macOS 26.4+
+  display-Space transport is ready, an exposed outer-edge window clamped onto
+  the display without confirmed zero opacity or clamped beyond parking
+  tolerance falls back to system minimization instead of leaving a visible
+  sliver or rolling back to the desktop. A failed expand restores the collapsed
   presentation or takes the visibility-restoring release path. A failed
   synchronous collapse of an expanded window resumes its leave watcher.
+  An idle session that retained minimize ownership or a rescue dossier after a
+  failed release reconciles its visibility debt as soon as the window is
+  confirmed unminimized, opaque, and visibly placed on a current display,
+  clearing stale capture locks and settled rescue dossiers without dropping
+  unresolved records for still-hidden windows.
+- Rejected captures, failed or contended shortcuts, outer-park rejections and
+  minimize fallbacks, seam reveal refusals, recovery expirations, AX errors or
+  lane contention, degraded input monitors, and persistence errors record
+  privacy-safe structured entries in the in-memory failure ring buffer so the
+  owner can inspect recent incidents or export a local Markdown report from
+  Settings → Labs → Diagnostics.
 - Recheck seam destination and membership immediately before deminimizing and
   again after frame restoration, before activation. If the destination changed
   without a delivered notification, or the frame write failed, compensate by
@@ -264,7 +309,9 @@ and retires a temporary one-off session.
   its application. Keep the beacon reachable in a disabled/error state.
 - If the owning display changes Space after a reveal has deminiaturized the
   window but before the expand transaction commits, cancel the stale commit,
-  re-minimize the window, and clear all reveal-in-flight blocking state. If
+  re-minimize the window, and clear all reveal-in-flight blocking state.
+  Independently track this compensating write through confirmation or
+  bounded recovery and retain newer explicit input during that interval. If
   re-minimization itself is rejected, take the visibility-restoring release
   path rather than retain a false collapsed or permanently busy state, and
   preserve the rescue record if visibility restoration also fails.
@@ -282,7 +329,8 @@ and retires a temporary one-off session.
 | Independent EdgeStash identity | bundle and source review | `Sources/Info.plist`, this contract |
 | Local-only capability boundary | forbidden-API search | `docs/contracts/local-first.md` |
 | Geometry and lifecycle rules | logic executable | `swift run EdgeStashLogicTests` |
-| Complete macOS target | Debug build | `EdgeStash.xcodeproj` |
+| Complete macOS target | Debug and Release builds | `scripts/stage-app.sh` (Xcode or CLT) |
+| Real system boundaries | `scripts/check-native-adapters.sh` | Own-process and helper-process WindowServer observations, minimized Space membership, real panels; reports unavailable AX or display cases separately |
 | Display-anchored reveal transaction | logic executable plus Debug build | move/confirm/commit, full-screen refusal, and post-deminimize Space-cancellation guards passed 2026-08-30; owner multi-display review pending |
 | Repeatable seam lifecycle | logic executable plus live AX E2E | notification classification and 100-cycle logic guard passed plus Debug/Release builds succeeded 2026-08-30; live AX E2E and owner re-review pending |
 | Multi-display presentation | owner review on real displays | failed 2026-08-30; code corrected the same day; owner re-review still pending. |
@@ -301,6 +349,74 @@ and retires a temporary one-off session.
   `docs/contracts/screen-set-and-window-life.md`.
 
 ## Change log
+
+- **2026-12-16 — v0.2.0 (21) stable release:** graduated the 0.2 series to a
+  stable release after owner multi-display verification on macOS 27.2.1. Retains
+  all opt-in experimental Labs under Settings → Labs for ongoing owner evaluation.
+
+- **2026-12-15 — 0.2.4-alpha (20), native boundaries and recovery.**
+  Separated the edge signal from the hide method. First park, late clamp
+  and recovery now use the same physical checks. Nudge and Fade select
+  Slide when the window cannot actually change opacity. Recovery and direct
+  reveal share delayed placement and Space checks. Discovery, capture and
+  rescue now distinguish a busy AX lane, a missing observation and confirmed
+  identity loss. The native gate runs a separate Cocoa helper as well as the
+  fast deterministic replays.
+
+- **2026-12-15 — CoreGraphics single-window lookup repair, clamped-fallback default reset, and seam-reveal failure stage diagnostics:**
+  fixed `CGWindowListCreateDescriptionFromArray` callers in `StashSurface`
+  (`recoverySurface`, `belongsToProcess`, `windowBounds`) and
+  `InsetPocketFeature` to pass a raw-pointer `CFArray` of `CGWindowID` values
+  (`nil` callbacks) instead of `[NSNumber]`, which WindowServer silently
+  rejected as empty arrays. This restores live alpha readback during outer-edge
+  collapse, reveal placement confirmation (`confirmRevealPlacement`), seam
+  screen-set recovery (`placeSeamFrame`), rescue settlement and launch crash
+  recovery (`isVisiblyRestored` / `belongsToProcess`), and Shift Inset Pocket
+  drag bounds tracking. Mapped `GlobalStashDefaults.fallbackToMinimizeWhenClamped`
+  to `"minimizeClampedOuterWindows"` so early opt-in alpha stores that persisted
+  `false` pick up the default-on macOS 27 clamped minimize fallback while
+  preserving explicit toggles, enriched `session.seam-reveal-failed` failure
+  diagnostics with exact stage and readback details, and added real live
+  WindowServer `NSWindow` tests in `NativeAdapters`.
+
+- **2026-12-11 — macOS 27 clamped-sliver minimize fallback, idle visibility-debt recovery, AX lane tuning, and Shift Inset Pocket visibility:**
+  confirmed on macOS 27.2.1 that cross-process `CGSSetWindowAlpha` returns
+  `.success` while WindowServer keeps `kCGWindowAlpha == 1.0`, causing clamped
+  outer-edge windows to stick out visibly. `OuterParkPolicy` and recovery
+  readback now require confirmed zero opacity (`alpha <= 0.01`) whenever a
+  parked window overlaps a display (`> 0.5pt`), defaulting
+  `fallbackToMinimizeWhenClamped` on so clamped outer windows cleanly use INV-9
+  system minimization (including late `AXMoved` clamping). Fixed the permanent
+  idle-capture deadlock caused by unresolved `usingSharedMinimize` /
+  `unconfirmedOwnedMinimize` after timed-out minimize release (`observeMinimizeRelease`
+  is now three-state and `reconcileIdleVisibilityDebt()` heals visibly restored
+  idle sessions and clears settled rescue dossiers), tuned discrete AX control
+  timeouts (`0.35s`) and moved background discovery reads off `.interactive`,
+  and fixed multi-display `CaptureGestureController` diagnostics. Rebuilt Shift
+  Inset Pocket to use an on-demand `CGEventTap` for drag tracking, `.mainMenu`
+  overlay level, lazy `windowID`-based AX locking, dynamic multi-display target
+  resolution (including unconfigured middle-display shared seams when
+  display-Space transport is available, per-display Dock clearance, menu-bar
+  hover tolerance, fast cross-edge/cross-display flick commit, transient
+  window-bounds resilience, and fixed exclusion-mode one-off classification),
+  non-destructive leave/re-entry, and an immediately visible 44pt pocket
+  (`8–52pt` inset) whose drawn pill matches the exact commit band. Hardened
+  clamped-outer minimize fallback across first-time placement refusal,
+  post-collapse `AXMoved` ownership/rollback, and screen-set recovery
+  expiration.
+
+- **2026-12-11 — outer-park reliability, shortcut AX scheduling, clamped minimize fallback, and Failure Diagnostics:**
+  restored acknowledged zero-alpha acceptance for clamped exposed-edge windows
+  (without requiring cross-process `CGWindowList` alpha readback), fixed
+  single-window `CGWindowList` lookup via `CGWindowListCreateDescriptionFromArray`,
+  prevented intermediate `.nudge` position errors from aborting the final park,
+  treated missing `AXFullScreen` attributes as non-fullscreen, deferred AX
+  observer notification registration off the synchronous shortcut call stack
+  (grouping batches per PID) so main-thread shortcuts no longer self-starve on
+  AX lane contention, added the opt-in `fallbackToMinimizeWhenClamped` graceful
+  fallback (macOS 26.4+ display-Space transport, reusing INV-9), and added
+  always-on in-memory Failure Diagnostics with on-demand Markdown export and
+  timed 15-minute local file logging under Labs → Diagnostics.
 
 - **2026-12-11 — app i18n (`en` / `zh-Hans`) and v4 schema cleanup:** added
   standard macOS `.lproj` localization resources (`Localizable.strings` and
@@ -467,8 +583,8 @@ and retires a temporary one-off session.
   reference implementation, the owner approved four alignments: a singleton
   marker click-collapse lock with click-toggle semantics, removal of the
   marker fade-out/present race, a leave-collapse dwell (0.22s continuous
-  outside) with same-app sibling grace (pointer over a sibling, focused
-  sibling, or 1.5s post-interaction all count as inside), and a 0.7s
+  outside) with same-app sibling grace (superseded by per-window leave on
+  2026-12-12), and a 0.7s
   Space-change settle before markers rebuild with per-Space visibility
   (slide-stash markers only on the owning Space; minimized seam beacons
   everywhere). Verified by `swift run EdgeStashLogicTests`, a Debug build,

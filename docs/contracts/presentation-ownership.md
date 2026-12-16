@@ -4,10 +4,46 @@ status: current
 authority: normative
 implementation: implemented
 verification_status: partial
-updated: 2026-11-12
+updated: 2026-12-12
 ---
 
 # Presentation ownership and operation priority
+
+## Window scheduling and per-window leave (2026-12-12)
+
+These owner-requested rules supersede earlier sibling-grace and activation
+timing rules. They also apply to requests from optional features.
+
+- The same physical result must pass the same checks on initial placement,
+  recovery, reflow and subsequent geometry observations. Check the entire
+  parked rectangle against every other display before moving it and after
+  placement. A lip wider than 0.5 pt on its own display requires observed
+  opacity at most 0.01. Cross-display bleed takes the visible recovery path.
+  Reveal requires a visible frame on the target display, an unminimized
+  window and observed opacity at least 0.99. Preserve the existing allowances
+  for character-cell sizes, menu bars and Dock clamping. Acknowledged writes
+  may settle asynchronously. Bound read-only confirmation and keep rescue
+  information until the physical outcome is known.
+- Cancelling a seam reveal immediately retires the obsolete request and its
+  focus rights. A compensating minimize has separate, bounded ownership.
+  Polls and notifications feed the same confirmation. A late deminiaturize
+  during that write cannot authorize placement, an expansion or activation.
+  Retain only the newest subsequent explicit target, then revalidate the
+  destination before a fresh reveal. An older outstanding deminiaturize may
+  still be hidden by a stale minimized read. Ambiguous or rejected writes
+  require bounded recovery, never an endless cycle of inverse writes.
+  Preserve a positively identified system thumbnail restore.
+- Only one window per command may request foreground activation, after
+  placement. A batch selects the most recently used member that needs
+  expansion, breaking ties by command order. A newer choice, direct user
+  takeover, cancellation or a changed binding retires an earlier right.
+  Verify actual focus separately from visibility. A verification failure
+  cannot replay activation. System restores and recovery never claim focus.
+- Leave is per window. Neither pointer nor keyboard focus on another window
+  of the same application extends this window's dwell. A confirmed covering
+  document under the pointer counts as leaving the obscured window. Preserve
+  its geometric buffer and pin controls, 0.22 seconds continuously outside,
+  protected drag and borrowed interactions, and pin protection.
 
 The owner requested five consistency defects be fixed together for 0.1.12, with
 shared state, operation priority, regression tests, and local diagnostics. This

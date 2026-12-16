@@ -277,7 +277,7 @@ final class HoverRosterFeature: EdgeStashFeature {
         let windows = current.rows.map { row in
             WindowRosterPolicy.Window(sessionID: row.id, appName: row.appName, windowTitle: row.windowTitle,
                 documentName: row.documentName, sessionAlias: row.sessionAlias, isPinned: row.visualState == .pinned,
-                isSeam: row.presentation == .systemMinimize, isOneOff: row.isTemporaryOneOff)
+                isSeam: row.railKind == .seamBeacon, isOneOff: row.isTemporaryOneOff)
         }
         let rows = WindowRosterPolicy.rows(windows).compactMap { model in
             current.rows.first(where: { $0.id == model.sessionID }).map { HoverRosterView.Row(model: model, snapshot: $0) }

@@ -53,7 +53,7 @@ final class InputMonitorService {
     private var modifierCheck: Timer?
     private var run: UInt = 0
     private var pointerRun: UInt = 0
-    private var pendingPoint: CGPoint?
+    private var pendingMotion: (point: CGPoint, recipients: [(UUID, (CGPoint) -> Void)])?
     private var timeouts = 0
     private var queuedSignals: [(UInt, Signal)] = []
     private var delivering = false
@@ -61,6 +61,11 @@ final class InputMonitorService {
     private var userDisabled = false
     private var wasSecure = false
     private(set) var modifierFlags: UInt = 0
+    var healthStatus: String {
+        if !running { return "stopped" }
+        if userDisabled { return "userDisabled" }
+        return tap != nil ? "eventTap" : "fallback"
+    }
     private static let gestureFlags = NSEvent.ModifierFlags([.shift, .command, .control, .option]).rawValue
 
     init(sources: Sources = .live,
@@ -140,7 +145,15 @@ final class InputMonitorService {
             guard self.tap != nil else { return }
             self.handle(signal)
         }
-        if tap == nil { installFallbackForCurrentRun() }
+        if tap == nil {
+            StashDiagnostics.recordFailure(
+                category: .inputMonitorDegraded,
+                event: "input.monitor-degraded",
+                reason: "tapUnavailableFallback",
+                throttleKey: "input.degraded.start"
+            )
+            installFallbackForCurrentRun()
+        }
         handle(.refresh)
         updatePointer()
     }
@@ -203,11 +216,24 @@ final class InputMonitorService {
             } else {
                 tap.remove()
                 self.tap = nil
+                StashDiagnostics.recordFailure(
+                    category: .inputMonitorDegraded,
+                    event: "input.monitor-degraded",
+                    reason: "tapTimeoutFallback",
+                    details: ["timeouts": "\(timeouts)"],
+                    throttleKey: "input.degraded.timeout"
+                )
                 installFallbackForCurrentRun()
             }
             resync()
         case .userDisabled:
             userDisabled = true
+            StashDiagnostics.recordFailure(
+                category: .inputMonitorDegraded,
+                event: "input.monitor-degraded",
+                reason: "tapDisabledByUser",
+                throttleKey: "input.degraded.user"
+            )
             removeFallback?()
             removeFallback = nil
             tap?.remove()
@@ -289,7 +315,7 @@ final class InputMonitorService {
                 pointerRun &+= 1
                 removePointer()
                 self.removePointer = nil
-                pendingPoint = nil
+                pendingMotion = nil
             }
             return
         }
@@ -297,13 +323,15 @@ final class InputMonitorService {
         let generation = pointerRun
         removePointer = sources.pointer { [weak self] point in
             guard let self, self.pointerRun == generation, self.running, !self.userDisabled else { return }
-            let schedule = self.pendingPoint == nil
-            self.pendingPoint = point
+            let schedule = self.pendingMotion == nil
+            // Another subscriber can keep the monitor alive across drags.
+            // A new lease must not inherit movement queued before its start.
+            self.pendingMotion = (point, self.pointers)
             guard schedule else { return }
             DispatchQueue.main.async { [weak self] in
-                guard let self, self.pointerRun == generation, let point = self.pendingPoint else { return }
-                self.pendingPoint = nil
-                for (id, _) in self.pointers { self.pointers.first { $0.0 == id }?.1(point) }
+                guard let self, self.pointerRun == generation, let motion = self.pendingMotion else { return }
+                self.pendingMotion = nil
+                for (id, _) in motion.recipients { self.pointers.first { $0.0 == id }?.1(motion.point) }
             }
         }
     }
@@ -387,8 +415,55 @@ private extension InputMonitorService {
     }
 
     static func installPointer(_ receive: @escaping (CGPoint) -> Void) -> () -> Void {
-        monitors([.mouseMoved, .leftMouseDragged]) { event in
-            if let point = event.cgEvent?.location { receive(point) }
+        final class PointerTapContext {
+            let receive: (CGPoint) -> Void
+            var port: CFMachPort?
+            init(_ receive: @escaping (CGPoint) -> Void) { self.receive = receive }
+        }
+        let context = PointerTapContext(receive)
+        let mask = (CGEventMask(1) << CGEventType.mouseMoved.rawValue)
+            | (CGEventMask(1) << CGEventType.leftMouseDragged.rawValue)
+        if let port = CGEvent.tapCreate(
+            tap: .cgSessionEventTap,
+            place: .headInsertEventTap,
+            options: .listenOnly,
+            eventsOfInterest: mask,
+            callback: { _, type, event, info in
+                if let info {
+                    let context = Unmanaged<PointerTapContext>.fromOpaque(info).takeUnretainedValue()
+                    if type == .tapDisabledByTimeout, let port = context.port {
+                        CGEvent.tapEnable(tap: port, enable: true)
+                    } else if type == .mouseMoved || type == .leftMouseDragged {
+                        context.receive(event.location)
+                    }
+                }
+                return Unmanaged.passUnretained(event)
+            },
+            userInfo: Unmanaged.passUnretained(context).toOpaque()
+        ), let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, port, 0) {
+            context.port = port
+            CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+            CGEvent.tapEnable(tap: port, enable: true)
+            return {
+                withExtendedLifetime(context) {
+                    context.port = nil
+                    CGEvent.tapEnable(tap: port, enable: false)
+                    CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
+                    CFMachPortInvalidate(port)
+                }
+            }
+        }
+        return monitors([.mouseMoved, .leftMouseDragged]) { event in
+            if let point = event.cgEvent?.location {
+                receive(point)
+            } else {
+                let mouse = NSEvent.mouseLocation
+                let primaryHeight = DisplayCatalog.primaryHeight(screens: NSScreen.screens)
+                receive(CGPoint(
+                    x: mouse.x,
+                    y: StashGeometryPolicy.quartzOriginY(appKitY: mouse.y, height: 0, primaryHeight: primaryHeight)
+                ))
+            }
         }
     }
 

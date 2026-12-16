@@ -4,7 +4,7 @@ status: current
 authority: normative
 implementation: implemented
 verification_status: partial
-updated: 2026-12-10
+updated: 2026-12-11
 ---
 
 # Behavior grammar and the expectation check
@@ -95,6 +95,12 @@ Performance recording opens a save panel only when the user asks to export a
 readable report. One export panel may be open at a time. The recorder alerts
 on launch failure, an unavailable report after a save request or failed run,
 or an export write failure.
+
+Failure Diagnostics stays active under Diagnostics in Labs once the parent is
+enabled. The in-memory failure ring buffer runs silently without disk writes
+even when Labs Diagnostics is collapsed. Exporting a Failure Report opens one
+save panel on demand and alerts only if writing the chosen report file fails.
+Timed local file logging is opt-in and auto-expires after 15 minutes.
 
 Spring Portal draws its cue on the existing marker or merged segment. Only
 an eligible native drag over the original glass hit area starts dwell; the
@@ -199,16 +205,25 @@ never minimized AX bounds. The existing bounded local diagnostic writer records
 request admission, replay/operation ownership, skipped batch members and geometry
 decisions.
 
-Session completion requires acknowledgement of the final AX frame writes.
-Exposed-edge Nudge/Fade additionally checks every opacity write: reveal hides
-before preparation and confirms placement before full opacity; collapse checks
-zero opacity before parking. The existing animator executes at most one active
-plan, using the existing 90Hz tick ceiling; Fade omits intermediate AX movement.
+Session completion requires physical confirmation of final AX placement.
+The first material fade sample is read back. A reveal must be transparent
+before near-edge repositioning. If the opacity call succeeds but does not
+take effect, use Slide on the same clock, with the same endpoints, instead
+of jumping an opaque window or repeating ineffective fade calls. The existing
+animator executes at most one active plan, using the existing 90Hz tick
+ceiling; a supported Fade omits intermediate AX movement.
 Reduced Motion uses immediate placement. Preparation/finalization failure
 short-circuits to the session's existing recovery. This system mutation is
 per accepted expand/collapse intent, with latest-intent queueing unchanged.
 `Tests/AppearancePresentationTests.swift` (`appearance presentation invariants`)
 exercises plans and injected write rejection.
+The first outer park, a delayed move and a screen-set repair check actual
+AX and WindowServer geometry. A visible clamp needs observed alpha at or
+below 0.01 within the 48pt bound, otherwise use the permitted minimize
+fallback or release visibly. The physical rail type does not change with
+this transport. Only shared segments participate in the approach band;
+mouse-up cannot start a second direct dwell on a seam. A disabled minimized
+outer strip remains independent of the merged hover target.
 Rescue completion also requires opacity and deminimization success; idle phase
 or on-desktop geometry alone cannot clear a dossier. A seam reveal checks the
 current destination before deminimization and after its frame write. Its existing
@@ -224,6 +239,11 @@ reveal preparation and both final destination checks read the transport directly
 `SeamSpaceObservationBatch` is used by the live poll and its per-pass query
 bounds execute in `Tests/BackgroundObservationTests.swift`
 (`background_observation per-pass query bounds`).
+
+The same pass advances pending park, reveal, compensation and restore
+readbacks. Re-entering a wait does not resend the write or reset its
+deadline. A stored rescue is not a restore command for a same-shaped
+sibling in a still-running process. No screen or key content is sampled.
 
 A settled Space rebuild reads at most one on-screen metadata list, lazily.
 Collapsed seam beacons do not need that list; their visibility is independent
@@ -265,6 +285,8 @@ rescue_needs_accessibility_alert | alert | Sources/EdgeStash/AppDelegate.swift |
 modal_alert_engine | alert | Sources/EdgeStash/AppDelegate.swift | run | on-demand | caller-gated | EdgeAlert.run callers | structural-only
 performance_recording_error | alert | Sources/EdgeStash/PerformanceRecordingController.swift | showError | per-failed-request-or-run | caller-gated | recorder launch failure, unavailable report after save request or failed run, or export write failure | structural-only
 performance_report_save | window | Sources/EdgeStash/PerformanceRecordingController.swift | export | on-demand | choosingFile and readable report | user requests export of the finished or last report | structural-only
+failure_report_error | alert | Sources/EdgeStash/FailureDiagnosticsController.swift | showError | per-failed-export | caller-gated | failure diagnostic report export write failure | structural-only
+failure_report_save | window | Sources/EdgeStash/FailureDiagnosticsController.swift | export | on-demand | choosingFile | user requests export of the failure diagnostic report | structural-only
 settings_window | window | Sources/EdgeStash/AppDelegate.swift | showSettings | on-demand | one Settings window | menu, app reopen, or launch without trust | structural-only
 settings_halo_preview | overlay | Sources/EdgeStash/Overlay/EdgeHaloWindow.swift | show | per-space-preview | HaloPreviewPolicy and settings visibility | Displays tab edge selection | structural-only
 slide_sheen | overlay | Sources/EdgeStash/Overlay/StashEffectOverlay.swift | present | per-animation | StashMotionPolicy.shouldEmitVisualEffects | exposed-edge collapse or expand | structural-only
@@ -272,7 +294,7 @@ stash_marker | overlay | Sources/EdgeStash/Overlay/StashMarkerWindow.swift | pre
 merge_strip | overlay | Sources/EdgeStash/Overlay/StashMergeStrip.swift | present | per-group | Preferences.mergesStrips and MergeGroupPolicy | merge reconcile | structural-only
 pin_control | overlay | Sources/EdgeStash/Overlay/StashPinWindow.swift | surface | hover-polled | PinControlPolicy.shouldShowControl | 0.1s leave timer while expanded | structural-only
 color_tint_picker | popup | Sources/EdgeStash/Settings/Controls/ColorMenus.swift | present | on-demand | user-invoked | settings custom color selection | structural-only
-lab_inset_pocket | overlay | Sources/EdgeStash/Features/PresentationHost.swift | present | one active pocket | Inset Pocket drag owner and presentation token | Shift-drag near an eligible source edge, or arm the same pocket with a recognized Shake Pocket gesture; only release within the commit band stashes | structural-only
+lab_inset_pocket | overlay | Sources/EdgeStash/Features/PresentationHost.swift | present | one active pocket | Inset Pocket drag owner and presentation token | Shift-drag a window toward any connected display's enabled edge (immediately previewing the 8–52pt pocket on the current display), or arm the same pocket with a recognized Shake Pocket gesture; releasing inside the highlighted pocket stashes | structural-only
 lab_hover_roster | overlay | Sources/EdgeStash/Features/PresentationHost.swift | present | one active roster or inline rename field | Hover Roster target, dismissal grace and token | 100ms dwell in Roster First or a right-click on the rail; dismiss after leaving rail and card, on outside click, Space change or disable; Escape first cancels active rename | structural-only
 lab_quick_recall_hud | overlay | Sources/EdgeStash/Features/PresentationHost.swift | present | one active HUD | Quick Recall HUD generation and token | invoke its configured shortcut; dismiss on toggle, Escape, outside click, Space change or disable | structural-only
 lab_deck_suggestion | overlay | Sources/EdgeStash/Features/PresentationHost.swift | present | one active suggestion | Spatial Decks topology, deck identity and token | new settled display setup matches an actionable saved deck; only explicit Apply moves windows; Dismiss, timeout, another display change or disable revokes the offer | structural-only
@@ -280,6 +302,11 @@ lab_deck_suggestion | overlay | Sources/EdgeStash/Features/PresentationHost.swif
 <!-- END grammar-manifest -->
 
 ## Change log
+
+- **2026-12-11 — Failure Diagnostics surface:** added `failure_report_save` and
+  `failure_report_error` anchored in `FailureDiagnosticsController.swift` for
+  on-demand Markdown failure report export and export-error alerts under
+  Labs → Diagnostics.
 
 - **2026-11-09 — English project and replay integration:** the owner requested
   English throughout the application, project text, and release notes, except

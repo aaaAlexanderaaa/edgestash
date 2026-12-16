@@ -54,6 +54,7 @@ final class StashMergeStrip: NSPanel, SpringPortalRail {
         backgroundColor = .clear
         hasShadow = false
         ignoresMouseEvents = false
+        animationBehavior = .none
         level = .mainMenu
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         contentView = content
@@ -65,6 +66,7 @@ final class StashMergeStrip: NSPanel, SpringPortalRail {
         labelPanel.backgroundColor = .clear
         labelPanel.hasShadow = false
         labelPanel.ignoresMouseEvents = true
+        labelPanel.animationBehavior = .none
         labelPanel.level = .mainMenu
         labelPanel.collectionBehavior = collectionBehavior
         labelPanel.contentView = labels

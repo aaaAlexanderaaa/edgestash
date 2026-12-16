@@ -211,12 +211,16 @@ final class ScreenSetCoordinator {
 
     func controlBecameReady(_ session: StashSession) {
         guard let number = session.windowID else { return }
-        if session.isIdle, session.usingSharedMinimize,
-           session.pendingScreenSetRecovery == nil, session.pendingVisibleFallbackOrigin == nil {
-            // A failed first capture can leave a visibility debt after its
-            // disputed AX binding is replaced. Finish release, never re-stash.
-            session.shutdown(event: .visibleFallback)
-        } else if session.isIdle, session.pendingVisibleFallbackOrigin != nil {
+        if session.isIdle, session.ownsWindowPresentation, session.pendingVisibleFallbackOrigin == nil {
+            // First release after missing control is allowed, not another
+            // inverse just because the previous attempt remains unconfirmed.
+            if !session.reconcileIdleVisibilityDebt(), session.usingSharedMinimize,
+               !session.minimizeReleaseAttempted, session.pendingScreenSetRecovery == nil,
+               !environmentGate.state.blocksUserGeometry {
+                session.shutdown(event: .visibleFallback)
+            }
+        } else if session.isIdle, session.pendingVisibleFallbackOrigin != nil,
+                  !environmentGate.state.blocksUserGeometry {
             let applying = environmentGate.state.isApplying
             environmentGate.state.isApplying = true
             session.completePendingVisibleFallback()
@@ -500,6 +504,13 @@ final class ScreenSetCoordinator {
         if (result == .failed || result == .blockedSpace || result == .waitingForPersistence),
            restorationRetry.writeAttemptsRemaining(for: slot.key) == 0 {
             session.diagnose("session.recovery-exhausted")
+            StashDiagnostics.recordFailure(
+                category: .recoveryFailed,
+                event: "session.recovery-exhausted",
+                reason: String(describing: result),
+                appBundleID: session.bundleID,
+                details: ["display": slot.displayID, "edge": "\(slot.edge)"]
+            )
         }
     }
 
